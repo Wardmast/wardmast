@@ -73,7 +73,13 @@ export const AttentionNotifier = {
       setFavicon: canvasFavicon(document)
     }
     this.env = env
-    this.seen = new Set(parseItems(this.el.dataset.items).map((i) => String(i.id)))
+    // The inbox loads asynchronously: until `data-loaded="true"` the item list
+    // is a placeholder, and the first loaded snapshot is the baseline (mail
+    // that was already there), not news.
+    this.baselined = this.el.dataset.loaded === "true"
+    this.seen = this.baselined
+      ? new Set(parseItems(this.el.dataset.items).map((i) => String(i.id)))
+      : new Set()
     this.unseen = 0
 
     this.onVisibility = () => {
@@ -85,11 +91,21 @@ export const AttentionNotifier = {
     env.doc.addEventListener("visibilitychange", this.onVisibility)
 
     const button = this.el.querySelector("#enable-notifications")
+    const syncButton = () => {
+      if (!button || !button.setAttribute) return
+      const state = permissionState(env.Notification)
+      button.setAttribute("data-permission", state)
+      button.hidden = state === "unsupported"
+    }
+    syncButton()
     if (button) {
       this.onEnable = (event) => {
         if (event && event.preventDefault) event.preventDefault()
         const N = env.Notification
-        if (N && typeof N.requestPermission === "function") N.requestPermission()
+        if (permissionState(N) !== "default" || typeof N.requestPermission !== "function") return
+        const result = N.requestPermission()
+        if (result && typeof result.then === "function") result.then(syncButton, syncButton)
+        else syncButton()
       }
       button.addEventListener("click", this.onEnable)
     }
@@ -97,7 +113,13 @@ export const AttentionNotifier = {
 
   updated() {
     const env = this.env
+    if (this.el.dataset.loaded !== "true") return
     const items = parseItems(this.el.dataset.items)
+    if (!this.baselined) {
+      this.baselined = true
+      this.seen = new Set(items.map((i) => String(i.id)))
+      return
+    }
     const fresh = items.filter((i) => !this.seen.has(String(i.id)))
     this.seen = new Set(items.map((i) => String(i.id)))
     if (fresh.length === 0 || !env.doc.hidden) return

@@ -44,7 +44,7 @@ function fakeEnv({hidden = true, permission = "default"} = {}) {
 
 function mount(env, items, extra = {}) {
   const el = {
-    dataset: {items: JSON.stringify(items)},
+    dataset: {items: JSON.stringify(items), loaded: "true"},
     querySelector: () => null,
     ...extra
   }
@@ -123,4 +123,35 @@ test("permission is requested only from the explicit enable click", () => {
   assert.equal(t.FakeNotification.requested, 0)
   clickHandler({preventDefault() {}})
   assert.equal(t.FakeNotification.requested, 1)
+})
+
+test("first loaded snapshot is the baseline, not news", () => {
+  const t = fakeEnv({hidden: true, permission: "granted"})
+  const el = {dataset: {items: "[]", loaded: "false"}, querySelector: () => null}
+  const hook = Object.create(AttentionNotifier)
+  hook.el = el
+  hook.env = t.env
+  hook.mounted()
+  el.dataset.loaded = "true"
+  el.dataset.items = JSON.stringify([{id: "a", title: "a"}, {id: "b", title: "b"}])
+  hook.updated()
+  assert.equal(t.notes.length, 0)
+  assert.equal(t.doc.title, "Wardmast")
+  el.dataset.items = JSON.stringify([
+    {id: "a", title: "a"},
+    {id: "b", title: "b"},
+    {id: "c", title: "c"}
+  ])
+  hook.updated()
+  assert.equal(t.notes.length, 1)
+  assert.equal(t.doc.title, "(1) Wardmast")
+})
+
+test("enable click does nothing once permission is decided", () => {
+  const t = fakeEnv({hidden: true, permission: "granted"})
+  let clickHandler
+  const button = {addEventListener: (_n, f) => (clickHandler = f), setAttribute() {}}
+  mount(t.env, [], {querySelector: () => button})
+  clickHandler({preventDefault() {}})
+  assert.equal(t.FakeNotification.requested, 0)
 })

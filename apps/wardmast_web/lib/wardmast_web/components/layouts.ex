@@ -310,13 +310,18 @@ defmodule WardmastWeb.Layouts do
     assigns = assign(assigns, :items_json, Jason.encode!(items))
 
     ~H"""
-    <span id="attention-notifier" phx-hook="AttentionNotifier" data-items={@items_json}>
+    <span
+      id="attention-notifier"
+      phx-hook="AttentionNotifier"
+      data-items={@items_json}
+      data-loaded={to_string(@inbox.ok? && !@inbox.failed)}
+    >
       <button
         type="button"
         id="enable-notifications"
         title="Enable browser notifications for new coordinator mail"
         aria-label="Enable browser notifications"
-        class="flex items-center justify-center size-[30px] rounded-[var(--radius-pill)] border border-solid border-[var(--border-default)] bg-[var(--surface-chrome)] cursor-pointer"
+        class="flex data-[permission=granted]:opacity-50 data-[permission=denied]:opacity-50 items-center justify-center size-[30px] rounded-[var(--radius-pill)] border border-solid border-[var(--border-default)] bg-[var(--surface-chrome)] cursor-pointer"
       >
         <WardmastWeb.CoreComponents.Core.icon name="hero-bell-micro" color="var(--text-secondary)" />
       </button>
