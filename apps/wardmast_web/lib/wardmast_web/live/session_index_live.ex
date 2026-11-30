@@ -713,6 +713,10 @@ defmodule WardmastWeb.SessionIndexLive do
       do: message
 
   def describe({:provisioning_failed, reason}), do: "provisioning failed (#{inspect(reason)})"
+  # bd-7ppo1r: the one-coordinator-per-workspace cap carries its own message.
+  def describe({:coordinator_cap_reached, details}),
+    do: Wardmast.Sessions.CoordinatorDefaults.describe_refusal(details)
+
   def describe({:launch_failed, status, _out}), do: "the launch command exited #{status}"
   def describe(reason), do: inspect(reason)
 

@@ -26,8 +26,9 @@ defmodule Wardmast.Sessions.IdleReaper do
                        tests drive `reap/1` synchronously).
     * `:interval_ms` — sweep cadence (default 900 000, 15 minutes).
     * `:idle_ttl_ms` — age past last activity before a `:running`,
-                       non-`keep_alive` session is reaped (default 86 400 000,
-                       24 hours — §4.6's suggested figure).
+                       non-`keep_alive` session is reaped (default 21 600 000,
+                       6 hours — HC T9, bd-7ppo1r; it was 24 hours, §4.6's
+                       suggested figure). See `idle_ttl_ms/0`.
     * `:fetch_limit` — max `:running` sessions scanned per sweep (default 200).
   """
 
@@ -40,7 +41,7 @@ defmodule Wardmast.Sessions.IdleReaper do
   alias Wardmast.Sessions.Session
 
   @default_interval_ms 15 * 60_000
-  @default_idle_ttl_ms 24 * 60 * 60_000
+  @default_idle_ttl_ms 6 * 60 * 60_000
   @default_fetch_limit 200
 
   @doc false
@@ -60,7 +61,7 @@ defmodule Wardmast.Sessions.IdleReaper do
   """
   @spec reap(keyword()) :: :ok
   def reap(opts \\ []) do
-    idle_ttl_ms = Keyword.get(opts, :idle_ttl_ms, cfg(:idle_ttl_ms, @default_idle_ttl_ms))
+    idle_ttl_ms = Keyword.get(opts, :idle_ttl_ms, idle_ttl_ms())
     fetch_limit = Keyword.get(opts, :fetch_limit, cfg(:fetch_limit, @default_fetch_limit))
     now = Keyword.get(opts, :now, DateTime.utc_now())
     runner = Keyword.get(opts, :runner)
@@ -77,6 +78,29 @@ defmodule Wardmast.Sessions.IdleReaper do
     e ->
       Logger.error("Wardmast.Sessions.IdleReaper sweep failed: #{Exception.message(e)}")
       :ok
+  end
+
+  @doc """
+  The configured idle TTL in milliseconds (`config :wardmast,
+  :sessions_idle_reaper, idle_ttl_ms: …`, default 6 hours). The one place the
+  sweep and the dock's countdown both read it from.
+  """
+  @spec idle_ttl_ms() :: pos_integer()
+  def idle_ttl_ms, do: cfg(:idle_ttl_ms, @default_idle_ttl_ms)
+
+  @doc """
+  Milliseconds until `reap/1` would kill `session` (0 once it is due), or `nil`
+  when it never will: a `keep_alive` pin exempts it, and only a `:running`
+  session is ever a candidate. `now` defaults to the clock.
+  """
+  @spec remaining_ms(Session.t(), DateTime.t()) :: non_neg_integer() | nil
+  def remaining_ms(session, now \\ DateTime.utc_now())
+  def remaining_ms(%Session{keep_alive: true}, _now), do: nil
+  def remaining_ms(%Session{status: status}, _now) when status != :running, do: nil
+
+  def remaining_ms(%Session{} = session, now) do
+    idle = DateTime.diff(now, last_activity(session), :millisecond)
+    max(idle_ttl_ms() - idle, 0)
   end
 
   @doc "The last-activity timestamp `reap/1` measures a session against."

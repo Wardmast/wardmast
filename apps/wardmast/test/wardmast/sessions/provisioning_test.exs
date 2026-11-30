@@ -119,7 +119,7 @@ defmodule Wardmast.Sessions.ProvisioningTest do
       session = launch!()
       body = File.read!(Layout.launch_script_path(session.id))
 
-      assert body =~ "exec claude\n"
+      assert body =~ "exec claude --model opus --effort medium\n"
       refute body =~ "--name"
     end
 
@@ -127,7 +127,7 @@ defmodule Wardmast.Sessions.ProvisioningTest do
       session = launch!(name: "refinement session")
       body = File.read!(Layout.launch_script_path(session.id))
 
-      assert body =~ "exec claude --name 'refinement session'\n"
+      assert body =~ "exec claude --name 'refinement session' --model opus --effort medium\n"
     end
 
     test "a name with a quote, space, $ and ; is shell-quoted and injects nothing (bd-o2vtsz)" do
@@ -147,12 +147,17 @@ defmodule Wardmast.Sessions.ProvisioningTest do
       script = Layout.launch_script_path(session.id)
 
       body = File.read!(script)
-      assert body =~ "exec claude --name " <> shell_quote(malicious) <> "\n"
+
+      assert body =~
+               "exec claude --name " <>
+                 shell_quote(malicious) <> " --model opus --effort medium\n"
 
       path = "#{bin_dir}:#{System.get_env("PATH")}"
       assert {_out, 0} = System.cmd("sh", [script], env: [{"PATH", path}], stderr_to_stdout: true)
 
-      assert File.read!(capture) |> String.split("\n", trim: true) == ["--name", malicious]
+      assert File.read!(capture) |> String.split("\n", trim: true) ==
+               ["--name", malicious, "--model", "opus", "--effort", "medium"]
+
       refute File.exists?(marker), "the ; inside the name must never run as a command"
     end
 
@@ -186,7 +191,9 @@ defmodule Wardmast.Sessions.ProvisioningTest do
 
       assert body =~
                "exec claude --name " <>
-                 shell_quote(malicious) <> " --remote-control " <> shell_quote(combined) <> "\n"
+                 shell_quote(malicious) <>
+                 " --model opus --effort medium --remote-control " <>
+                 shell_quote(combined) <> "\n"
 
       path = "#{bin_dir}:#{System.get_env("PATH")}"
       assert {_out, 0} = System.cmd("sh", [script], env: [{"PATH", path}], stderr_to_stdout: true)
@@ -210,7 +217,9 @@ defmodule Wardmast.Sessions.ProvisioningTest do
 
       body = File.read!(Layout.launch_script_path(session.id))
 
-      assert body =~ "exec claude --remote-control " <> shell_quote(session.id) <> "\n"
+      assert body =~
+               "exec claude --model opus --effort medium --remote-control " <>
+                 shell_quote(session.id) <> "\n"
     end
 
     test "remote_control and a name both land, name first (§8, bd-o2vtsz)" do
@@ -226,7 +235,7 @@ defmodule Wardmast.Sessions.ProvisioningTest do
       short_id = String.slice(session.id, 0..7)
 
       assert body =~
-               "exec claude --name 'afk session' --remote-control " <>
+               "exec claude --name 'afk session' --model opus --effort medium --remote-control " <>
                  shell_quote("afk session · #{short_id}") <> "\n"
     end
 
