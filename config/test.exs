@@ -554,3 +554,9 @@ config :wardmast, :worker_toolchain_mix_seed, false
 
 # In-server log rotation is off in the suite; tests drive `LogRotator.rotate/2` directly.
 config :wardmast, :log_rotation, enabled: false
+
+# bd-7ppo1r (HC T9): production allows one running coordinator per workspace.
+# The session suites launch several workspace-less coordinators side by side
+# to exercise listing, kill and streaming, so the cap is lifted here; the
+# tests that assert it (`CoordinatorDefaultsTest`) set it explicitly.
+config :wardmast, :sessions_coordinator_defaults, max_per_workspace: nil

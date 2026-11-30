@@ -69,6 +69,7 @@ defmodule Wardmast.Sessions do
   alias Wardmast.Accounts.Credentials
   alias Wardmast.Sessions.AccountCredentials
   alias Wardmast.Sessions.BridgeVerification
+  alias Wardmast.Sessions.CoordinatorDefaults
   alias Wardmast.Sessions.Guards
   alias Wardmast.Sessions.Naming
   alias Wardmast.Sessions.Provider
@@ -156,6 +157,12 @@ defmodule Wardmast.Sessions do
       `remote_control: true`, which needs a login of its own (mode B).
       Without `:auth_mode` or `:account`, a workspace whose account carries a
       setup token also gets mode A.
+    * `:model` / `:thinking` / `:thinking_argv` — the Claude model and effort the
+      pane runs. A plain coordinator launch that passes none gets
+      `Wardmast.Sessions.CoordinatorDefaults`' premium-tier model at normal
+      effort (bd-7ppo1r); such a launch is also refused with
+      `{:error, {:coordinator_cap_reached, details}}` while the workspace
+      already has `max_per_workspace` running coordinators.
     * `:can_dispatch` — default `false` (§10.1).
     * `:remote_control` — recorded; phase 8 acts on it.
     * `:provision` — `false` skips provisioning (the phase-1 shape, used by the
@@ -188,9 +195,11 @@ defmodule Wardmast.Sessions do
   """
   @spec launch(launch_opts()) :: {:ok, Session.t()} | {:error, term()}
   def launch(opts \\ []) do
+    opts = CoordinatorDefaults.apply_defaults(opts)
+
     with {:ok, opts} <- plan_auth(opts),
          {:ok, _socket_dir} <- Naming.ensure_socket_dir(),
-         {:ok, session} <- create_row(opts),
+         {:ok, session} <- create_capped_row(opts),
          {:ok, session} <- provision(session, opts) do
       start_scope(session, opts)
     end
@@ -730,6 +739,18 @@ defmodule Wardmast.Sessions do
   end
 
   # -- launch internals -------------------------------------------------------
+
+  # bd-7ppo1r: the one-coordinator-per-workspace cap. The check and the insert
+  # run under one node-wide lock per workspace so two simultaneous launches
+  # cannot both read "none running" — the row the first writes (`:starting`)
+  # is what the second then counts.
+  defp create_capped_row(opts) do
+    lock = {{:coordinator_cap, Keyword.get(opts, :workspace_id)}, self()}
+
+    :global.trans(lock, fn ->
+      with :ok <- CoordinatorDefaults.check_cap(opts), do: create_row(opts)
+    end)
+  end
 
   defp create_row(opts) do
     Ash.create(Session, %{

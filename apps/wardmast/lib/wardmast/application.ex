@@ -266,7 +266,7 @@ defmodule Wardmast.Application do
         Wardmast.Sessions.Heartbeat,
         # Idle-TTL sweep (bd-3qkbch, phase 10, §4.6 item 2): terminates
         # coordinator sessions with no client or turn activity for
-        # `:idle_ttl_ms` (default 24h), unless pinned `keep_alive`. See
+        # `:idle_ttl_ms` (default 6h), unless pinned `keep_alive`. See
         # Wardmast.Sessions.IdleReaper.
         Wardmast.Sessions.IdleReaper,
         # Kill-after-grace policy for orphan scopes (bd-3qkbch, phase 10, §4.6
