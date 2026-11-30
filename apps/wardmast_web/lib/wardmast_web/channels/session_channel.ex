@@ -100,7 +100,7 @@ defmodule WardmastWeb.SessionChannel do
   alias Wardmast.Sessions.TranscriptReplay
 
   # How often an attached channel re-stamps `last_client_at` (§4.6 item 2) —
-  # short enough that `Wardmast.Sessions.IdleReaper`'s 24h default TTL never
+  # short enough that `Wardmast.Sessions.IdleReaper`'s default TTL (6h) never
   # sees a continuously-attached client as idle, long enough not to matter as
   # write load.
   @touch_client_interval_ms 5 * 60_000
