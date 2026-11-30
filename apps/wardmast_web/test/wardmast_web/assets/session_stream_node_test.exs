@@ -36,7 +36,8 @@ defmodule WardmastWeb.SessionStreamNodeTest do
     "apps/wardmast_web/test/js/session_keys_test.mjs",
     "apps/wardmast_web/test/js/session_dock_test.mjs",
     "apps/wardmast_web/test/js/session_dock_size_test.mjs",
-    "apps/wardmast_web/test/js/nav_rail_test.mjs"
+    "apps/wardmast_web/test/js/nav_rail_test.mjs",
+    "apps/wardmast_web/test/js/attention_notifier_test.mjs"
   ]
 
   test "node --test apps/wardmast_web/test/js passes" do
