@@ -438,6 +438,20 @@ defmodule WardmastWeb.SessionDockLiveTest do
       assert has_element?(dock, "#session-dock-roster-#{session.id}")
     end
 
+    test "a second coordinator in the same scope is refused with the cap message (bd-7ppo1r)",
+         %{conn: conn} do
+      put_env(:sessions_coordinator_defaults, max_per_workspace: 1)
+      first = launch!(name: "the one")
+      {_view, dock} = dock(conn)
+      render_click(element(dock, "#session-dock-new-session"))
+
+      dock |> form("#session-dock-launch-form", %{"name" => "the second"}) |> render_submit()
+
+      assert has_element?(dock, "#session-dock-launch-error", "already has 1 running coordinator")
+      assert has_element?(dock, "#session-dock-launch-error", first.id)
+      assert [_only] = Sessions.list()
+    end
+
     test "expanding the launched window collapses whatever was expanded before it", %{
       conn: conn
     } do
@@ -1180,6 +1194,54 @@ defmodule WardmastWeb.SessionDockLiveTest do
 
       html = render(dock)
       assert length(Regex.scan(~r/id="session-dock-window-/, html)) == 8
+    end
+  end
+
+  describe "idle countdown (bd-7ppo1r)" do
+    test "an unpinned running session shows the time left before the idle reaper ends it",
+         %{conn: conn} do
+      put_env(:sessions_idle_reaper, idle_ttl_ms: 3 * 3_600_000)
+      session = launch!(name: "counting")
+      {_view, dock} = dock(conn)
+      open!(dock, session)
+
+      assert has_element?(dock, "#session-dock-idle-ttl-#{session.id}")
+      assert element(dock, "#session-dock-idle-ttl-#{session.id}") |> render() =~ "2h 59m"
+    end
+
+    test "the countdown ticks without a reload", %{conn: conn} do
+      put_env(:sessions_idle_reaper, idle_ttl_ms: 3 * 3_600_000)
+      session = launch!(name: "ticking")
+      {_view, dock} = dock(conn)
+      open!(dock, session)
+
+      later = DateTime.add(DateTime.utc_now(), 2 * 3_600_000, :millisecond)
+      send(dock.pid, {:idle_tick, later})
+      render(dock)
+
+      assert element(dock, "#session-dock-idle-ttl-#{session.id}") |> render() =~ "59m"
+    end
+
+    test "one click keeps it alive: the pin removes the countdown", %{conn: conn} do
+      session = launch!(name: "pin-me")
+      {_view, dock} = dock(conn)
+      open!(dock, session)
+
+      assert has_element?(dock, "#session-dock-idle-keepalive-#{session.id}")
+      render_click(element(dock, "#session-dock-idle-keepalive-#{session.id}"))
+
+      assert {:ok, %{keep_alive: true}} = Sessions.get(session.id)
+      refute has_element?(dock, "#session-dock-idle-ttl-#{session.id}")
+      refute has_element?(dock, "#session-dock-idle-keepalive-#{session.id}")
+    end
+
+    test "a pinned session shows no countdown", %{conn: conn} do
+      session = launch!(name: "pinned-already")
+      {:ok, _} = Sessions.set_keep_alive(session, true)
+      {_view, dock} = dock(conn)
+      open!(dock, session)
+
+      refute has_element?(dock, "#session-dock-idle-ttl-#{session.id}")
     end
   end
 

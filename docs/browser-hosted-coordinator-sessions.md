@@ -510,7 +510,7 @@ which checks the preconditions, runs the test from `apps/wardmast` (an umbrella
 2. **Idle deadline (`Wardmast.Sessions.IdleReaper`).** A periodic sweep
    (default 15m) reaps any `:running`, non-`keep_alive` session whose newest
    of `last_client_at` / `last_turn_at` / `started_at` is older than
-   `:idle_ttl_ms` (default 24h, §4.6's own suggested figure), via the same
+   `:idle_ttl_ms` (default 6h since bd-7ppo1r; was §4.6's 24h), via the same
    `Sessions.kill/2` an operator or the dashboard would use. `keep_alive`
    (`Sessions.set_keep_alive/2`) is an unconditional pin — a session so
    marked is never a candidate, however stale its clock reads, and is

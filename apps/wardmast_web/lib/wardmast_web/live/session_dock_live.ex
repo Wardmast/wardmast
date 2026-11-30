@@ -162,6 +162,7 @@ defmodule WardmastWeb.SessionDockLive do
   alias Wardmast.Sessions
   alias Wardmast.Sessions.BridgeVerification
   alias Wardmast.Sessions.DisplayName
+  alias Wardmast.Sessions.IdleReaper
   alias Wardmast.Sessions.Transcript
   alias Wardmast.Sessions.TranscriptReplay
   alias WardmastWeb.CoreComponents.Data
@@ -190,6 +191,10 @@ defmodule WardmastWeb.SessionDockLive do
   # catches the next sweep". The timer only exists while the panel does.
   @usage_refresh_ms 30_000
 
+  # How often the idle countdown (bd-7ppo1r) re-renders and re-reads the rows.
+  # Minute resolution is all the countdown shows.
+  @idle_tick_ms 60_000
+
   # The expanded window's size presets (bd-covojz). Three, not a drag handle:
   # the epic (bd-1hdg5b) rejected free-floating windows partly because a
   # continuous drag-resize is the worst case for terminal refit, and each of
@@ -214,10 +219,13 @@ defmodule WardmastWeb.SessionDockLive do
       # the hook's `restore` if it arrived first — see `handle_event("restore")`.
       |> assign(:load_state, :loading)
       |> assign(:pending_restore, nil)
+      # The clock the idle countdown reads (bd-7ppo1r); advanced by `:idle_tick`.
+      |> assign(:now, DateTime.utc_now())
 
     socket =
       if connected?(socket) do
         Phoenix.PubSub.subscribe(Wardmast.PubSub, Sessions.lifecycle_topic())
+        Process.send_after(self(), :idle_tick, @idle_tick_ms)
         start_load(socket)
       else
         socket
@@ -678,6 +686,24 @@ defmodule WardmastWeb.SessionDockLive do
     end
   end
 
+  # bd-7ppo1r: the idle countdown. Re-reads the rows too, so a turn or an
+  # attach since the last tick pushes the deadline out on screen the way it
+  # does in `IdleReaper`. `{:idle_tick, now}` is the same tick with the clock
+  # supplied, which is how a test moves time without waiting a minute.
+  def handle_info(:idle_tick, socket) do
+    if connected?(socket), do: Process.send_after(self(), :idle_tick, @idle_tick_ms)
+    handle_info({:idle_tick, DateTime.utc_now()}, socket)
+  end
+
+  def handle_info({:idle_tick, %DateTime{} = now}, socket) do
+    socket = assign(socket, :now, now)
+
+    socket =
+      if socket.assigns.load_state == :loaded, do: load_sessions(socket), else: socket
+
+    {:noreply, socket}
+  end
+
   # The lifecycle topic is shared, and a sticky child outlives the page it was
   # rendered from — anything else that lands here is not this view's business.
   def handle_info(_message, socket), do: {:noreply, socket}
@@ -1132,6 +1158,7 @@ defmodule WardmastWeb.SessionDockLive do
         menu_open?={@menu_id == session.id}
         info_open?={@info_id == session.id}
         usage={@info_usage}
+        now={@now}
         size={Map.get(@sizes, session.id, @default_size)}
         size_fallback?={@expanded_id == session.id and @size_fallback?}
       />
@@ -1655,6 +1682,7 @@ defmodule WardmastWeb.SessionDockLive do
   attr :menu_open?, :boolean, required: true
   attr :info_open?, :boolean, required: true
   attr :usage, :any, required: true, doc: "the info panel's rollup, or nil"
+  attr :now, :any, required: true, doc: "the clock the idle countdown reads (bd-7ppo1r)"
 
   attr :size, :string,
     required: true,
@@ -1713,6 +1741,18 @@ defmodule WardmastWeb.SessionDockLive do
       "its reader never started."
   end
 
+  # "2h 59m", "12m", "<1m" — the idle countdown (bd-7ppo1r).
+  defp format_remaining(ms) when ms < 60_000, do: "<1m"
+
+  defp format_remaining(ms) do
+    minutes = div(ms, 60_000)
+
+    case {div(minutes, 60), rem(minutes, 60)} do
+      {0, m} -> "#{m}m"
+      {h, m} -> "#{h}h #{m}m"
+    end
+  end
+
   # Byte figures an operator reads, not a number of bytes. Deliberately terse:
   # this sits in a 10px line inside a terminal's chrome.
   defp format_bytes(bytes) when is_integer(bytes) and bytes >= 1_048_576 do
@@ -1750,6 +1790,8 @@ defmodule WardmastWeb.SessionDockLive do
       )
       |> assign(:name, DisplayName.resolve(assigns.session))
       |> assign(:running?, assigns.session.status == :running and not assigns.frozen?)
+      # bd-7ppo1r: ms until `IdleReaper` ends this session; nil when pinned.
+      |> assign(:idle_remaining_ms, IdleReaper.remaining_ms(assigns.session, assigns.now))
       # What is actually rendered: the operator's choice, unless the client has
       # reported that a side panel does not fit on this viewport.
       # A fallback is a thing that happened to a *side panel*. It has nothing to
@@ -2178,6 +2220,35 @@ defmodule WardmastWeb.SessionDockLive do
         >
           bridge unavailable
         </span>
+
+        <%!-- bd-7ppo1r: the idle-TTL countdown. `IdleReaper` ends an unpinned
+              session after `idle_ttl_ms` without client or turn activity;
+              this says how long is left, and Keep alive is the same pin as
+              the overflow's, one click away. Hidden once pinned. --%>
+        <span
+          :if={@running? and is_integer(@idle_remaining_ms)}
+          id={"session-dock-idle-ttl-#{@session.id}"}
+          title="Ends automatically when idle — any attach or turn resets this. Keep alive to pin it."
+          class={[
+            "shrink-0 text-[10px] font-[family-name:var(--font-mono)]",
+            if(@idle_remaining_ms <= 15 * 60_000,
+              do: "text-[var(--arb-attention)]",
+              else: "text-[var(--text-label)]"
+            )
+          ]}
+        >
+          idle stop in {format_remaining(@idle_remaining_ms)}
+        </span>
+        <button
+          :if={@running? and @expanded? and is_integer(@idle_remaining_ms)}
+          type="button"
+          id={"session-dock-idle-keepalive-#{@session.id}"}
+          phx-click="toggle_keep_alive"
+          phx-value-id={@session.id}
+          class="shrink-0 px-1.5 h-[18px] flex items-center rounded-[var(--radius-field)] text-[10px] font-medium text-[var(--text-label)] hover:text-[var(--text-primary)] bg-transparent border border-[var(--border-subtle,currentColor)] cursor-pointer transition-colors"
+        >
+          Keep alive
+        </button>
 
         <%!-- Why it is over, in the title bar, where a collapsed window can
               still say it (bd-a292yj). Truncated by design; the whole reason
