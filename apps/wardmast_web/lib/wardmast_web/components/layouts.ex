@@ -207,6 +207,7 @@ defmodule WardmastWeb.Layouts do
           on_exhaustion={@quota_on_exhaustion}
         />
         <WardmastWeb.CoreComponents.Feedback.live_badge id="appshell-live" live={@live} />
+        <.attention_notifier inbox={@coordinator_inbox} />
         <.coordinator_inbox_trigger inbox={@coordinator_inbox} />
       </div>
     </header>
@@ -292,6 +293,43 @@ defmodule WardmastWeb.Layouts do
 
     <.toast_group flash={@flash} />
     """
+  end
+
+  attr(:inbox, AsyncResult, required: true)
+
+  # Client half of bd-9bm07g: `AttentionNotifier` (assets/js/attention_notifier.mjs)
+  # diffs `data-items` on every patch and, while the tab is hidden, badges the
+  # title/favicon and — only with permission — raises a Notification. The
+  # button is the sole place permission is requested.
+  defp attention_notifier(assigns) do
+    items =
+      assigns.inbox
+      |> inbox_messages()
+      |> Enum.map(fn m -> %{id: to_string(m.id), title: notification_title(m)} end)
+
+    assigns = assign(assigns, :items_json, Jason.encode!(items))
+
+    ~H"""
+    <span id="attention-notifier" phx-hook="AttentionNotifier" data-items={@items_json}>
+      <button
+        type="button"
+        id="enable-notifications"
+        title="Enable browser notifications for new coordinator mail"
+        aria-label="Enable browser notifications"
+        class="flex items-center justify-center size-[30px] rounded-[var(--radius-pill)] border border-solid border-[var(--border-default)] bg-[var(--surface-chrome)] cursor-pointer"
+      >
+        <WardmastWeb.CoreComponents.Core.icon name="hero-bell-micro" color="var(--text-secondary)" />
+      </button>
+    </span>
+    """
+  end
+
+  defp notification_title(m) do
+    subject = Map.get(m, :subject)
+
+    if is_binary(subject) and subject != "",
+      do: subject,
+      else: "New #{m.kind} from #{m.from_ref || "?"}"
   end
 
   attr(:inbox, AsyncResult, required: true)

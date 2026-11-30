@@ -26,6 +26,7 @@ import {hooks as colocatedHooks} from "phoenix-colocated/wardmast_web"
 import topbar from "../vendor/topbar"
 import {SessionDock} from "./session_dock.mjs"
 import {NavRail} from "./nav_rail.mjs"
+import {AttentionNotifier} from "./attention_notifier.mjs"
 import {insideTerminal} from "./session_keys.mjs"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
@@ -36,6 +37,7 @@ const Hooks = {
   SessionDock,
   // bd-d63b1c: the nav rail's pin (localStorage) and its below-lg overlay.
   NavRail,
+  AttentionNotifier,
 }
 
 const liveSocket = new LiveSocket("/live", Socket, {

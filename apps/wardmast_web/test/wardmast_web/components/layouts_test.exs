@@ -146,6 +146,18 @@ defmodule WardmastWeb.LayoutsTest do
       assert "border-b" in classes(bar)
     end
 
+    test "wires the browser-notification hook next to the inbox trigger" do
+      bar = status_bar(render_app())
+
+      notifier = LazyHTML.query(bar, "#attention-notifier")
+      assert Enum.count(notifier) == 1
+      assert LazyHTML.attribute(notifier, "phx-hook") == ["AttentionNotifier"]
+      assert LazyHTML.attribute(notifier, "data-items") == ["[]"]
+      # Permission is only ever requested from this explicit button.
+      assert bar |> LazyHTML.query("#attention-notifier #enable-notifications") |> Enum.count() ==
+               1
+    end
+
     test "carries the wordmark and the whole right cluster, but no nav links" do
       quota = Wardmast.Quota.blank_view("anthropic")
       bar = status_bar(render_app(%{quotas: [quota, Wardmast.Quota.blank_view("codex")]}))
