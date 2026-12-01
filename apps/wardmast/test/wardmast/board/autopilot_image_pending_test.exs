@@ -199,5 +199,97 @@ defmodule Wardmast.Board.AutopilotImagePendingTest do
       assert hold_reason =~ "denied"
       refute_received {:escalated, _, _, _}
     end
+
+    test "an error settlement immediately clears publishing hold even while paused or before re-dispatch" do
+      pid = start(dispatching(%{"bd-1" => [{:error, pending_hold()}]}))
+
+      assert {:error, {:no_node_capacity, %{image_key: @image_key}}} = Autopilot.tick(pid)
+      assert_receive {:dispatch_attempt, "bd-1"}
+      assert_receive {:dispatch_attempt, "bd-2"}
+      settle(pid)
+
+      Autopilot.pause(pid)
+      send(pid, {:image_settled, @image_key, {:error, {:push_failed, "r", 1, "denied"}}})
+      _ = :sys.get_state(pid)
+
+      board = Autopilot.board(pid)
+      assert_received {:holds, holds}
+
+      refute Enum.any?(holds, fn {id, {:hold, reason}} ->
+               id == "bd-1" and reason =~ "publishing"
+             end)
+
+      assert board.walk.promote == "bd-1"
+    end
+
+    test "a pending publish that exceeds publish_timeout_ms stops holding as publishing" do
+      test = self()
+      {:ok, clock} = Agent.start_link(fn -> ~U[2026-11-30 12:00:00Z] end)
+
+      {:ok, pid} =
+        Autopilot.start_link(
+          name: nil,
+          interval_ms: :never,
+          debounce_ms: 60_000,
+          topics: [],
+          follow_up: false,
+          paused: false,
+          publish_timeout_ms: fn -> 5_000 end,
+          registry_settled?: fn -> true end,
+          record_shadow: fn _attrs -> :ok end,
+          now: fn -> Agent.get(clock, & &1) end,
+          escalate: fn id, reason, attempts -> send(test, {:escalated, id, reason, attempts}) end,
+          snapshot: snapshot(test),
+          dispatch: fn id, extra ->
+            send(test, {:dispatch_attempt, id, extra})
+
+            if Keyword.get(extra, :image_pending_expired) do
+              {:error,
+               {:no_node_capacity,
+                %{
+                  task_id: id,
+                  node: nil,
+                  image_error: {:timeout, 5_000},
+                  phrase: "the registry image is not available ({:timeout, 5000})",
+                  message: "held — timeout"
+                }}}
+            else
+              {:error, pending_hold()}
+            end
+          end
+        )
+
+      assert {:error, {:no_node_capacity, %{image_key: @image_key}}} = Autopilot.tick(pid)
+      assert_receive {:dispatch_attempt, "bd-1", _}
+      settle(pid)
+
+      # Drain any holds messages from tick 1 before advancing past publish_timeout_ms.
+      drain_holds = fn drain_fn ->
+        receive do
+          {:holds, _} -> drain_fn.(drain_fn)
+        after
+          0 -> :ok
+        end
+      end
+
+      drain_holds.(drain_holds)
+
+      # Advance clock past publish_timeout_ms (5s): bd-1 must be dispatched with image_pending_expired
+      # instead of remaining held as "publishing".
+      Agent.update(clock, &DateTime.add(&1, 6, :second))
+
+      assert {:error, {:no_node_capacity, %{image_error: {:timeout, 5_000}}}} =
+               Autopilot.tick(pid)
+
+      assert_receive {:dispatch_attempt, "bd-1", extra}
+      assert Keyword.get(extra, :image_pending_expired) == true
+      settle(pid)
+
+      drain_holds.(drain_holds)
+      _board = Autopilot.board(pid)
+      assert_received {:holds, %{"bd-1" => {:hold, hold_reason}}}
+      refute hold_reason =~ "publishing"
+      assert hold_reason =~ "timeout"
+    end
   end
 end

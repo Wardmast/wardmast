@@ -1007,6 +1007,73 @@ defmodule Wardmast.Worker.Image.PublisherTest do
       assert_receive {:settled, ^key, {:error, {:push_failed, _, 1, _}}}, 5_000
     end
 
+    test "wait: false delivers a failed publish to every concurrent waiter before starting a new flight",
+         %{opts: opts, ctx: ctx} do
+      test = self()
+      first_push = :atomics.new(1, [])
+
+      gated =
+        runner(test, %{
+          "push" => fn _ ->
+            if :atomics.add_get(first_push, 1, 1) == 1 do
+              send(test, {:push_blocked, self()})
+              receive do: (:release -> :ok)
+            end
+
+            {"denied", 1}
+          end
+        })
+
+      nowait =
+        opts
+        |> Keyword.put(:runner, gated)
+        |> Keyword.put(:wait, false)
+        |> Keyword.put(:on_done, fn key, result -> send(test, {:settled, key, result}) end)
+
+      assert {:pending, key} = Publisher.ensure_ready(ctx, nowait)
+      assert_receive {:push_blocked, blocked}
+      assert {:pending, ^key} = Publisher.ensure_ready(ctx, nowait)
+
+      send(blocked, :release)
+      assert_receive {:settled, ^key, {:error, {:push_failed, _, 1, _}}}, 5_000
+      assert_receive {:settled, ^key, {:error, {:push_failed, _, 1, _}}}, 5_000
+
+      # Both concurrent waiters receive the failure instead of the second one restarting a doomed publish.
+      assert {:error, {:push_failed, _, 1, _}} = Publisher.ensure_ready(ctx, nowait)
+      assert {:error, {:push_failed, _, 1, _}} = Publisher.ensure_ready(ctx, nowait)
+      # Once all waiters consumed the failure, a subsequent call starts a fresh flight.
+      assert {:pending, ^key} = Publisher.ensure_ready(ctx, nowait)
+      assert_receive {:settled, ^key, {:error, {:push_failed, _, 1, _}}}, 5_000
+    end
+
+    test "a hung flight times out after publish_timeout_ms, stops, and notifies waiters",
+         %{opts: opts, ctx: ctx} do
+      test = self()
+
+      hung =
+        runner(test, %{
+          "push" => fn _ ->
+            send(test, {:hung_started, self()})
+            receive do: (:never -> {"", 0})
+          end
+        })
+
+      nowait =
+        opts
+        |> Keyword.put(:runner, hung)
+        |> Keyword.put(:wait, false)
+        |> Keyword.put(:flight_timeout_ms, 60)
+        |> Keyword.put(:on_done, fn key, result -> send(test, {:settled, key, result}) end)
+
+      assert {:pending, key} = Publisher.ensure_ready(ctx, nowait)
+      assert_receive {:hung_started, hung_pid}, 2_000
+      ref = Process.monitor(hung_pid)
+
+      assert_receive {:settled, ^key, {:error, {:timeout, 60}}}, 2_000
+      assert_receive {:DOWN, ^ref, :process, ^hung_pid, _reason}, 2_000
+      assert {:error, {:timeout, 60}} = Publisher.ensure_ready(ctx, nowait)
+    end
+
     test "fallback/2 follows worker.placement" do
       assert Publisher.fallback(:prefer_remote, {:timeout, 5}) == {:local, {:timeout, 5}}
       assert Publisher.fallback(:remote_only, {:timeout, 5}) == {:hold, {:timeout, 5}}

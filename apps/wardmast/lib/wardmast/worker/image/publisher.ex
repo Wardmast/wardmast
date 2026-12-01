@@ -241,27 +241,34 @@ defmodule Wardmast.Worker.Image.Publisher do
 
   defp flight(key, kind, fun, opts) do
     server = Keyword.get(opts, :server, __MODULE__)
+    flight_timeout = flight_timeout_ms(opts)
 
     if Keyword.get(opts, :wait, true) == false,
-      do: flight_nowait(server, key, kind, fun, Keyword.get(opts, :on_done)),
-      else: flight_wait(server, key, kind, fun, opts)
+      do: flight_nowait(server, key, kind, fun, Keyword.get(opts, :on_done), flight_timeout),
+      else: flight_wait(server, key, kind, fun, flight_timeout, opts)
   end
 
-  defp flight_nowait(server, key, kind, fun, on_done) do
-    GenServer.call(server, {:ensure_nowait, key, kind, fun, on_done}, 5_000)
+  defp flight_timeout_ms(opts) do
+    Keyword.get_lazy(opts, :flight_timeout_ms, fn ->
+      config(:flight_timeout_ms, Settings.publish_timeout_ms())
+    end)
+  end
+
+  defp flight_nowait(server, key, kind, fun, on_done, flight_timeout) do
+    GenServer.call(server, {:ensure_nowait, key, kind, fun, on_done, flight_timeout}, 5_000)
   catch
     :exit, {:noproc, _} -> {:error, :publisher_not_running}
     :exit, {:timeout, _} -> {:error, :publisher_busy}
   end
 
-  defp flight_wait(server, key, kind, fun, opts) do
+  defp flight_wait(server, key, kind, fun, flight_timeout, opts) do
     timeout =
       Keyword.get_lazy(opts, :timeout_ms, fn ->
         config(:timeout_ms, Settings.publish_timeout_ms())
       end)
 
     try do
-      GenServer.call(server, {:ensure, key, kind, fun}, timeout)
+      GenServer.call(server, {:ensure, key, kind, fun, flight_timeout}, timeout)
     catch
       :exit, {:timeout, _} -> {:error, {:timeout, timeout}}
       :exit, {:noproc, _} -> {:error, :publisher_not_running}
@@ -365,24 +372,46 @@ defmodule Wardmast.Worker.Image.Publisher do
 
   @impl true
   def handle_call({:ensure, key, kind, fun}, from, state) do
+    handle_call({:ensure, key, kind, fun, Settings.default_publish_timeout_ms()}, from, state)
+  end
+
+  def handle_call({:ensure, key, kind, fun, flight_timeout}, from, state) do
     case state.cache do
-      %{^key => result} -> {:reply, {:ok, result}, state}
-      _ -> {:noreply, join_or_start(state, key, kind, fun, from)}
+      %{^key => result} ->
+        {:reply, {:ok, result}, state}
+
+      _ ->
+        {:noreply,
+         state
+         |> Map.put(:failed, Map.delete(state.failed, key))
+         |> join_or_start(key, kind, fun, from, flight_timeout)}
     end
   end
 
   # bd-5fpj59: the caller does not wait. Its `on_done` rides in the waiter list
   # as `{:notify, fun}` and runs when the flight settles.
-  def handle_call({:ensure_nowait, key, kind, fun, on_done}, _from, state) do
+  def handle_call({:ensure_nowait, key, kind, fun, on_done}, from, state) do
+    handle_call(
+      {:ensure_nowait, key, kind, fun, on_done, Settings.default_publish_timeout_ms()},
+      from,
+      state
+    )
+  end
+
+  def handle_call({:ensure_nowait, key, kind, fun, on_done, flight_timeout}, _from, state) do
     case state do
       %{cache: %{^key => result}} ->
         {:reply, {:ok, result}, state}
+
+      %{failed: %{^key => %{reason: reason, remaining: n}}} ->
+        {:reply, {:error, reason}, consume_failed(state, key, n)}
 
       %{failed: %{^key => reason}} ->
         {:reply, {:error, reason}, %{state | failed: Map.delete(state.failed, key)}}
 
       _ ->
-        {:reply, {:pending, key}, join_or_start(state, key, kind, fun, {:notify, on_done})}
+        {:reply, {:pending, key},
+         join_or_start(state, key, kind, fun, {:notify, on_done}, flight_timeout)}
     end
   end
 
@@ -407,7 +436,8 @@ defmodule Wardmast.Worker.Image.Publisher do
             key,
             :controller,
             fn -> Pipeline.publish_controller(cfg, []) end,
-            nil
+            nil,
+            Settings.default_publish_timeout_ms()
           )
 
         :unset ->
@@ -415,6 +445,18 @@ defmodule Wardmast.Worker.Image.Publisher do
       end
 
     {:noreply, state}
+  end
+
+  def handle_info({:flight_timeout, key, ref, timeout_ms}, %{tasks: tasks} = state) do
+    case Map.get(tasks, ref) do
+      %{key: ^key, pid: pid} ->
+        Process.demonitor(ref, [:flush])
+        _ = Task.Supervisor.terminate_child(state.sup, pid)
+        {:noreply, finish(state, ref, {:error, {:timeout, timeout_ms}})}
+
+      _ ->
+        {:noreply, state}
+    end
   end
 
   def handle_info({ref, result}, %{tasks: tasks} = state) when is_map_key(tasks, ref) do
@@ -429,7 +471,7 @@ defmodule Wardmast.Worker.Image.Publisher do
 
   def handle_info(_msg, state), do: {:noreply, state}
 
-  defp join_or_start(state, key, kind, fun, from) do
+  defp join_or_start(state, key, kind, fun, from, flight_timeout) do
     waiters = List.wrap(from)
 
     case state.inflight do
@@ -438,17 +480,32 @@ defmodule Wardmast.Worker.Image.Publisher do
 
       _ ->
         task = Task.Supervisor.async_nolink(state.sup, fun)
+        timer = schedule_flight_timeout(key, task.ref, flight_timeout)
 
         %{
           state
           | inflight: Map.put(state.inflight, key, waiters),
-            tasks: Map.put(state.tasks, task.ref, {key, kind})
+            tasks:
+              Map.put(state.tasks, task.ref, %{
+                key: key,
+                kind: kind,
+                pid: task.pid,
+                timer: timer
+              })
         }
     end
   end
 
+  defp schedule_flight_timeout(key, ref, timeout_ms)
+       when is_integer(timeout_ms) and timeout_ms > 0 do
+    Process.send_after(self(), {:flight_timeout, key, ref, timeout_ms}, timeout_ms)
+  end
+
+  defp schedule_flight_timeout(_key, _ref, _timeout_ms), do: nil
+
   defp finish(state, ref, result) do
-    {{key, kind}, tasks} = Map.pop(state.tasks, ref)
+    {%{key: key, kind: kind, timer: timer}, tasks} = Map.pop(state.tasks, ref)
+    if timer, do: Process.cancel_timer(timer)
     {waiters, inflight} = Map.pop(state.inflight, key, [])
     state = %{state | tasks: tasks, inflight: inflight}
 
@@ -468,12 +525,19 @@ defmodule Wardmast.Worker.Image.Publisher do
     state
   end
 
-  # A failure is remembered (until a no-wait caller collects it) only when
+  defp consume_failed(state, key, n) when n > 1,
+    do: put_in(state.failed[key].remaining, n - 1)
+
+  defp consume_failed(state, key, _n),
+    do: %{state | failed: Map.delete(state.failed, key)}
+
+  # A failure is remembered (until no-wait callers collect it) only when
   # someone who did not wait was told to expect the result.
   defp remember_failure(state, key, waiters, {:error, reason}) do
-    if Enum.any?(waiters, &match?({:notify, _}, &1)),
-      do: %{state | failed: Map.put(state.failed, key, reason)},
-      else: state
+    case Enum.count(waiters, &match?({:notify, _}, &1)) do
+      0 -> state
+      n -> %{state | failed: Map.put(state.failed, key, %{reason: reason, remaining: n})}
+    end
   end
 
   defp remember_failure(state, key, _waiters, _result),
@@ -510,6 +574,7 @@ defmodule Wardmast.Worker.Image.Publisher do
   defp record_success(state, key, kind, published) do
     entry = %{kind: kind, ref: published.ref, tag: published.tag, at: DateTime.utc_now()}
     excluded = get_in(published, [:seed, :excluded]) || []
+    if kind == :worker, do: announce_published(key)
 
     %{
       state
@@ -518,5 +583,17 @@ defmodule Wardmast.Worker.Image.Publisher do
         last_error: nil,
         seed_excluded: if(kind == :worker, do: excluded, else: state.seed_excluded)
     }
+  end
+
+  defp announce_published(key) do
+    if Process.whereis(Wardmast.PubSub) do
+      Phoenix.PubSub.broadcast(
+        Wardmast.PubSub,
+        Wardmast.Board.Autopilot.topic(),
+        {:image_published, key}
+      )
+    end
+  rescue
+    _ -> :ok
   end
 end

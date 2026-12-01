@@ -195,6 +195,20 @@ defmodule Wardmast.Worker.CliSet.Watcher do
   def classify_error({:public_registry, _}), do: :permanent
   def classify_error({:registry_credentials, _, _}), do: :permanent
   def classify_error({:cli_unavailable, _}), do: :permanent
+  def classify_error(%Req.TransportError{}), do: :transient
+  def classify_error({:prebuilt_unresolvable, _ref, reason}), do: classify_error(reason)
+
+  def classify_error(reason)
+      when reason in [
+             :nxdomain,
+             :econnrefused,
+             :econnreset,
+             :etimedout,
+             :ehostunreach,
+             :enetunreach,
+             :closed
+           ],
+      do: :transient
 
   def classify_error({:build_failed, _ref, _status, output}) when is_binary(output) do
     down = String.downcase(output)
@@ -358,39 +372,46 @@ defmodule Wardmast.Worker.CliSet.Watcher do
     publish = Keyword.get(opts, :publish, default_publish)
     schedule = Keyword.get(opts, :retry_schedule_ms, @retry_schedule_ms)
 
-    Enum.map_reduce(entries, state, fn %{key: key} = entry, acc ->
-      prior = get_in(acc.retries, [key, :attempts]) || 0
-      attempt = prior + 1
-      prior_ref = get_in(acc.retries, [key, :ref])
-      fallback_ref = prior_ref || resolve_ref(nil, entry, opts)
+    {results, {state, _probes}} =
+      Enum.map_reduce(entries, {state, %{}}, fn %{key: key} = entry, {acc, probes} ->
+        prior = get_in(acc.retries, [key, :attempts]) || 0
+        attempt = prior + 1
+        prior_ref = get_in(acc.retries, [key, :ref])
+        fallback_ref = prior_ref || resolve_ref(nil, entry, opts)
 
-      if prior > 0 do
-        Logger.warning(
-          "CliSet.Watcher: retrying republish of #{inspect(key)} (#{fallback_ref}, attempt #{attempt})"
-        )
-      end
-
-      raw = invoke_publish(entry, fallback_ref, publish, opts)
-      result = normalize_result(raw)
-      ref = resolve_ref(result, entry, opts, fallback_ref)
-      acc = record_outcome(acc, entry, result, ref, attempt, schedule)
-      {{key, result}, acc}
-    end)
-  end
-
-  defp invoke_publish(%{ctx: ctx}, fallback_ref, publish, opts) do
-    ctx = hydrate(ctx)
-
-    case check_reachability(ctx, opts) do
-      :ok ->
-        try do
-          publish.(ctx)
-        catch
-          kind, reason -> {:error, {kind, reason}}
+        if prior > 0 do
+          Logger.warning(
+            "CliSet.Watcher: retrying republish of #{inspect(key)} (#{fallback_ref}, attempt #{attempt})"
+          )
         end
 
-      {:error, reason} ->
-        {:error, {:registry_unreachable, fallback_ref, reason}}
+        {raw, probes} = invoke_publish(entry, fallback_ref, publish, opts, probes)
+        result = normalize_result(raw)
+        ref = resolve_ref(result, entry, opts, fallback_ref)
+        host = registry_host(entry, ref, opts)
+        acc = record_outcome(acc, entry, result, ref, host, attempt, schedule)
+        {{key, result}, {acc, probes}}
+      end)
+
+    {results, state}
+  end
+
+  defp invoke_publish(%{ctx: ctx}, fallback_ref, publish, opts, probes) do
+    ctx = hydrate(ctx)
+
+    case check_reachability(ctx, opts, probes) do
+      {:ok, probes} ->
+        res =
+          try do
+            publish.(ctx)
+          catch
+            kind, reason -> {:error, {kind, reason}}
+          end
+
+        {res, probes}
+
+      {{:error, reason}, probes} ->
+        {{:error, {:registry_unreachable, fallback_ref, reason}}, probes}
     end
   end
 
@@ -408,24 +429,40 @@ defmodule Wardmast.Worker.CliSet.Watcher do
 
   defp hydrate(ctx), do: ctx
 
-  defp check_reachability(ctx, opts) do
+  defp check_reachability(ctx, opts, probes) do
     cond do
       Keyword.has_key?(opts, :probe) ->
-        run_probe(ctx, opts, Keyword.fetch!(opts, :probe))
+        run_probe(ctx, opts, Keyword.fetch!(opts, :probe), probes)
 
       Keyword.has_key?(opts, :publish) ->
-        :ok
+        {:ok, probes}
 
       true ->
-        run_probe(ctx, opts, &Registry.reachable/1)
+        run_probe(ctx, opts, &Registry.reachable/1, probes)
     end
   end
 
-  defp run_probe(ctx, opts, probe) do
+  defp run_probe(ctx, opts, probe, probes) do
     case Registry.resolve(Map.get(ctx, :workspace), Map.get(ctx, :repo), opts) do
-      {:ok, cfg} -> probe.(cfg)
-      :unset -> if Keyword.has_key?(opts, :probe), do: probe.(ctx), else: :ok
-      {:error, _} -> :ok
+      {:ok, %Registry{host: host} = cfg} when is_binary(host) and host != "" ->
+        case Map.fetch(probes, host) do
+          {:ok, cached} ->
+            {cached, probes}
+
+          :error ->
+            res = probe.(cfg)
+            {res, Map.put(probes, host, res)}
+        end
+
+      {:ok, cfg} ->
+        {probe.(cfg), probes}
+
+      :unset ->
+        res = if Keyword.has_key?(opts, :probe), do: probe.(ctx), else: :ok
+        {res, probes}
+
+      {:error, _} ->
+        {:ok, probes}
     end
   end
 
@@ -434,7 +471,15 @@ defmodule Wardmast.Worker.CliSet.Watcher do
   defp normalize_result({:error, {:timeout, ms}}), do: {:still_publishing, div(ms, 1000)}
   defp normalize_result(other), do: other
 
-  defp record_outcome(state, %{key: key}, {:still_publishing, secs}, ref, attempt, schedule) do
+  defp record_outcome(
+         state,
+         %{key: key},
+         {:still_publishing, secs},
+         ref,
+         _host,
+         attempt,
+         schedule
+       ) do
     delay = backoff_ms(attempt, schedule)
 
     Logger.warning(
@@ -452,17 +497,17 @@ defmodule Wardmast.Worker.CliSet.Watcher do
     %{state | retries: Map.put(state.retries, key, retry_entry)}
   end
 
-  defp record_outcome(state, entry, {:error, reason}, ref, attempt, schedule) do
+  defp record_outcome(state, entry, {:error, reason}, ref, host, attempt, schedule) do
     case classify_error(reason) do
       :transient ->
-        record_transient_failure(state, entry, reason, ref, attempt, schedule)
+        record_transient_failure(state, entry, reason, ref, host, attempt, schedule)
 
       :permanent ->
-        record_permanent_failure(state, entry, reason, ref, attempt)
+        record_permanent_failure(state, entry, reason, ref, host, attempt)
     end
   end
 
-  defp record_outcome(state, %{key: key}, _ok_result, ref, attempt, _schedule) do
+  defp record_outcome(state, %{key: key}, _ok_result, ref, host, attempt, _schedule) do
     prior = attempt - 1
 
     if prior > 0 do
@@ -473,14 +518,24 @@ defmodule Wardmast.Worker.CliSet.Watcher do
       Logger.info("CliSet.Watcher: republish of #{inspect(key)} succeeded: #{ref}")
     end
 
-    state
-    |> clear_notice(key)
-    |> Map.put(:succeeded, MapSet.put(state.succeeded, key))
-    |> Map.put(:retries, Map.delete(state.retries, key))
-    |> Map.put(:failed, Map.delete(state.failed, key))
+    {removed, failed} = Map.pop(state.failed, key)
+    notice_key = (removed && Map.get(removed, :notice_key)) || host || key
+
+    state = %{
+      state
+      | succeeded: MapSet.put(state.succeeded, key),
+        retries: Map.delete(state.retries, key),
+        failed: failed
+    }
+
+    if Enum.any?(failed, fn {_k, entry} -> Map.get(entry, :notice_key) == notice_key end) do
+      state
+    else
+      clear_notice(state, notice_key)
+    end
   end
 
-  defp record_transient_failure(state, %{key: key} = entry, reason, ref, attempt, schedule) do
+  defp record_transient_failure(state, %{key: key} = entry, reason, ref, host, attempt, schedule) do
     delay = backoff_ms(attempt, schedule)
 
     Logger.warning(
@@ -498,13 +553,13 @@ defmodule Wardmast.Worker.CliSet.Watcher do
     state = %{state | retries: Map.put(state.retries, key, retry_entry)}
 
     if attempt >= @persistent_transient_threshold do
-      surface_persistent_failure(state, entry, reason, ref, attempt)
+      surface_persistent_failure(state, entry, reason, ref, host, attempt)
     else
       state
     end
   end
 
-  defp record_permanent_failure(state, %{key: key} = entry, reason, ref, attempt) do
+  defp record_permanent_failure(state, %{key: key} = entry, reason, ref, host, attempt) do
     Logger.error(
       "CliSet.Watcher: republish of #{inspect(key)} (#{ref}) failed permanently " <>
         "(will not retry): #{format_reason(reason)}"
@@ -512,33 +567,46 @@ defmodule Wardmast.Worker.CliSet.Watcher do
 
     state
     |> Map.put(:retries, Map.delete(state.retries, key))
-    |> surface_persistent_failure(entry, reason, ref, attempt)
+    |> surface_persistent_failure(entry, reason, ref, host, attempt)
   end
 
-  defp surface_persistent_failure(state, %{key: key, ctx: ctx}, reason, ref, attempt) do
+  defp surface_persistent_failure(state, %{key: key, ctx: ctx}, reason, ref, host, attempt) do
+    notice_key = host || key
+
     failed_entry = %{
       reason: reason,
       ref: ref,
+      host: host,
+      notice_key: notice_key,
       attempts: attempt,
       at: DateTime.utc_now()
     }
 
     state
     |> Map.put(:failed, Map.put(state.failed, key, failed_entry))
-    |> maybe_notify_coordinator(key, ctx, ref, reason)
+    |> maybe_notify_coordinator(notice_key, key, ctx, ref, host, reason)
   end
 
-  defp maybe_notify_coordinator(state, key, ctx, ref, reason) do
-    if Map.has_key?(state.notices, key) do
+  defp maybe_notify_coordinator(state, notice_key, key, ctx, ref, host, reason) do
+    if Map.has_key?(state.notices, notice_key) do
       state
     else
       repo = elem(key, 0) || Map.get(ctx, :repo) || "unknown"
       ws_id = resolve_workspace_id(ctx)
-      subject = "CLI set image republish failed for #{repo}"
+
+      subject =
+        if is_binary(host),
+          do: "CLI set image republish failed for #{host} (#{repo})",
+          else: "CLI set image republish failed for #{repo}"
+
+      hint =
+        if classify_error(reason) == :transient,
+          do: "Will keep retrying with backoff.",
+          else: "Check registry credentials and permissions."
 
       body =
         "CliSet.Watcher could not republish the worker image #{ref} for #{inspect(key)}: " <>
-          "#{format_reason(reason)}. Check registry credentials and permissions."
+          "#{format_reason(reason)}. #{hint}"
 
       case Message.send_mail(%{
              workspace_id: ws_id,
@@ -547,13 +615,36 @@ defmodule Wardmast.Worker.CliSet.Watcher do
              subject: subject,
              body: body
            }) do
-        {:ok, msg} -> %{state | notices: Map.put(state.notices, key, msg.id)}
+        {:ok, msg} -> %{state | notices: Map.put(state.notices, notice_key, msg.id)}
         _ -> state
       end
     end
   rescue
     _ -> state
   end
+
+  defp registry_host(%{ctx: ctx}, ref, opts) do
+    ctx = hydrate(ctx)
+
+    case Registry.resolve(Map.get(ctx, :workspace), Map.get(ctx, :repo), opts) do
+      {:ok, %Registry{host: host}} when is_binary(host) and host != "" -> host
+      _ -> host_from_ref(ref)
+    end
+  end
+
+  defp host_from_ref(ref) when is_binary(ref) do
+    case String.split(ref, "/", parts: 2) do
+      [host, _rest] when host != "" ->
+        if host == "localhost" or String.contains?(host, ".") or String.contains?(host, ":"),
+          do: host,
+          else: nil
+
+      _ ->
+        nil
+    end
+  end
+
+  defp host_from_ref(_), do: nil
 
   defp clear_notice(state, key) do
     case Map.pop(state.notices, key) do
