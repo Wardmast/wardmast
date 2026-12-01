@@ -982,19 +982,20 @@ defmodule Wardmast.Worker.DispatchNodePlacementTest do
         end
       end
 
-      {:ok, autopilot} =
-        Autopilot.start_link(
-          name: nil,
-          interval_ms: :never,
-          debounce_ms: 20,
-          topics: [Autopilot.topic()],
-          follow_up: false,
-          paused: false,
-          registry_settled?: fn -> true end,
-          record_shadow: fn _attrs -> :ok end,
-          escalate: fn _id, _reason, _attempts -> :ok end,
-          snapshot: autopilot_snapshot,
-          dispatch: autopilot_dispatch
+      autopilot =
+        start_supervised!(
+          {Autopilot,
+           name: nil,
+           interval_ms: :never,
+           debounce_ms: 20,
+           topics: [Autopilot.topic()],
+           follow_up: false,
+           paused: false,
+           registry_settled?: fn -> true end,
+           record_shadow: fn _attrs -> :ok end,
+           escalate: fn _id, _reason, _attempts -> :ok end,
+           snapshot: autopilot_snapshot,
+           dispatch: autopilot_dispatch}
         )
 
       # Initial dispatch fails with nxdomain and holds the card.
@@ -1140,39 +1141,41 @@ defmodule Wardmast.Worker.DispatchNodePlacementTest do
         })
       end
 
-      {:ok, pid_box} = Agent.start_link(fn -> nil end)
+      pid_box =
+        start_supervised!(%{id: :pid_box_perm, start: {Agent, :start_link, [fn -> nil end]}})
 
-      {:ok, autopilot} =
-        Autopilot.start_link(
-          name: nil,
-          interval_ms: :never,
-          debounce_ms: 20,
-          topics: [],
-          follow_up: true,
-          paused: false,
-          registry_settled?: fn -> true end,
-          record_shadow: fn _attrs -> :ok end,
-          escalate: fn _id, _reason, _attempts -> :ok end,
-          snapshot: autopilot_snapshot,
-          dispatch: fn id ->
-            ap = Agent.get(pid_box, & &1)
+      autopilot =
+        start_supervised!(
+          {Autopilot,
+           name: nil,
+           interval_ms: :never,
+           debounce_ms: 20,
+           topics: [],
+           follow_up: true,
+           paused: false,
+           registry_settled?: fn -> true end,
+           record_shadow: fn _attrs -> :ok end,
+           escalate: fn _id, _reason, _attempts -> :ok end,
+           snapshot: autopilot_snapshot,
+           dispatch: fn id ->
+             ap = Agent.get(pid_box, & &1)
 
-            res =
-              Dispatch.dispatch(
-                id,
-                [
-                  repo: @repo,
-                  start_driver: false,
-                  nodes: [row],
-                  plan: Wardmast.DispatchImageStub.plan(),
-                  publish: publish_opts,
-                  image_notify: Autopilot.image_notifier(ap)
-                ] ++ @podman
-              )
+             res =
+               Dispatch.dispatch(
+                 id,
+                 [
+                   repo: @repo,
+                   start_driver: false,
+                   nodes: [row],
+                   plan: Wardmast.DispatchImageStub.plan(),
+                   publish: publish_opts,
+                   image_notify: Autopilot.image_notifier(ap)
+                 ] ++ @podman
+               )
 
-            send(test, {:dispatch_result, id, res})
-            res
-          end
+             send(test, {:dispatch_result, id, res})
+             res
+           end}
         )
 
       Agent.update(pid_box, fn _ -> autopilot end)
@@ -1290,39 +1293,41 @@ defmodule Wardmast.Worker.DispatchNodePlacementTest do
         })
       end
 
-      {:ok, pid_box} = Agent.start_link(fn -> nil end)
+      pid_box =
+        start_supervised!(%{id: :pid_box_hung, start: {Agent, :start_link, [fn -> nil end]}})
 
-      {:ok, autopilot} =
-        Autopilot.start_link(
-          name: nil,
-          interval_ms: :never,
-          debounce_ms: 20,
-          topics: [],
-          follow_up: false,
-          paused: false,
-          registry_settled?: fn -> true end,
-          record_shadow: fn _attrs -> :ok end,
-          escalate: fn _id, _reason, _attempts -> :ok end,
-          snapshot: autopilot_snapshot,
-          dispatch: fn id ->
-            ap = Agent.get(pid_box, & &1)
+      autopilot =
+        start_supervised!(
+          {Autopilot,
+           name: nil,
+           interval_ms: :never,
+           debounce_ms: 20,
+           topics: [],
+           follow_up: false,
+           paused: false,
+           registry_settled?: fn -> true end,
+           record_shadow: fn _attrs -> :ok end,
+           escalate: fn _id, _reason, _attempts -> :ok end,
+           snapshot: autopilot_snapshot,
+           dispatch: fn id ->
+             ap = Agent.get(pid_box, & &1)
 
-            res =
-              Dispatch.dispatch(
-                id,
-                [
-                  repo: @repo,
-                  start_driver: false,
-                  nodes: [row],
-                  plan: Wardmast.DispatchImageStub.plan(),
-                  publish: publish_opts,
-                  image_notify: Autopilot.image_notifier(ap)
-                ] ++ @podman
-              )
+             res =
+               Dispatch.dispatch(
+                 id,
+                 [
+                   repo: @repo,
+                   start_driver: false,
+                   nodes: [row],
+                   plan: Wardmast.DispatchImageStub.plan(),
+                   publish: publish_opts,
+                   image_notify: Autopilot.image_notifier(ap)
+                 ] ++ @podman
+               )
 
-            send(test, {:dispatch_result, res})
-            res
-          end
+             send(test, {:dispatch_result, res})
+             res
+           end}
         )
 
       Agent.update(pid_box, fn _ -> autopilot end)
