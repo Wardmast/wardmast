@@ -2536,16 +2536,45 @@ defmodule Wardmast.Worker.ClaudeSession do
     # bd-cgdhlu: a run whose node was lost did not finish and did not fail; its
     # owner re-dispatches the pass, so it is told that, not an exit status it
     # would score as "no verdict".
-    if Map.get(session, :remote_outcome) |> node_lost_outcome?(),
-      do: broadcast(session, {:worker_node_lost, session.task_id}),
-      else: broadcast(session, {:worker_exited, session.task_id, status})
+    # bd-4oj1mt: a pod preempted / evicted from outside, or a run that reported no exit
+    # status at all, is interrupted the same way (the Worker ends its run `:interrupted`,
+    # no resume attempt consumed). Its owner hears that, not the node-lost convention
+    # status 255, which a ReviewGate would score as a crashed reviewer.
+    broadcast_exit_outcome(session, status)
 
     close_durable(session)
     %{session | exit_status: status, exited_at: DateTime.utc_now()}
   end
 
+  defp broadcast_exit_outcome(session, status) do
+    cond do
+      node_lost_outcome?(Map.get(session, :remote_outcome)) ->
+        broadcast(session, {:worker_node_lost, session.task_id})
+
+      info = interruption_info(session) ->
+        broadcast(session, {:worker_interrupted, session.task_id, info})
+
+      true ->
+        broadcast(session, {:worker_exited, session.task_id, status})
+    end
+  end
+
   defp node_lost_outcome?(%{node_lost?: true}), do: true
   defp node_lost_outcome?(_), do: false
+
+  # Why a non-node-lost exit counts as an interruption: `%{kind:, detail:}`, or nil for an
+  # ordinary exit. The same predicate the Worker uses (`node_interrupted?/1`).
+  defp interruption_info(session) do
+    outcome = Map.get(session, :remote_outcome)
+    detail = if is_map(outcome), do: outcome[:disruption_detail]
+
+    cond do
+      match?(%{preempted?: true}, outcome) -> %{kind: :preempted, detail: detail}
+      match?(%{pod_disrupted?: true}, outcome) -> %{kind: :pod_disrupted, detail: detail}
+      Map.get(session, :unknown_exit_status) == true -> %{kind: :unknown_exit, detail: nil}
+      true -> nil
+    end
+  end
 
   # Close the durable transcript handle (if any) once the child has exited.
   # The handle is also linked to the worker, so an unclean death still flushes
