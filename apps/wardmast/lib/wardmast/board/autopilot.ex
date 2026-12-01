@@ -645,6 +645,8 @@ defmodule Wardmast.Board.Autopilot do
       priority: Keyword.get(opts, :priority, &default_priority/1),
       escalate: Keyword.get(opts, :escalate, &default_escalate/3),
       now: Keyword.get(opts, :now, &DateTime.utc_now/0),
+      publish_timeout_ms:
+        Keyword.get(opts, :publish_timeout_ms, &Wardmast.Settings.publish_timeout_ms/0),
       dispatch_timeout_ms: Keyword.get(opts, :dispatch_timeout_ms, @dispatch_timeout_ms),
       # bd-545yem: whether a ticket has closed, for sweeping a stale promotion.
       ticket_closed?: Keyword.get(opts, :ticket_closed?, &default_ticket_closed?/1),
@@ -894,7 +896,35 @@ defmodule Wardmast.Board.Autopilot do
   # failed). Lift the hold of the cards waiting on that image and plan a pass:
   # the dispatch either finds the image ready or reports the failure as a hold.
   def handle_info({:image_settled, key}, state) do
-    {:noreply, state |> release_image_holds(key) |> request_plan()}
+    {:noreply, handle_image_settled(state, key, {:ok, :settled})}
+  end
+
+  def handle_info({:image_settled, key, result}, state) do
+    {:noreply, handle_image_settled(state, key, result)}
+  end
+
+  def handle_info({:image_published, key}, state) do
+    if Enum.any?(state.failures, fn {_id, entry} ->
+         Map.get(entry, :image_key) == key or Map.get(entry, :image_error?) == true
+       end) do
+      released =
+        Map.new(state.failures, fn {id, entry} ->
+          cond do
+            Map.get(entry, :image_key) == key ->
+              {id, %{entry | retry_not_before: nil, image_key: nil, image_pending_since: nil}}
+
+            Map.get(entry, :image_error?) == true ->
+              {id, %{entry | retry_not_before: nil}}
+
+            true ->
+              {id, entry}
+          end
+        end)
+
+      {:noreply, %{state | failures: released} |> request_plan()}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
@@ -1390,11 +1420,22 @@ defmodule Wardmast.Board.Autopilot do
   # account-wide, so any other Ready card would hit the identical exhausted
   # quota if dispatched right now.
   defp promote_or_hold(%{failures: failures, now: now} = state, id, extra) do
-    with %{retry_not_before: %DateTime{} = at} <- Map.get(failures, id),
-         :lt <- DateTime.compare(now.(), at) do
-      {{:held, id, at}, state}
+    at = now.()
+    timeout_ms = publish_timeout_ms(state)
+    entry = Map.get(failures, id)
+
+    with %{retry_not_before: %DateTime{} = retry_at} <- entry,
+         :lt <- DateTime.compare(at, retry_at),
+         false <- pending_entry_expired?(entry, at, timeout_ms) do
+      {{:held, id, retry_at}, state}
     else
-      _ -> {:started, start_dispatch(state, id, extra)}
+      _ ->
+        extra =
+          if pending_entry_expired?(entry, at, timeout_ms),
+            do: Keyword.merge(extra, image_pending_expired: true, publish_timeout_ms: timeout_ms),
+            else: extra
+
+        {:started, start_dispatch(state, id, extra)}
     end
   end
 
@@ -1434,6 +1475,7 @@ defmodule Wardmast.Board.Autopilot do
           pid: task.pid,
           id: id,
           waiters: [],
+          settled_images: %{},
           started_at: state.now.()
         }
     }
@@ -1455,7 +1497,9 @@ defmodule Wardmast.Board.Autopilot do
   end
 
   defp finish(state, %{resume: _, id: id}, result), do: finish_resume(state, id, result)
-  defp finish(state, %{id: id}, result), do: finish_dispatch(state, id, result)
+
+  defp finish(state, %{id: id} = in_flight, result),
+    do: finish_dispatch(state, id, in_flight, result)
 
   # The replay's outcome is final: a deferred resume is never re-queued by this
   # process. Losing the race to another resume, or to a close, is not a
@@ -1502,7 +1546,7 @@ defmodule Wardmast.Board.Autopilot do
 
   defp finish_resume(state, id, other), do: finish_resume(state, id, {:error, other})
 
-  defp finish_dispatch(state, id, {:ok, _}) do
+  defp finish_dispatch(state, id, _in_flight, {:ok, _}) do
     announce({:board_dispatched, id})
     {{:ok, id}, clear_failure(state, id)}
   end
@@ -1513,7 +1557,7 @@ defmodule Wardmast.Board.Autopilot do
   # dispatch next*. There is still bookkeeping to decide *whether a human
   # needs to hear about it*: `record_failure/3` tracks the failure and, past
   # its threshold, escalates.
-  defp finish_dispatch(state, id, {:error, reason} = error) do
+  defp finish_dispatch(state, id, in_flight, {:error, reason} = error) do
     # bd-814vuy: a placement refusal is a hold on this card, not a failure.
     if error_shape(reason) in @held_dispatch_errors do
       Logger.info("board autopilot: dispatch of #{id} held: #{inspect(reason)}")
@@ -1521,13 +1565,45 @@ defmodule Wardmast.Board.Autopilot do
       Logger.warning("board autopilot: dispatch of #{id} failed: #{inspect(reason)}")
     end
 
-    {error, record_failure(state, id, reason)}
+    {error, record_dispatch_outcome(state, id, in_flight, reason)}
   end
 
-  defp finish_dispatch(state, id, other) do
+  defp finish_dispatch(state, id, _in_flight, other) do
     Logger.warning("board autopilot: dispatch of #{id} returned #{inspect(other)}")
     {{:error, other}, record_failure(state, id, other)}
   end
+
+  defp record_dispatch_outcome(
+         state,
+         id,
+         in_flight,
+         {:no_node_capacity, %{image_key: key} = info} = reason
+       ) do
+    settled = Map.get(in_flight, :settled_images, %{})
+
+    case Map.get(settled, key) do
+      {:error, err} ->
+        resolved =
+          {:no_node_capacity,
+           info
+           |> Map.delete(:image_key)
+           |> Map.put(:image_error, err)
+           |> Map.put(:phrase, "the registry image is not available (#{inspect(err, limit: 10)})")}
+
+        state
+        |> record_failure(id, resolved)
+        |> put_in([:failures, id, :retry_not_before], nil)
+
+      {:ok, _} ->
+        clear_failure(state, id)
+
+      nil ->
+        record_failure(state, id, reason)
+    end
+  end
+
+  defp record_dispatch_outcome(state, id, _in_flight, reason),
+    do: record_failure(state, id, reason)
 
   # bd-1u15tl: the ids of the tickets with a round deferred for a slot.
   defp queued_resume_ids(%{deferred_resumes: deferred}), do: Enum.map(deferred, & &1.task_id)
@@ -1537,11 +1613,13 @@ defmodule Wardmast.Board.Autopilot do
   # still inside its retry window is a hold on *that card*. Handing the holds
   # to the board keeps the scheduler from naming it head again, so the pass
   # goes on to the next card another provider can take.
-  defp dispatch_holds(%{failures: failures, now: now}) do
+  defp dispatch_holds(%{failures: failures, now: now} = state) do
     at = now.()
+    timeout_ms = publish_timeout_ms(state)
 
     for {id, %{retry_not_before: %DateTime{} = until} = entry} <- failures,
         DateTime.compare(at, until) == :lt,
+        not pending_entry_expired?(entry, at, timeout_ms),
         into: %{} do
       {id, {:hold, Map.get(entry, :detail) || "dispatch refused (#{entry.shape})"}}
     end
@@ -1592,7 +1670,47 @@ defmodule Wardmast.Board.Autopilot do
   defp held_image_key({:no_node_capacity, %{image_key: key}}), do: key
   defp held_image_key(_reason), do: nil
 
-  defp release_image_holds(%{failures: failures} = state, key) do
+  defp image_error_hold?({:no_node_capacity, %{image_error: _}}), do: true
+  defp image_error_hold?(_reason), do: false
+
+  defp handle_image_settled(state, key, result) do
+    state
+    |> note_settled_during_dispatch(key, result)
+    |> release_image_holds(key, result)
+    |> request_plan()
+  end
+
+  defp note_settled_during_dispatch(%{dispatching: %{} = in_flight} = state, key, result) do
+    settled = Map.put(Map.get(in_flight, :settled_images, %{}), key, result)
+    %{state | dispatching: Map.put(in_flight, :settled_images, settled)}
+  end
+
+  defp note_settled_during_dispatch(state, _key, _result), do: state
+
+  defp release_image_holds(%{failures: failures} = state, key, {:error, reason}) do
+    detail = "the registry image is not available (#{inspect(reason, limit: 10)})"
+
+    released =
+      Map.new(failures, fn
+        {id, %{image_key: ^key} = entry} ->
+          {id,
+           %{
+             entry
+             | retry_not_before: nil,
+               image_key: nil,
+               image_pending_since: nil,
+               image_error?: true,
+               detail: detail
+           }}
+
+        other ->
+          other
+      end)
+
+    %{state | failures: released}
+  end
+
+  defp release_image_holds(%{failures: failures} = state, key, _result) do
     released =
       Map.new(failures, fn
         {id, %{image_key: ^key} = entry} -> {id, %{entry | retry_not_before: nil}}
@@ -1602,27 +1720,52 @@ defmodule Wardmast.Board.Autopilot do
     %{state | failures: released}
   end
 
+  defp pending_entry_expired?(
+         %{image_key: key, image_pending_since: %DateTime{} = since},
+         at,
+         timeout_ms
+       )
+       when not is_nil(key) do
+    DateTime.diff(at, since, :millisecond) >= timeout_ms
+  end
+
+  defp pending_entry_expired?(_entry, _at, _timeout_ms), do: false
+
+  defp publish_timeout_ms(%{publish_timeout_ms: fun}) when is_function(fun, 0) do
+    fun.()
+  rescue
+    _ -> Wardmast.Settings.default_publish_timeout_ms()
+  end
+
+  defp publish_timeout_ms(%{publish_timeout_ms: ms}) when is_integer(ms) and ms > 0, do: ms
+  defp publish_timeout_ms(_state), do: Wardmast.Settings.default_publish_timeout_ms()
+
   # Update this card's failure entry and, if it just crossed the escalation
   # bar for the first time, fire the escalation and latch it so a card stuck
   # failing the same way does not re-page every tick.
   defp record_failure(state, id, reason) do
     shape = error_shape(reason)
     previous = Map.get(state.failures, id)
+    now = state.now.()
+    timeout_ms = publish_timeout_ms(state)
 
     entry =
       if previous && previous.shape == shape do
         %{previous | count: previous.count + 1}
       else
-        %{count: 1, shape: shape, escalated?: false, retry_not_before: nil, detail: nil}
+        %{
+          count: 1,
+          shape: shape,
+          escalated?: false,
+          retry_not_before: nil,
+          detail: nil,
+          image_key: nil,
+          image_pending_since: nil,
+          image_error?: false
+        }
       end
 
-    entry = %{
-      entry
-      | retry_not_before: preflight_retry_not_before(reason, entry.count, state.now.()),
-        detail: failure_detail(reason)
-    }
-
-    entry = Map.put(entry, :image_key, held_image_key(reason))
+    {entry, reason} = apply_image_pending_state(entry, previous, reason, now, timeout_ms)
 
     entry =
       if not entry.escalated? and escalate_dispatch_failure?(shape, entry.count) do
@@ -1633,6 +1776,62 @@ defmodule Wardmast.Board.Autopilot do
       end
 
     %{state | failures: Map.put(state.failures, id, entry)}
+  end
+
+  defp apply_image_pending_state(entry, previous, reason, now, timeout_ms) do
+    case held_image_key(reason) do
+      nil ->
+        {%{
+           entry
+           | retry_not_before: preflight_retry_not_before(reason, entry.count, now),
+             detail: failure_detail(reason),
+             image_key: nil,
+             image_pending_since: nil,
+             image_error?: image_error_hold?(reason)
+         }, reason}
+
+      key ->
+        since =
+          if previous && Map.get(previous, :image_key) == key &&
+               match?(%DateTime{}, Map.get(previous, :image_pending_since)) do
+            previous.image_pending_since
+          else
+            now
+          end
+
+        elapsed = max(DateTime.diff(now, since, :millisecond), 0)
+
+        if elapsed >= timeout_ms do
+          timeout_reason =
+            {:no_node_capacity,
+             %{
+               task_id: get_in(elem(reason, 1), [:task_id]),
+               node: nil,
+               image_error: {:timeout, timeout_ms},
+               phrase: "the registry image is not available ({:timeout, #{timeout_ms}})"
+             }}
+
+          {%{
+             entry
+             | retry_not_before: preflight_retry_not_before(timeout_reason, entry.count, now),
+               detail: failure_detail(timeout_reason),
+               image_key: nil,
+               image_pending_since: nil,
+               image_error?: true
+           }, timeout_reason}
+        else
+          wait_ms = min(@account_cap_retry_ms, max(timeout_ms - elapsed, 1))
+
+          {%{
+             entry
+             | retry_not_before: DateTime.add(now, wait_ms, :millisecond),
+               detail: failure_detail(reason),
+               image_key: key,
+               image_pending_since: since,
+               image_error?: false
+           }, reason}
+        end
+    end
   end
 
   defp escalate_dispatch_failure?(shape, _count) when shape in @dispatch_escalated_errors,
@@ -1774,9 +1973,14 @@ defmodule Wardmast.Board.Autopilot do
   @doc false
   @spec image_notifier(pid()) :: (term(), term() -> :ok)
   def image_notifier(pid) do
-    fn key, _result ->
-      send(pid, {:image_settled, key})
-      :ok
+    fn
+      key, {:error, _} = error ->
+        send(pid, {:image_settled, key, error})
+        :ok
+
+      key, _result ->
+        send(pid, {:image_settled, key})
+        :ok
     end
   end
 

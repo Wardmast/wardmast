@@ -3374,12 +3374,26 @@ defmodule Wardmast.Worker.Dispatch do
 
       # bd-5fpj59: the publish is running and this dispatch did not wait for it.
       # Hold the card (its slot and the node's are free, other work dispatches)
-      # until `image_notify` says the image settled.
+      # until `image_notify` says the image settled — unless the pending wait
+      # has already exceeded `nodes.registry.publish_timeout_ms`, in which case
+      # fall back per `worker.placement` instead of holding as "publishing".
       {:error, {:image_pending, key}} ->
         Placement.release(task.id)
 
-        {:error,
-         {:no_node_capacity, Placement.image_pending(request, key, image_label(task, repo))}}
+        if Keyword.get(opts, :image_pending_expired) do
+          timeout =
+            Keyword.get(opts, :publish_timeout_ms) || Wardmast.Settings.publish_timeout_ms()
+
+          image_fallback(
+            Publisher.fallback(request.mode, {:image_unavailable, {:timeout, timeout}}),
+            request,
+            opts,
+            gate_opts
+          )
+        else
+          {:error,
+           {:no_node_capacity, Placement.image_pending(request, key, image_label(task, repo))}}
+        end
 
       {:error, reason} ->
         Placement.release(task.id)
