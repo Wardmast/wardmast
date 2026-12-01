@@ -836,4 +836,512 @@ defmodule Wardmast.Worker.DispatchNodePlacementTest do
       refute Ash.get!(Issue, issue.id).state == :active
     end
   end
+
+  describe "boot republish recovery and publish timeout/failure clearing (bd-25pjov)" do
+    @tag :tmp_dir
+    test "boot-time republish transient transport error then retry success wakes held dispatch without operator action",
+         %{tmp_dir: tmp, sandbox: sandbox} do
+      alias Wardmast.Board.Autopilot
+      alias Wardmast.Board.WalkFixture
+      alias Wardmast.Worker.CliSet.Watcher
+      alias Wardmast.Worker.CliSetFixture
+      alias Wardmast.Worker.Image.Builder
+      alias Wardmast.Worker.Image.Publisher
+      alias Wardmast.Worker.Image.PublishLedger
+
+      ws = workspace!(%{"worker" => %{"placement" => "remote_only"}})
+      issue = ready!(ws, "held until boot republish succeeds")
+
+      builder = start_supervised!({Builder, name: nil})
+      publisher = start_supervised!({Publisher, name: nil, boot: false})
+
+      cache = Path.join(tmp, "cache")
+      for dir <- ["deps", "_build", "mix_home"], do: File.mkdir_p!(Path.join(cache, dir))
+      File.write!(Path.join(cache, "deps/dep.txt"), "x")
+      File.write!(Path.join(cache, ".complete"), "")
+
+      cli_opts = CliSetFixture.put(Path.join(tmp, "cli"))
+      ledger = Path.join(tmp, "ledger.term")
+
+      # Fake podman runner that always succeeds once reachable.
+      runner = fn "podman", args, _opts ->
+        case hd(args) do
+          "push" ->
+            remote = List.last(args)
+            digest_idx = Enum.find_index(args, &(&1 == "--digestfile")) + 1
+            digest = :crypto.hash(:sha256, remote) |> Base.encode16(case: :lower)
+            File.write!(Enum.at(args, digest_idx), "sha256:" <> digest)
+            {"Writing manifest", 0}
+
+          _ ->
+            {"", 0}
+        end
+      end
+
+      config = %{registry: "registry.example.com/arbiter", username: "bot", password: "pw"}
+
+      publish_opts =
+        [
+          server: publisher,
+          builder: builder,
+          config: config,
+          workspaces: [],
+          anonymous_probe: fn _cfg, _repo -> :private end,
+          runner: runner,
+          scratch: Path.join(tmp, "scratch"),
+          deps_ensure: fn _repo, _base, _tag, _opts ->
+            {:ok, %{dir: cache, seeded?: false, lock_hash: String.duplicate("c", 64)}}
+          end,
+          resolver: fn _ref -> {:ok, "sha256:" <> String.duplicate("d", 64)} end,
+          ledger: ledger
+        ] ++ cli_opts
+
+      repo_path = sandbox.repo
+
+      {:ok, plan} =
+        Wardmast.Worker.Image.plan(repo_path, "main", Wardmast.DispatchImageStub.plan())
+
+      ctx = %{
+        plan: plan,
+        repo: @repo,
+        repo_path: repo_path,
+        base: "main",
+        seed_paths: nil
+      }
+
+      PublishLedger.record(ctx, ledger: ledger, now: DateTime.utc_now())
+
+      reachable = :atomics.new(1, [])
+      :atomics.put(reachable, 1, 0)
+      test = self()
+
+      # Autopilot using real Dispatch + Publisher + Board topic (receives {:image_published, key}).
+      autopilot_snapshot = fn opts ->
+        holds = Keyword.get(opts, :dispatch_holds, %{})
+        send(test, {:autopilot_holds, holds})
+        promote = if Map.has_key?(holds, issue.id), do: nil, else: issue.id
+
+        WalkFixture.with_walk(%{
+          ready: [%{id: issue.id, state: :next, reason: "next", card: %{id: issue.id}}],
+          backlog: [],
+          blocked: [],
+          in_progress: [],
+          merging: [],
+          verifying: [],
+          closed_today: [],
+          attention: [],
+          promote: promote,
+          slots_total: 4,
+          slots_free: 4,
+          quota: :ok,
+          paused: false,
+          now: DateTime.utc_now()
+        })
+      end
+
+      row = %{
+        id: "n-registry",
+        name: "registry-node",
+        state: :online,
+        health: :ready,
+        max: 2,
+        live: 0,
+        workspace_ids: [],
+        labels: [],
+        caps: %{"image" => "registry"}
+      }
+
+      autopilot_dispatch = fn id ->
+        if :atomics.get(reachable, 1) == 0 do
+          # Simulate network/DNS unreachable while boot republish is failing: hold via real image_hold path.
+          Dispatch.dispatch(
+            id,
+            [
+              repo: @repo,
+              start_driver: false,
+              nodes: [row],
+              plan: Wardmast.DispatchImageStub.plan(),
+              publish: [stub: fn _ctx -> {:error, %Req.TransportError{reason: :nxdomain}} end]
+            ] ++ @podman
+          )
+        else
+          res =
+            Dispatch.dispatch(
+              id,
+              [
+                repo: @repo,
+                start_driver: false,
+                nodes: [row],
+                plan: Wardmast.DispatchImageStub.plan(),
+                publish: publish_opts
+              ] ++ @podman
+            )
+
+          send(test, {:final_dispatch, res})
+          res
+        end
+      end
+
+      autopilot =
+        start_supervised!(
+          {Autopilot,
+           name: nil,
+           interval_ms: :never,
+           debounce_ms: 20,
+           topics: [Autopilot.topic()],
+           follow_up: false,
+           paused: false,
+           registry_settled?: fn -> true end,
+           record_shadow: fn _attrs -> :ok end,
+           escalate: fn _id, _reason, _attempts -> :ok end,
+           snapshot: autopilot_snapshot,
+           dispatch: autopilot_dispatch}
+        )
+
+      # Initial dispatch fails with nxdomain and holds the card.
+      assert {:error,
+              {:no_node_capacity,
+               %{image_error: {:image_unavailable, %Req.TransportError{reason: :nxdomain}}}}} =
+               Autopilot.tick(autopilot)
+
+      assert_receive {:autopilot_holds, _}
+
+      # Boot-time watcher fails first on nxdomain, then retries and succeeds once DNS is up.
+      probe_counter = :counters.new(1, [:atomics])
+
+      probe = fn _cfg ->
+        n = :counters.add(probe_counter, 1, 1)
+        attempt = :counters.get(probe_counter, 1)
+        send(test, {:probe_attempt, attempt, n})
+
+        if :atomics.get(reachable, 1) == 1 do
+          :ok
+        else
+          {:error, %Req.TransportError{reason: :nxdomain}}
+        end
+      end
+
+      watcher_publish = fn watcher_ctx ->
+        send(test, {:watcher_publish, watcher_ctx.repo})
+        Publisher.ensure_ready(watcher_ctx, publish_opts)
+      end
+
+      _watcher =
+        start_supervised!(
+          {Watcher,
+           name: nil,
+           enabled: true,
+           interval_ms: :infinity,
+           boot_delay_ms: 10,
+           retry_schedule_ms: [20, 40],
+           ledger: ledger,
+           cli_opts: cli_opts,
+           config: config,
+           probe: probe,
+           publish: watcher_publish}
+        )
+
+      assert_receive {:probe_attempt, 1, _}, 2_000
+      :atomics.put(reachable, 1, 1)
+
+      # Watcher retries, publishes to Publisher (which broadcasts {:image_published, key}),
+      # and Autopilot automatically dispatches the held ticket without operator action!
+      assert_receive {:watcher_publish, @repo}, 2_000
+      assert_receive {:final_dispatch, {:ok, %{worker_pid: pid}}}, 2_000
+      assert is_pid(pid)
+    end
+
+    @tag :tmp_dir
+    test "a permanently failing publish clears publishing hold and shows failure for remote_only",
+         %{tmp_dir: tmp} do
+      alias Wardmast.Board.Autopilot
+      alias Wardmast.Board.WalkFixture
+      alias Wardmast.Worker.CliSetFixture
+      alias Wardmast.Worker.Image.Builder
+      alias Wardmast.Worker.Image.Publisher
+
+      ws = workspace!(%{"worker" => %{"placement" => "remote_only"}})
+      issue_a = ready!(ws, "remote only perm fail a")
+      issue_b = ready!(ws, "remote only perm fail b")
+
+      builder = start_supervised!({Builder, name: nil})
+      publisher = start_supervised!({Publisher, name: nil, boot: false})
+
+      cache = Path.join(tmp, "cache")
+      for dir <- ["deps", "_build", "mix_home"], do: File.mkdir_p!(Path.join(cache, dir))
+      File.write!(Path.join(cache, "deps/dep.txt"), "x")
+      File.write!(Path.join(cache, ".complete"), "")
+
+      cli_opts = CliSetFixture.put(Path.join(tmp, "cli"))
+      test = self()
+
+      denied_runner = fn "podman", args, _opts ->
+        case hd(args) do
+          "push" ->
+            send(test, {:denied_push, self()})
+            receive do: (:release -> {"unauthorized: authentication required", 125})
+
+          _ ->
+            {"", 0}
+        end
+      end
+
+      config = %{registry: "registry.example.com/arbiter", username: "bot", password: "pw"}
+
+      publish_opts =
+        [
+          server: publisher,
+          builder: builder,
+          config: config,
+          workspaces: [],
+          anonymous_probe: fn _cfg, _repo -> :private end,
+          runner: denied_runner,
+          scratch: Path.join(tmp, "scratch"),
+          deps_ensure: fn _repo, _base, _tag, _opts ->
+            {:ok, %{dir: cache, seeded?: false, lock_hash: String.duplicate("c", 64)}}
+          end,
+          resolver: fn _ref -> {:ok, "sha256:" <> String.duplicate("d", 64)} end
+        ] ++ cli_opts
+
+      row = %{
+        id: "n-registry",
+        name: "registry-node",
+        state: :online,
+        health: :ready,
+        max: 2,
+        live: 0,
+        workspace_ids: [],
+        labels: [],
+        caps: %{"image" => "registry"}
+      }
+
+      autopilot_snapshot = fn opts ->
+        holds = Keyword.get(opts, :dispatch_holds, %{})
+        send(test, {:autopilot_holds, holds})
+        promote = Enum.find([issue_a.id, issue_b.id], &(not Map.has_key?(holds, &1)))
+
+        WalkFixture.with_walk(%{
+          ready: [
+            %{id: issue_a.id, state: :next, reason: "next", card: %{id: issue_a.id}},
+            %{id: issue_b.id, state: :next, reason: "next", card: %{id: issue_b.id}}
+          ],
+          backlog: [],
+          blocked: [],
+          in_progress: [],
+          merging: [],
+          verifying: [],
+          closed_today: [],
+          attention: [],
+          promote: promote,
+          slots_total: 4,
+          slots_free: 4,
+          quota: :ok,
+          paused: false,
+          now: DateTime.utc_now()
+        })
+      end
+
+      pid_box =
+        start_supervised!(%{id: :pid_box_perm, start: {Agent, :start_link, [fn -> nil end]}})
+
+      autopilot =
+        start_supervised!(
+          {Autopilot,
+           name: nil,
+           interval_ms: :never,
+           debounce_ms: 20,
+           topics: [],
+           follow_up: true,
+           paused: false,
+           registry_settled?: fn -> true end,
+           record_shadow: fn _attrs -> :ok end,
+           escalate: fn _id, _reason, _attempts -> :ok end,
+           snapshot: autopilot_snapshot,
+           dispatch: fn id ->
+             ap = Agent.get(pid_box, & &1)
+
+             res =
+               Dispatch.dispatch(
+                 id,
+                 [
+                   repo: @repo,
+                   start_driver: false,
+                   nodes: [row],
+                   plan: Wardmast.DispatchImageStub.plan(),
+                   publish: publish_opts,
+                   image_notify: Autopilot.image_notifier(ap)
+                 ] ++ @podman
+               )
+
+             send(test, {:dispatch_result, id, res})
+             res
+           end}
+        )
+
+      Agent.update(pid_box, fn _ -> autopilot end)
+
+      assert {:error, {:no_node_capacity, %{phrase: phrase}}} = Autopilot.tick(autopilot)
+      assert phrase =~ "publishing"
+      assert_receive {:dispatch_result, id_a0, {:error, {:no_node_capacity, _}}}, 2_000
+      assert id_a0 == issue_a.id
+      assert_receive {:denied_push, push_pid}, 2_000
+
+      assert_receive {:dispatch_result, id_b, {:error, {:no_node_capacity, %{phrase: phrase_b}}}},
+                     2_000
+
+      assert id_b == issue_b.id
+      assert phrase_b =~ "publishing"
+
+      # Release the failing push; both cards should settle to image_hold (not "publishing").
+      send(push_pid, :release)
+
+      assert_receive {:dispatch_result, id_a, {:error, {:no_node_capacity, info_a}}}, 2_000
+      assert_receive {:dispatch_result, id_b2, {:error, {:no_node_capacity, info_b}}}, 2_000
+      assert MapSet.new([id_a, id_b2]) == MapSet.new([issue_a.id, issue_b.id])
+      assert info_a.phrase =~ "the registry image is not available"
+      assert info_b.phrase =~ "the registry image is not available"
+      refute info_a.phrase =~ "publishing"
+      refute info_b.phrase =~ "publishing"
+    end
+
+    @tag :tmp_dir
+    test "a permanently failing or hung publish clears publishing hold within nodes.registry.publish_timeout_ms",
+         %{tmp_dir: tmp} do
+      alias Wardmast.Board.Autopilot
+      alias Wardmast.Board.WalkFixture
+      alias Wardmast.Worker.CliSetFixture
+      alias Wardmast.Worker.Image.Builder
+      alias Wardmast.Worker.Image.Publisher
+
+      on_exit(fn -> Settings.set_nodes_registry_publish_timeout_ms(nil) end)
+      {:ok, 80} = Settings.set_nodes_registry_publish_timeout_ms(80)
+
+      ws = workspace!(%{"worker" => %{"placement" => "prefer_remote"}})
+      issue = ready!(ws, "falls back within publish_timeout_ms")
+
+      builder = start_supervised!({Builder, name: nil})
+      publisher = start_supervised!({Publisher, name: nil, boot: false})
+
+      cache = Path.join(tmp, "cache")
+      for dir <- ["deps", "_build", "mix_home"], do: File.mkdir_p!(Path.join(cache, dir))
+      File.write!(Path.join(cache, "deps/dep.txt"), "x")
+      File.write!(Path.join(cache, ".complete"), "")
+
+      cli_opts = CliSetFixture.put(Path.join(tmp, "cli"))
+      test = self()
+
+      hung_runner = fn "podman", args, _opts ->
+        case hd(args) do
+          "push" ->
+            send(test, {:hung_push_started, self()})
+            receive do: (:never -> {"", 0})
+
+          _ ->
+            {"", 0}
+        end
+      end
+
+      config = %{registry: "registry.example.com/arbiter", username: "bot", password: "pw"}
+
+      publish_opts =
+        [
+          server: publisher,
+          builder: builder,
+          config: config,
+          workspaces: [],
+          anonymous_probe: fn _cfg, _repo -> :private end,
+          runner: hung_runner,
+          scratch: Path.join(tmp, "scratch"),
+          deps_ensure: fn _repo, _base, _tag, _opts ->
+            {:ok, %{dir: cache, seeded?: false, lock_hash: String.duplicate("c", 64)}}
+          end,
+          resolver: fn _ref -> {:ok, "sha256:" <> String.duplicate("d", 64)} end
+        ] ++ cli_opts
+
+      row = %{
+        id: "n-registry",
+        name: "registry-node",
+        state: :online,
+        health: :ready,
+        max: 2,
+        live: 0,
+        workspace_ids: [],
+        labels: [],
+        caps: %{"image" => "registry"}
+      }
+
+      autopilot_snapshot = fn opts ->
+        holds = Keyword.get(opts, :dispatch_holds, %{})
+        send(test, {:autopilot_holds, holds})
+        promote = if Map.has_key?(holds, issue.id), do: nil, else: issue.id
+
+        WalkFixture.with_walk(%{
+          ready: [%{id: issue.id, state: :next, reason: "next", card: %{id: issue.id}}],
+          backlog: [],
+          blocked: [],
+          in_progress: [],
+          merging: [],
+          verifying: [],
+          closed_today: [],
+          attention: [],
+          promote: promote,
+          slots_total: 4,
+          slots_free: 4,
+          quota: :ok,
+          paused: false,
+          now: DateTime.utc_now()
+        })
+      end
+
+      pid_box =
+        start_supervised!(%{id: :pid_box_hung, start: {Agent, :start_link, [fn -> nil end]}})
+
+      autopilot =
+        start_supervised!(
+          {Autopilot,
+           name: nil,
+           interval_ms: :never,
+           debounce_ms: 20,
+           topics: [],
+           follow_up: false,
+           paused: false,
+           registry_settled?: fn -> true end,
+           record_shadow: fn _attrs -> :ok end,
+           escalate: fn _id, _reason, _attempts -> :ok end,
+           snapshot: autopilot_snapshot,
+           dispatch: fn id ->
+             ap = Agent.get(pid_box, & &1)
+
+             res =
+               Dispatch.dispatch(
+                 id,
+                 [
+                   repo: @repo,
+                   start_driver: false,
+                   nodes: [row],
+                   plan: Wardmast.DispatchImageStub.plan(),
+                   publish: publish_opts,
+                   image_notify: Autopilot.image_notifier(ap)
+                 ] ++ @podman
+               )
+
+             send(test, {:dispatch_result, res})
+             res
+           end}
+        )
+
+      Agent.update(pid_box, fn _ -> autopilot end)
+
+      # Initially held as "waiting for registry image for ...; publishing".
+      assert {:error, {:no_node_capacity, %{phrase: phrase}}} = Autopilot.tick(autopilot)
+      assert phrase =~ "publishing"
+      assert_receive {:hung_push_started, _}, 2_000
+
+      # Within nodes.registry.publish_timeout_ms (80ms), Publisher times out the hung flight,
+      # notifies Autopilot, and Autopilot falls back to the primary under prefer_remote.
+      assert_receive {:dispatch_result, {:ok, %{worker_pid: pid}}}, 2_000
+      assert is_pid(pid)
+      assert Ash.get!(Issue, issue.id).state == :active
+    end
+  end
 end

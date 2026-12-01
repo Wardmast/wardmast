@@ -345,7 +345,15 @@ defmodule Wardmast.Worker.TicketWatchdogTest do
           max_ticks: 200
         )
 
-      on_exit(fn -> stop_run(task.id) end)
+      on_exit(fn ->
+        stop_watchdog(task.id)
+
+        if is_pid(result.driver_pid) and Process.alive?(result.driver_pid) do
+          Wardmast.ProcessTeardown.stop_child(Wardmast.Worker.Supervisor, result.driver_pid)
+        end
+
+        stop_run(task.id)
+      end)
 
       # The run ends when its merge is "opened" — Direct merges right there.
       # A real agent process, a git merge and several SQLite writes sit between
@@ -353,10 +361,19 @@ defmodule Wardmast.Worker.TicketWatchdogTest do
       # the run is quick, and a loaded CI box overran the old 5s / 3s (bd-4qj7io).
       ref = Process.monitor(result.worker_pid)
       assert_receive {:DOWN, ^ref, :process, _pid, _reason}, @settle_ms
+
+      if is_pid(result.driver_pid) do
+        driver_ref = Process.monitor(result.driver_pid)
+        assert_receive {:DOWN, ^driver_ref, :process, _pid, _reason}, @settle_ms
+      end
+
       wait_until(fn -> ticket(task.id).state == :closed end, @settle_ms)
 
       # Through Merging: the open_pr transition, then the close.
       wait_until(fn -> :close in transitions(task.id) end, @settle_ms)
+      # Wait for Watchdog to finish its post-commit `CleanupWorktree` after_transaction
+      # hook before `on_exit` deletes `tmp`, avoiding an :eexist race on `repo/.git/refs`.
+      wait_until(fn -> Watchdog.whereis(task.id) == nil end, @settle_ms)
       assert :open_pr in transitions(task.id)
       assert Worker.whereis(task.id) == nil
 

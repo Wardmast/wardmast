@@ -516,4 +516,107 @@ defmodule Wardmast.Worker.CliSet.WatcherTest do
 
     _ = tmp
   end
+
+  test "classify_error treats Req.TransportError and transport atoms as transient" do
+    assert Watcher.classify_error(%Req.TransportError{reason: :nxdomain}) == :transient
+    assert Watcher.classify_error(%Req.TransportError{reason: :econnrefused}) == :transient
+    assert Watcher.classify_error(%Req.TransportError{reason: :timeout}) == :transient
+    assert Watcher.classify_error(%Req.TransportError{reason: :closed}) == :transient
+  end
+
+  test "boot republish failing with Req.TransportError retries with backoff and succeeds once reachable",
+       %{opts: opts} do
+    test = self()
+    counter = :counters.new(1, [:atomics])
+    ok_ref = "ghcr.io/wardmast/arbiter/fresh/worker@sha256:" <> String.duplicate("f", 64)
+
+    publish = fn _ctx ->
+      :counters.add(counter, 1, 1)
+      attempt = :counters.get(counter, 1)
+      send(test, {:boot_attempt, attempt})
+
+      case attempt do
+        1 -> {:error, %Req.TransportError{reason: :nxdomain}}
+        2 -> {:error, %Req.TransportError{reason: :closed}}
+        _ -> {:ok, %{ref: ok_ref}}
+      end
+    end
+
+    fast_opts =
+      opts
+      |> Keyword.put(:publish, publish)
+      |> Keyword.put(:boot_delay_ms, 10)
+      |> Keyword.put(:retry_schedule_ms, [15, 25, 50])
+
+    pid = start_supervised!({Watcher, fast_opts})
+
+    assert_receive {:boot_attempt, 1}, 1_000
+    assert_receive {:boot_attempt, 2}, 1_000
+    assert_receive {:boot_attempt, 3}, 1_000
+
+    _ = :sys.get_state(pid)
+    status = Watcher.status(pid)
+    assert status.retries == %{}
+    assert status.failed == %{}
+    assert is_binary(status.last_hash)
+  end
+
+  test "repeated publish failures for the same registry host collapse into one coordinator message",
+       %{opts: opts} do
+    ledger = Keyword.fetch!(opts, :ledger)
+    now = Keyword.fetch!(opts, :now)
+
+    PublishLedger.record(%{repo: "repo_a", repo_path: "/r/a"}, ledger: ledger, now: now)
+    PublishLedger.record(%{repo: "repo_b", repo_path: "/r/b"}, ledger: ledger, now: now)
+    PublishLedger.record(%{repo: "repo_c", repo_path: "/r/c"}, ledger: ledger, now: now)
+
+    recovered = :atomics.new(1, [])
+
+    publish = fn %{repo: repo} ->
+      case repo do
+        "repo_c" ->
+          {:error,
+           {:registry_unreachable, "registry.gitlab.com/org/repo_c/worker:tag",
+            %Req.TransportError{reason: :nxdomain}}}
+
+        _ ->
+          if :atomics.get(recovered, 1) == 1 do
+            {:ok, %{ref: "ghcr.io/wardmast/#{repo}/worker@sha256:" <> String.duplicate("a", 64)}}
+          else
+            {:error,
+             {:registry_unreachable, "ghcr.io/wardmast/#{repo}/worker:tag",
+              %Req.TransportError{reason: :nxdomain}}}
+          end
+      end
+    end
+
+    pid = start_supervised!({Watcher, Keyword.put(opts, :publish, publish)})
+
+    # 3 attempts hit @persistent_transient_threshold across all 4 repos ("fresh", "repo_a", "repo_b" on ghcr.io + "repo_c" on registry.gitlab.com).
+    # Note: "fresh" has no host in opts/ref if it returns :nxdomain with "fresh", so keep only repo_a/b/c or give fresh ghcr.io too.
+    for _ <- 1..3 do
+      Watcher.run_now(pid)
+    end
+
+    inbox = Wardmast.Messages.Mailbox.list(to_ref: "coordinator", state: :unread)
+    ghcr_notices = Enum.filter(inbox, &(&1.body =~ "ghcr.io"))
+    gitlab_notices = Enum.filter(inbox, &(&1.body =~ "registry.gitlab.com"))
+
+    assert length(ghcr_notices) == 1
+    assert length(gitlab_notices) == 1
+
+    # Another failure pass does not send duplicate messages for the same hosts.
+    Watcher.run_now(pid)
+    inbox2 = Wardmast.Messages.Mailbox.list(to_ref: "coordinator", state: :unread)
+    assert length(Enum.filter(inbox2, &(&1.body =~ "ghcr.io"))) == 1
+    assert length(Enum.filter(inbox2, &(&1.body =~ "registry.gitlab.com"))) == 1
+
+    # Recovering ghcr.io clears only the ghcr.io notice, leaving registry.gitlab.com unread.
+    :atomics.put(recovered, 1, 1)
+    Watcher.run_now(pid)
+
+    inbox3 = Wardmast.Messages.Mailbox.list(to_ref: "coordinator", state: :unread)
+    assert Enum.filter(inbox3, &(&1.body =~ "ghcr.io")) == []
+    assert length(Enum.filter(inbox3, &(&1.body =~ "registry.gitlab.com"))) == 1
+  end
 end
