@@ -121,6 +121,44 @@ defmodule Wardmast.Worker.NodeLostTest do
     refute_receive {:worker_node_lost, _}, 100
   end
 
+  # bd-4oj1mt: a pass whose pod was preempted / disrupted is an interruption, not an
+  # exit status 255 the ReviewGate would score as "crashed"; subscribers hear the kind.
+  test "a preempted pod is announced to subscribers as interrupted, not as an exit",
+       %{pid: pid, task_id: task_id, dir: dir} do
+    Phoenix.PubSub.subscribe(Wardmast.PubSub, "worker:" <> task_id)
+
+    lose_node(pid, dir, %{
+      oom?: false,
+      exit_code: nil,
+      cancelled?: false,
+      node_lost?: false,
+      pod_disrupted?: true,
+      preempted?: true,
+      disruption_detail: "preempted by pod ci/runner-abc on node mesaana"
+    })
+
+    assert_receive {:worker_interrupted, ^task_id, %{kind: :preempted, detail: detail}}, 2_000
+    assert detail =~ "preempted by pod ci/runner-abc"
+    refute_receive {:worker_exited, ^task_id, _}, 200
+    refute_receive {:worker_node_lost, _}, 50
+  end
+
+  test "an evicted pod is announced to subscribers as interrupted (pod_disrupted)",
+       %{pid: pid, task_id: task_id, dir: dir} do
+    Phoenix.PubSub.subscribe(Wardmast.PubSub, "worker:" <> task_id)
+
+    lose_node(pid, dir, %{
+      oom?: false,
+      exit_code: 137,
+      cancelled?: false,
+      node_lost?: false,
+      pod_disrupted?: true
+    })
+
+    assert_receive {:worker_interrupted, ^task_id, %{kind: :pod_disrupted}}, 2_000
+    refute_receive {:worker_exited, ^task_id, _}, 200
+  end
+
   # bd-cgdhlu: a ReviewGate pass (`<task>#review`) is not a ticket to resume; its
   # gate re-dispatches it from `{:worker_node_lost, id}`.
   test "a ReviewGate pass losing its node asks for no automatic resume", %{dir: dir} do

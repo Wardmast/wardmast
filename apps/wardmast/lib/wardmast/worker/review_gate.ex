@@ -301,6 +301,13 @@ defmodule Wardmast.Worker.ReviewGate do
   # revising (implementer) pass still escalates directly on timeout.
   @default_timeout_retries 1
 
+  # bd-4oj1mt: how many times in one round a reviewer pass cut off by its pod being
+  # preempted / evicted is re-placed and re-run before the gate parks. An
+  # interruption is no verdict on the work, so it does not draw on the verdict-retry
+  # budget; this separate cap is what keeps a cluster that preempts every attempt
+  # from looping forever.
+  @default_interrupt_retries 3
+
   # Cap on the implementer transcript recorded into the thread and re-embedded
   # into every round-2+ re-review prompt (`rereview_prompt/1`). Left uncapped, a
   # real implementer's full stdout — every file read, tool-call narration, and
@@ -1118,6 +1125,10 @@ defmodule Wardmast.Worker.ReviewGate do
       # a whole ReviewGate stalling on transient API hangs, not per-round noise.
       timeout_retries_left: Keyword.get(opts, :timeout_retries, @default_timeout_retries),
       retries_left: Keyword.get(opts, :verdict_retries, @default_verdict_retries),
+      # bd-4oj1mt: per-round budget of re-runs after a pod preemption (see above).
+      interrupt_retries_left: Keyword.get(opts, :interrupt_retries, @default_interrupt_retries),
+      initial_interrupt_retries:
+        Keyword.get(opts, :interrupt_retries, @default_interrupt_retries),
       # Stored so finish_revise/1 can reset retries_left at the start of each
       # new round — the retry budget is per-round, not ReviewGate-lifetime.
       initial_retries: Keyword.get(opts, :verdict_retries, @default_verdict_retries),
@@ -3950,6 +3961,53 @@ defmodule Wardmast.Worker.ReviewGate do
 
   def handle_info({:worker_node_lost, _other}, state), do: {:noreply, state}
 
+  # bd-4oj1mt: the reviewer's pod was preempted / evicted (or its run reported no exit
+  # status). Like a lost node, that is no verdict and no crash: the same pass is
+  # dispatched again, placed afresh, without drawing on the verdict-retry budget or
+  # recording a no-verdict cause. The re-runs are capped per round
+  # (`:interrupt_retries`); past the cap the gate parks, naming the interruption.
+  def handle_info(
+        {:worker_interrupted, id, info},
+        %{current_id: id, phase: :reviewing, reported?: false} = state
+      )
+      when is_binary(state.current_prompt) do
+    cond do
+      Worker.node_stopping?() ->
+        handle_info({:worker_exited, id, 255}, state)
+
+      Map.get(state, :interrupt_retries_left, 0) > 0 ->
+        Logger.warning(
+          "ReviewGate: the reviewer pass for task=#{state.task_id} round #{state.round} was " <>
+            "interrupted (#{interruption_text(info)}); dispatching the pass again " <>
+            "(#{state.interrupt_retries_left - 1} re-run(s) left this round)"
+        )
+
+        stop_worker(state)
+
+        redispatch_reviewer(
+          %{state | review_node: nil, interrupt_retries_left: state.interrupt_retries_left - 1},
+          state.current_prompt
+        )
+
+      true ->
+        Logger.warning(
+          "ReviewGate: the reviewer pass for task=#{state.task_id} round #{state.round} was " <>
+            "interrupted again (#{interruption_text(info)}) with no re-run left; parking"
+        )
+
+        stop_worker(state)
+        state = clear_pass(state)
+
+        {:stop, :normal,
+         finish(state, {:parked, :reviewer_failed, interrupted_park_text(state, info)})}
+    end
+  end
+
+  # Not a pass the gate can re-run (a fix round, a stale id, the node stopping): the
+  # interruption reads as the exit it always was — status 255 — so those paths are unchanged.
+  def handle_info({:worker_interrupted, id, _info}, state),
+    do: handle_info({:worker_exited, id, 255}, state)
+
   # bd-84latk: the screenshot capture finished (or its task died).
   def handle_info({ref, outcome}, %{screenshot_task: %{ref: ref}} = state)
       when is_reference(ref) do
@@ -5517,6 +5575,8 @@ defmodule Wardmast.Worker.ReviewGate do
       | round: state.round + 1,
         phase: :reviewing,
         retries_left: state.initial_retries,
+        interrupt_retries_left:
+          Map.get(state, :initial_interrupt_retries, @default_interrupt_retries),
         attempt: 0,
         disposition_check: nil,
         disposition_source: nil,
@@ -5952,6 +6012,34 @@ defmodule Wardmast.Worker.ReviewGate do
   # names the real cause and remediation instead of the generic "no parseable
   # VERDICT line" message, which gave no signal that re-authenticating (or
   # waiting out a rate limit) would fix it.
+  # bd-4oj1mt: how an interrupted pass reads in a log line / park text — the cause, never
+  # "crashed (exit 255)".
+  defp interruption_text(%{kind: kind} = info) do
+    label =
+      case kind do
+        :preempted -> "pod preempted"
+        :pod_disrupted -> "pod evicted or deleted"
+        _ -> "run ended with no exit status"
+      end
+
+    case Map.get(info, :detail) do
+      detail when is_binary(detail) and detail != "" -> label <> ": " <> detail
+      _ -> label
+    end
+  end
+
+  defp interruption_text(_info), do: "run interrupted"
+
+  defp interrupted_park_text(state, info) do
+    budget = Map.get(state, :initial_interrupt_retries, @default_interrupt_retries)
+
+    "Reviewer was interrupted before it could finish — #{interruption_text(info)} — " <>
+      "#{budget + 1} times in round #{state.round} (the first run and #{budget} re-run(s)). " <>
+      "That is cluster scheduling pressure (a higher-priority pod displacing the review), " <>
+      "not a verdict on the work and not a reviewer crash. Re-run the review once the " <>
+      "cluster has capacity."
+  end
+
   defp infra_failure_message(%StopReason{} = reason) do
     "Reviewer subprocess failed: #{reason.summary}. #{reason.remediation}"
   end
