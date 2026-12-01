@@ -2540,6 +2540,13 @@ defmodule Wardmast.Worker.ClaudeSession do
     # status at all, is interrupted the same way (the Worker ends its run `:interrupted`,
     # no resume attempt consumed). Its owner hears that, not the node-lost convention
     # status 255, which a ReviewGate would score as a crashed reviewer.
+    broadcast_exit_outcome(session, status)
+
+    close_durable(session)
+    %{session | exit_status: status, exited_at: DateTime.utc_now()}
+  end
+
+  defp broadcast_exit_outcome(session, status) do
     cond do
       node_lost_outcome?(Map.get(session, :remote_outcome)) ->
         broadcast(session, {:worker_node_lost, session.task_id})
@@ -2550,9 +2557,6 @@ defmodule Wardmast.Worker.ClaudeSession do
       true ->
         broadcast(session, {:worker_exited, session.task_id, status})
     end
-
-    close_durable(session)
-    %{session | exit_status: status, exited_at: DateTime.utc_now()}
   end
 
   defp node_lost_outcome?(%{node_lost?: true}), do: true
