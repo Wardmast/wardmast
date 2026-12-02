@@ -669,9 +669,15 @@ defmodule Wardmast.Tasks.Claim do
     end
   end
 
-  # tracker_type stays :none: the epic is a local rollup, so closing it must
-  # not try to transition the upstream grouping as if it were a story.
+  # A grouping the tracker models natively (a Shortcut Epic, ref `"epic-<id>"`)
+  # is mirrored as a tracker-linked epic, so closing it closes the upstream
+  # Epic too. A read-only grouping (a GitHub milestone) stays `tracker_type:
+  # :none` — a local rollup that must not be transitioned like a story.
+  # Matched by `tracker_ref` whatever its `tracker_type`: a legacy `:none`
+  # mirror of a native epic is upgraded in place rather than duplicated.
   defp find_or_create_epic(workspace, %{ref: ref} = info) do
+    type = Trackers.workspace_type(workspace)
+
     query =
       Ash.Query.filter(
         Issue,
@@ -680,7 +686,7 @@ defmodule Wardmast.Tasks.Claim do
 
     case Ash.read(query) do
       {:ok, [epic | _]} ->
-        {:ok, epic}
+        upgrade_legacy_epic(epic, type)
 
       {:ok, []} ->
         Ash.create(Issue, %{
@@ -688,7 +694,7 @@ defmodule Wardmast.Tasks.Claim do
           description: info[:description] || "",
           issue_type: :epic,
           auto_close: true,
-          tracker_type: :none,
+          tracker_type: if(native_epic_ref?(type, ref), do: type, else: :none),
           tracker_ref: ref,
           workspace_id: workspace.id
         })
@@ -698,10 +704,30 @@ defmodule Wardmast.Tasks.Claim do
     end
   end
 
+  # `"epic-<id>"` on a tracker-backed workspace is that tracker's own Epic
+  # (Shortcut's namespace; story ids are bare, so the prefix can't collide).
+  defp native_epic_ref?(type, "epic-" <> _) when type not in [nil, :none], do: true
+  defp native_epic_ref?(_type, _ref), do: false
+
+  defp upgrade_legacy_epic(%Issue{tracker_type: :none, tracker_ref: ref} = epic, type) do
+    if native_epic_ref?(type, ref),
+      do: Ash.update(epic, %{tracker_type: type}),
+      else: {:ok, epic}
+  end
+
+  defp upgrade_legacy_epic(epic, _type), do: {:ok, epic}
+
   defp attach_to_epic(epic, task) do
     case Dependencies.for_issue(task.id) do
-      %{parents: [_ | _]} -> {:ok, :already_parented}
-      _ -> Dependencies.add(epic.id, task.id, :parent_of, notes: "tracker epic mirror")
+      %{parents: [_ | _]} ->
+        {:ok, :already_parented}
+
+      _ ->
+        # The tracker already files the story under this epic: no re-parenting write.
+        Dependencies.add(epic.id, task.id, :parent_of,
+          notes: "tracker epic mirror",
+          sync_upstream: false
+        )
     end
   end
 
@@ -719,6 +745,7 @@ defmodule Wardmast.Tasks.Claim do
       |> maybe_put_extracted(:priority, adapter, :extract_priority, issue_map)
       |> maybe_put_extracted(:difficulty, adapter, :extract_difficulty, issue_map)
       |> maybe_put_extracted(:issue_type, adapter, :extract_issue_type, issue_map)
+      |> maybe_auto_close_native_epic(type, ref)
       |> maybe_seed_difficulty(workspace, adapter, issue_map)
       |> maybe_put_override(:difficulty, overrides)
       |> maybe_put_override(:repo, overrides)
@@ -736,6 +763,13 @@ defmodule Wardmast.Tasks.Claim do
         {:error, err}
     end
   end
+
+  # A claimed native epic closes with its last child, like a mirrored one.
+  defp maybe_auto_close_native_epic(%{issue_type: :epic} = attrs, type, ref) do
+    if native_epic_ref?(type, ref), do: Map.put(attrs, :auto_close, true), else: attrs
+  end
+
+  defp maybe_auto_close_native_epic(attrs, _type, _ref), do: attrs
 
   # `tracker.claim.repo_from`: %{"field" => name, "map" => %{value => repo}}.
   # Only in a multi-repo workspace, and never over an explicit `repo`. A value
@@ -845,8 +879,30 @@ defmodule Wardmast.Tasks.Claim do
 
     case Ash.read(query) do
       {:ok, [task | _]} -> {:ok, task}
-      {:ok, []} -> :none
+      {:ok, []} -> find_legacy_epic(workspace, type, ref)
       {:error, _} = err -> err
+    end
+  end
+
+  # A native epic mirrored before epics were tracker-linked is a `:none` epic
+  # carrying the same `"epic-<id>"` ref. Claiming that ref adopts it (upgrading
+  # its `tracker_type`) instead of minting a duplicate.
+  defp find_legacy_epic(workspace, type, ref) do
+    if native_epic_ref?(type, ref) do
+      query =
+        Ash.Query.filter(
+          Issue,
+          workspace_id == ^workspace.id and tracker_type == :none and issue_type == :epic and
+            tracker_ref == ^ref
+        )
+
+      case Ash.read(query) do
+        {:ok, [epic | _]} -> upgrade_legacy_epic(epic, type)
+        {:ok, []} -> :none
+        {:error, _} = err -> err
+      end
+    else
+      :none
     end
   end
 
@@ -952,7 +1008,7 @@ defmodule Wardmast.Tasks.Claim do
           Map.has_key?(assigned_by_ref, ref) or task.state == :verifying
         end)
         |> Enum.flat_map(fn {ref, task} ->
-          case close_reason(adapter, ref, Map.get(fetched, ref), current_user_id) do
+          case close_reason(adapter, task, Map.get(fetched, ref), current_user_id) do
             nil -> []
             reason -> [{:close, task.id, reason}]
           end
@@ -992,9 +1048,15 @@ defmodule Wardmast.Tasks.Claim do
   # bd-evxsrx: "closed upstream" is deliberately not a close any more — it is
   # flagged to the coordinator by the re-sync (`TrackerResync`), which leaves the
   # ticket as it is. `issue` is nil when the fetch failed.
-  defp close_reason(_adapter, _ref, nil, _current_user_id), do: nil
+  #
+  # An epic is never closed by reassignment: its `owner_ids` can list several
+  # PMs, and it holds the rollup of its children — it closes when they do
+  # (`auto_close`) or when the coordinator says so, not because the owner list
+  # no longer reads "just us".
+  defp close_reason(_adapter, _task, nil, _current_user_id), do: nil
+  defp close_reason(_adapter, %Issue{issue_type: :epic}, _issue, _current_user_id), do: nil
 
-  defp close_reason(adapter, ref, issue, current_user_id) do
+  defp close_reason(adapter, %Issue{tracker_ref: ref}, issue, current_user_id) do
     # Compare against the viewer explicitly: an issue still assigned to us
     # that merely failed to show up in `list_open` (paging, index lag) is
     # not a reassignment.

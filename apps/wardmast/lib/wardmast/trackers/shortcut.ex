@@ -289,26 +289,18 @@ defmodule Wardmast.Trackers.Shortcut do
     end
   end
 
-  defp ensure_story_ref("epic-" <> _ = ref),
-    do: {:error, parent_error("Shortcut epics cannot be nested under another epic (#{ref})")}
-
+  # A story under a story, or an epic under an epic, is not something Shortcut
+  # can express: report `:not_supported` (nothing to mirror) rather than an
+  # error, so an ordinary local decomposition does not log a failure.
+  defp ensure_story_ref("epic-" <> _), do: {:error, :not_supported}
   defp ensure_story_ref(_ref), do: :ok
 
   defp epic_parent_id(parent_ref) do
     case epic_numeric_id(parent_ref) do
-      {:ok, _} = ok ->
-        ok
-
-      :error ->
-        {:error,
-         parent_error(
-           "Shortcut parent #{inspect(parent_ref)} is not an epic (expected epic-<id>)"
-         )}
+      {:ok, _} = ok -> ok
+      :error -> {:error, :not_supported}
     end
   end
-
-  defp parent_error(message),
-    do: %Error{kind: :validation_failed, status: nil, message: message, raw: nil}
 
   @impl true
   def update_fields(ref, fields_map) when is_binary(ref) and is_map(fields_map) do
