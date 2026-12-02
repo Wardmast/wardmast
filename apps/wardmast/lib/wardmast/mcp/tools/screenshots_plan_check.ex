@@ -12,7 +12,7 @@ defmodule Wardmast.MCP.Tools.ScreenshotsPlanCheck do
   @spec screenshots_plan_check(Scope.t(), map()) :: {:ok, map()} | {:error, {atom(), String.t()}}
   def screenshots_plan_check(%Scope{} = scope, args) do
     with {:ok, task_id} <- Tools.resolve_task_id(scope, args, "id") do
-      TaskCheck.run(task_id)
+      TaskCheck.run(task_id, plan: Map.get(args, "plan"))
     end
   end
 end

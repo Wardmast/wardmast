@@ -8,6 +8,9 @@ defmodule WardmastCli.Cmd.Screenshots do
                                           touches the repo's ui_paths and the plan is missing or
                                           invalid. <ticket> defaults to $ARB_WORKER_BEAD_ID.
 
+  The plan file's text is sent along, so a worker in a pod or on a cluster node (whose
+  worktree the host cannot read) has the host record it for the commit gate.
+
   A valid `skip` passes. With `plan_required: false` a missing plan passes and the repo's
   `default_routes` are shot instead. MCP twin: `screenshots_plan_check`.
   """
@@ -39,13 +42,22 @@ defmodule WardmastCli.Cmd.Screenshots do
     do: Output.die("ward screenshots check requires: <ticket> (or $ARB_WORKER_BEAD_ID)")
 
   defp check(ticket, mode) do
-    case Client.post("/api/issues/#{Client.path_segment(ticket)}/screenshots/check", %{}) do
+    case Client.post("/api/issues/#{Client.path_segment(ticket)}/screenshots/check", payload()) do
       {:ok, body} ->
         if mode == :json, do: IO.puts(Jason.encode!(body)), else: print(body)
         if body["ok"] == false, do: Output.halt(1)
 
       {:error, err} ->
         Output.die(err)
+    end
+  end
+
+  # The plan's text rides along when the file is here: a worker whose worktree the host cannot
+  # read (a pod, a cluster node) has the host record it for the commit gate (#1693).
+  defp payload do
+    case File.read(".arbiter/screenshots.json") do
+      {:ok, body} -> %{"plan" => body}
+      _ -> %{}
     end
   end
 

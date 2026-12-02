@@ -28,11 +28,11 @@ defmodule Wardmast.Screenshots.PlanCheck do
 
   @spec check(Config.t(), String.t(), String.t() | nil, keyword()) ::
           :not_applicable | {:ok, checked()} | {:error, [String.t()]}
-  def check(%Config{} = config, worktree, target, _opts \\ []) do
+  def check(%Config{} = config, worktree, target, opts \\ []) do
     with true <- is_binary(target) and target != "",
          {:ok, base} <- merge_base(config, worktree, target),
          {:ok, true} <- Config.diff_touches_ui_paths?(config, worktree, base, "HEAD") do
-      read(config, Path.join(worktree, @plan_file))
+      read(config, Path.join(worktree, @plan_file), Keyword.get(opts, :submitted))
     else
       {:halt, result} -> result
       _ -> :not_applicable
@@ -52,16 +52,16 @@ defmodule Wardmast.Screenshots.PlanCheck do
   defp unresolved(target),
     do: "could not resolve the merge base against #{target}; cannot check #{@plan_file}"
 
-  defp read(config, path) do
+  # The host worktree's file wins; a remote worker's plan lives in its pod (a gitignored file
+  # never travels to the host), so `submitted` (what it passed to `screenshots_plan_check`,
+  # recorded by `submit/3`) stands in when the host has none (#1693).
+  defp read(config, path, submitted) do
     case File.read(path) do
       {:ok, body} ->
-        case Plan.parse(body, config) do
-          {:ok, plan} ->
-            {:ok, %{sha: sha(body), body: body, skip: plan.skip}}
+        parse(config, body)
 
-          {:error, {:invalid, errors}} ->
-            {:error, ["#{@plan_file} is invalid:" | Enum.map(errors, &"  * #{&1}")]}
-        end
+      {:error, :enoent} when is_binary(submitted) ->
+        parse(config, submitted)
 
       {:error, :enoent} when config.plan_required == false ->
         {:ok, %{sha: nil, body: nil, skip: nil}}
@@ -70,11 +70,25 @@ defmodule Wardmast.Screenshots.PlanCheck do
         {:error,
          [
            "This change touches the UI (ui_paths) but #{@plan_file} is missing. Write it " <>
-             "(`version: 1` with `shots`, or a `skip` reason) and run `ward screenshots check`."
+             "(`version: 1` with `shots`, or a `skip` reason) and run `ward screenshots check`. " <>
+             "A worker running in a pod or on a cluster node has its own copy of the file, " <>
+             "which the host cannot see: pass its contents as the `plan` argument of the " <>
+             "`screenshots_plan_check` MCP tool (or run `ward screenshots check` from the " <>
+             "worktree) so the host records it."
          ]}
 
       {:error, reason} ->
         {:error, ["could not read #{@plan_file}: #{:file.format_error(reason)}"]}
+    end
+  end
+
+  defp parse(config, body) do
+    case Plan.parse(body, config) do
+      {:ok, plan} ->
+        {:ok, %{sha: sha(body), body: body, skip: plan.skip}}
+
+      {:error, {:invalid, errors}} ->
+        {:error, ["#{@plan_file} is invalid:" | Enum.map(errors, &"  * #{&1}")]}
     end
   end
 
@@ -140,6 +154,33 @@ defmodule Wardmast.Screenshots.PlanCheck do
     end
   end
 
+  @doc "Where the plan a worker submitted for `task_id` lives under `root`."
+  @spec submitted_path(String.t(), String.t()) :: String.t()
+  def submitted_path(root, task_id), do: Path.join([root, task_id, "submitted.json"])
+
+  @doc """
+  Record the plan body a worker handed to the host (the `plan` argument of
+  `screenshots_plan_check`). It is kept outside every worktree, under a name `store/3` never
+  touches, so it survives the pod's checkout being rebuilt and a gate run that finds no UI diff.
+  The next `submit/3` replaces it.
+  """
+  @spec submit(String.t(), String.t(), binary()) :: :ok
+  def submit(root, task_id, body) when is_binary(body) do
+    path = submitted_path(root, task_id)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, body)
+    :ok
+  end
+
+  @doc "The plan body recorded by `submit/3` for `task_id`."
+  @spec submitted(String.t(), String.t()) :: {:ok, binary()} | :error
+  def submitted(root, task_id) do
+    case File.read(submitted_path(root, task_id)) do
+      {:ok, body} -> {:ok, body}
+      _ -> :error
+    end
+  end
+
   @doc "Where the gate keeps checked plans (outside every worktree)."
   @spec store_root() :: String.t()
   def store_root, do: Path.join(System.tmp_dir!(), "arbiter-screenshot-plans")
@@ -150,18 +191,25 @@ defmodule Wardmast.Screenshots.PlanCheck do
   `:failed`) and `plan` is the checked plan (also stored under `store_root/0`, with the plan
   excluded from git) or `nil`.
   """
-  @spec gate(Config.t(), String.t(), String.t() | nil, String.t()) :: nil | map()
-  def gate(%Config{} = config, worktree, target, task_id) do
+  @spec gate(Config.t(), String.t(), String.t() | nil, String.t(), keyword()) :: nil | map()
+  def gate(%Config{} = config, worktree, target, task_id, opts \\ []) do
     started = System.monotonic_time(:millisecond)
+    root = Keyword.get(opts, :store_root, store_root())
     exclude_plan(worktree)
     strip_committed(worktree, target)
 
-    case check(config, worktree, target) do
+    submitted =
+      case submitted(root, task_id) do
+        {:ok, body} -> body
+        :error -> nil
+      end
+
+    case check(config, worktree, target, submitted: submitted) do
       :not_applicable ->
         nil
 
       {:ok, checked} ->
-        store(store_root(), task_id, checked)
+        store(root, task_id, checked)
         %{step: step(:passed, 0, passed_text(checked), started), plan: checked}
 
       {:error, messages} ->

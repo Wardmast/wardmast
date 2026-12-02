@@ -184,6 +184,48 @@ defmodule Wardmast.Worker.PrepushCheckScreenshotsTest do
     end
   end
 
+  describe "a worker placed on a cluster node (#1693)" do
+    @remote_meta %{claude_spawn: %{remote: %{node: "node-1", run_id: "run-1"}}}
+    @plan ~s({"version":1,"shots":[{"id":"notifications","path":"/notifications"}]})
+
+    test "the plan it passes to the plan check reaches the commit gate", %{repo: repo} do
+      ws = workspace(%{"screenshots" => @screenshots})
+      task = new_task(ws)
+      path = committed_worktree(repo, "bd-gate/#{task.id}")
+
+      on_exit(fn ->
+        File.rm_rf!(Path.join(Wardmast.Screenshots.PlanCheck.store_root(), task.id))
+      end)
+
+      pid = start_worker(task, repo, path, @remote_meta)
+      refute File.exists?(Path.join(path, ".arbiter/screenshots.json"))
+
+      # What the pod's worker does: the file is in the pod, the host gets the text.
+      assert {:ok, %{ok: true, status: "ok", sha: sha}} =
+               Wardmast.Screenshots.TaskCheck.run(task.id, plan: @plan)
+
+      done(pid)
+      wait_until(fn -> at_review_gate?(pid) end)
+      assert Worker.state(pid).meta.screenshots_plan_sha == sha
+    end
+
+    test "without the plan the gate stays red and says how to hand it over", %{repo: repo} do
+      ws = workspace(%{"screenshots" => @screenshots})
+      task = new_task(ws)
+      path = committed_worktree(repo, "bd-gate/#{task.id}")
+
+      pid = start_worker(task, repo, path, Map.put(@remote_meta, :prepush_nudge_cap, 0))
+      done(pid)
+      wait_until(fn -> failed?(pid) end)
+
+      step =
+        Enum.find(Worker.state(pid).meta.prepush_steps, &(&1.name == "screenshots plan"))
+
+      assert step.status == :failed
+      assert step.output =~ "screenshots_plan_check"
+    end
+  end
+
   describe "committed manifest at arb done" do
     test "is stripped from the branch before the push, with no screenshots config", %{repo: repo} do
       ws = workspace(nil)

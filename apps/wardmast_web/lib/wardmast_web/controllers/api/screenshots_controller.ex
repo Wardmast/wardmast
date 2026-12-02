@@ -11,8 +11,8 @@ defmodule WardmastWeb.Api.ScreenshotsController do
 
   action_fallback(WardmastWeb.Api.FallbackController)
 
-  def check(conn, %{"task_id" => task_id}) when is_binary(task_id) and task_id != "" do
-    with {:ok, result} <- TaskCheck.run(task_id) do
+  def check(conn, %{"task_id" => task_id} = params) when is_binary(task_id) and task_id != "" do
+    with {:ok, result} <- TaskCheck.run(task_id, plan: Map.get(params, "plan")) do
       json(conn, result)
     end
   end
