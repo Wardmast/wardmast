@@ -33,7 +33,9 @@ defmodule WardmastWeb.Api.TrackerController do
   use WardmastWeb, :controller
 
   alias Wardmast.Tasks.AssigneeCompat
+  alias Wardmast.Params
   alias Wardmast.Trackers
+  alias Wardmast.Trackers.EpicMigration
 
   action_fallback WardmastWeb.Api.FallbackController
 
@@ -81,21 +83,18 @@ defmodule WardmastWeb.Api.TrackerController do
       [workspace: params["workspace"], ref: params["ref"], old_story: params["old_story"]]
       |> Enum.reject(fn {_k, v} -> is_nil(v) or v == "" end)
 
+    with {:ok, dry_run?} <- params |> Params.fetch_bool("dry_run", false) |> Params.to_rest() do
+      run_epic_migration(conn, Map.get(params, "mode", "plan"), opts, params, dry_run?)
+    end
+  end
+
+  defp run_epic_migration(conn, mode, opts, params, dry_run?) do
     result =
-      case Map.get(params, "mode", "plan") do
-        "plan" ->
-          Wardmast.Trackers.EpicMigration.plan(opts)
-
-        "apply" ->
-          Wardmast.Trackers.EpicMigration.apply(opts)
-
-        "rollback" ->
-          Wardmast.Trackers.EpicMigration.rollback(params["manifest"],
-            dry_run: params["dry_run"] == true
-          )
-
-        other ->
-          {:error, {:invalid_mode, other}}
+      case mode do
+        "plan" -> EpicMigration.plan(opts)
+        "apply" -> EpicMigration.apply(opts)
+        "rollback" -> EpicMigration.rollback(params["manifest"], dry_run: dry_run?)
+        other -> {:error, {:invalid_mode, other}}
       end
 
     case result do

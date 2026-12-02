@@ -249,5 +249,12 @@ defmodule WardmastWeb.Api.TrackerControllerTest do
                |> post("/api/tracker/migrate_epics", %{"mode" => "rollback"})
                |> json_response(422)
     end
+
+    test "a junk dry_run is a 400, not silently false", %{conn: conn} do
+      conn =
+        post(conn, "/api/tracker/migrate_epics", %{"mode" => "rollback", "dry_run" => "maybe"})
+
+      assert json_response(conn, 400)
+    end
   end
 end
