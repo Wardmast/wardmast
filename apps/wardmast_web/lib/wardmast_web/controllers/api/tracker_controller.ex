@@ -32,8 +32,8 @@ defmodule WardmastWeb.Api.TrackerController do
 
   use WardmastWeb, :controller
 
-  alias Wardmast.Tasks.AssigneeCompat
   alias Wardmast.Params
+  alias Wardmast.Tasks.AssigneeCompat
   alias Wardmast.Trackers
   alias Wardmast.Trackers.EpicMigration
 
