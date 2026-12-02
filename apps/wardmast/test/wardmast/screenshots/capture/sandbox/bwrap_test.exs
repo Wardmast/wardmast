@@ -300,6 +300,20 @@ defmodule Wardmast.Screenshots.Capture.Sandbox.BwrapTest do
     end
   end
 
+  # bd-ms5777: the npm cache is shown to a boot the same way, and the boot stays network-less.
+  describe "command_argv/4: the npm cache" do
+    test "node_modules' cache is read-only, never writable, and the network stays off" do
+      dir = "/home/op/.cache/arbiter/scratch/capture-npm/abc-def"
+      box = Map.put(@box, :cache_dirs, ["/home/op/.cache/arbiter/scratch/capture-deps/x-y", dir])
+      argv = Bwrap.command_argv(["true"], box, nil, @host)
+
+      assert seq?(argv, ["--ro-bind", dir, dir])
+      refute seq?(argv, ["--bind", dir, dir])
+      assert "--unshare-all" in argv
+      refute "--share-net" in argv
+    end
+  end
+
   # bd-3glf2a: trusted, default-branch code (the deps cache seed) with the network on.
   describe "fetch_argv/3" do
     test "shares the network and nothing else back, with the same filesystem allowlist" do
