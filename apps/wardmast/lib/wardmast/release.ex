@@ -916,9 +916,7 @@ defmodule Wardmast.Release do
   defp emit_epic_migration({:error, {:partial, doc}}, opts) do
     emit_epic_migration({:ok, doc}, opts)
 
-    IO.puts(
-      "\nSome entries FAILED — see \"status\" / \"error\" above; the manifest records what was done."
-    )
+    IO.puts("\nSome entries FAILED — see status/error above; the manifest records what was done.")
   end
 
   defp emit_epic_migration({:ok, doc}, opts) do
@@ -926,21 +924,8 @@ defmodule Wardmast.Release do
       IO.puts(Jason.encode!(doc, pretty: true))
     else
       IO.puts("Epic migration (#{doc["mode"]}):")
-
-      for c <- doc["candidates"] || [] do
-        IO.puts(
-          "  #{c["old_tracker_ref"]} → #{c["local_epic_id"]} #{inspect(c["title"])}: " <>
-            "#{c["proposed_action"]}, #{length(c["child_tasks"] || [])} child stories, " <>
-            "target #{c["target_state"]}#{blockers_suffix(c)}"
-        )
-      end
-
-      for e <- doc["entries"] || [] do
-        IO.puts(
-          "  #{e["old_tracker_ref"]} → #{e["new_tracker_ref"] || "-"} (#{e["local_epic_id"]}): " <>
-            "#{e["status"]}#{if e["error"], do: " — #{e["error"]}", else: ""}"
-        )
-      end
+      Enum.each(doc["candidates"] || [], &IO.puts("  " <> epic_candidate_line(&1)))
+      Enum.each(doc["entries"] || [], &IO.puts("  " <> epic_entry_line(&1)))
 
       for s <- doc["skipped"] || [],
           do: IO.puts("  skipped #{s["local_epic_id"]}: #{s["reason"]}")
@@ -954,6 +939,17 @@ defmodule Wardmast.Release do
 
   defp emit_epic_migration({:error, reason}, _opts),
     do: IO.puts(:stderr, "Epic migration failed: #{inspect(reason)}")
+
+  defp epic_candidate_line(c) do
+    "#{c["old_tracker_ref"]} → #{c["local_epic_id"]} #{inspect(c["title"])}: " <>
+      "#{c["proposed_action"]}, #{length(c["child_tasks"] || [])} child stories, " <>
+      "target #{c["target_state"]}#{blockers_suffix(c)}"
+  end
+
+  defp epic_entry_line(e) do
+    "#{e["old_tracker_ref"]} → #{e["new_tracker_ref"] || "-"} (#{e["local_epic_id"]}): " <>
+      "#{e["status"]}#{if e["error"], do: " — #{e["error"]}", else: ""}"
+  end
 
   defp blockers_suffix(%{"blockers" => [_ | _] = b}), do: " (blocked: #{Enum.join(b, "; ")})"
   defp blockers_suffix(%{"reason" => r}) when is_binary(r), do: " (#{r})"

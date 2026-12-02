@@ -160,9 +160,8 @@ defmodule Wardmast.Trackers.EpicMigration do
     result =
       with {:ok, entry, epic_id} <- ensure_epic(b, entry),
            {:ok, entry} <- move_children(b, entry, epic_id),
-           {:ok, entry} <- repoint_local(b, entry, epic_id),
-           {:ok, entry} <- dispose_old_story(b, entry, policy) do
-        {:ok, entry}
+           {:ok, entry} <- repoint_local(b, entry, epic_id) do
+        dispose_old_story(b, entry, policy)
       end
 
     case result do
@@ -307,13 +306,9 @@ defmodule Wardmast.Trackers.EpicMigration do
     # previous epic is then unknowable here, so it is recorded as none.
     {entry, to_move} =
       Enum.reduce(movable, {entry, []}, fn {child, id, current}, {entry, acc} ->
-        cond do
-          current == epic_id ->
-            {mark_previous_unknown(entry, child.id), acc}
-
-          true ->
-            {entry, [id | acc]}
-        end
+        if current == epic_id,
+          do: {mark_previous_unknown(entry, child.id), acc},
+          else: {entry, [id | acc]}
       end)
 
     case to_move |> Enum.reverse() |> bulk(epic_id) do
@@ -343,18 +338,8 @@ defmodule Wardmast.Trackers.EpicMigration do
     new_ref = "epic-#{epic_id}"
 
     snapshot =
-      with {:ok, epic} <- Shortcut.fetch(new_ref) do
-        observed = TrackerResync.observe(Shortcut, epic)
-        # Keep the description we last reconciled so the footer the migration
-        # appended upstream reads as a tracker-side change a re-sync pulls in,
-        # not as a local edit.
-        base = TrackerResync.initial_snapshot(observed)
-
-        case issue.tracker_snapshot do
-          %{"description" => desc} when is_binary(desc) -> Map.put(base, "description", desc)
-          _ -> base
-        end
-      else
+      case Shortcut.fetch(new_ref) do
+        {:ok, epic} -> epic_snapshot(epic, issue.tracker_snapshot)
         _ -> issue.tracker_snapshot
       end
 
@@ -371,6 +356,18 @@ defmodule Wardmast.Trackers.EpicMigration do
     case result do
       {:ok, :ok} -> {:ok, step(entry, "local")}
       {:error, reason} -> {:error, fail(entry, "local", reason)}
+    end
+  end
+
+  # Keep the description we last reconciled so the footer the migration
+  # appended upstream reads as a tracker-side change a re-sync pulls in, not
+  # as a local edit.
+  defp epic_snapshot(epic, previous) do
+    base = Shortcut |> TrackerResync.observe(epic) |> TrackerResync.initial_snapshot()
+
+    case previous do
+      %{"description" => desc} when is_binary(desc) -> Map.put(base, "description", desc)
+      _ -> base
     end
   end
 
@@ -641,8 +638,9 @@ defmodule Wardmast.Trackers.EpicMigration do
       Issue
       |> Ash.Query.filter(issue_type == :epic)
       |> Ash.read!()
-      |> Enum.filter(&legacy_candidate?(&1, ref))
-      |> Enum.filter(&in_workspace?(&1, workspaces, opts[:workspace]))
+      |> Enum.filter(
+        &(legacy_candidate?(&1, ref) and in_workspace?(&1, workspaces, opts[:workspace]))
+      )
 
     {shortcut, other} = Enum.split_with(epics, &(&1.tracker_type == :shortcut))
 
@@ -749,8 +747,8 @@ defmodule Wardmast.Trackers.EpicMigration do
               "id" => c.id,
               "tracker_ref" => c.tracker_ref,
               "state" => Atom.to_string(c.state),
-              "current_epic_id" => with({:ok, s} <- read, do: s["epic_id"], else: (_ -> nil)),
-              "upstream_error" => with({:error, r} <- read, do: describe(r), else: (_ -> nil))
+              "current_epic_id" => current_epic_id(read),
+              "upstream_error" => upstream_error(read)
             }
           end),
         "unmatched_local_children" => Enum.map(local_only, & &1.id),
@@ -761,6 +759,12 @@ defmodule Wardmast.Trackers.EpicMigration do
 
     %{json: json, issue: issue, story: story, movable: movable_ok, repoints: repoints}
   end
+
+  defp current_epic_id({:ok, story}), do: story["epic_id"]
+  defp current_epic_id(_), do: nil
+
+  defp upstream_error({:error, reason}), do: describe(reason)
+  defp upstream_error(_), do: nil
 
   defp skip(base, reason),
     do: %{

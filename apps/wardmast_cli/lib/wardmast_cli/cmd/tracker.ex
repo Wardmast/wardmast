@@ -71,9 +71,7 @@ defmodule WardmastCli.Cmd.Tracker do
       {opts, rest, mode} =
         ArgParser.parse(argv, command: "ward tracker migrate-epics", switches: @switches)
 
-      rest == [] or Output.die("tracker migrate-epics takes no positional arguments")
-      opts[:apply] && opts[:rollback] && Output.die("--apply and --rollback are exclusive")
-      opts[:apply] && opts[:dry_run] && Output.die("--apply and --dry-run are exclusive")
+      validate!(opts, rest)
 
       cond do
         opts[:rollback] -> rollback(opts, mode)
@@ -81,6 +79,13 @@ defmodule WardmastCli.Cmd.Tracker do
         true -> plan(opts, mode)
       end
     end
+  end
+
+  defp validate!(opts, rest) do
+    rest == [] or Output.die("tracker migrate-epics takes no positional arguments")
+    opts[:apply] && opts[:rollback] && Output.die("--apply and --rollback are exclusive")
+    opts[:apply] && opts[:dry_run] && Output.die("--apply and --dry-run are exclusive")
+    :ok
   end
 
   defp plan(opts, mode) do
@@ -164,28 +169,28 @@ defmodule WardmastCli.Cmd.Tracker do
 
   defp emit(doc, :text) do
     IO.puts("Epic migration (#{doc["mode"]}):")
-
-    for c <- doc["candidates"] || [] do
-      IO.puts(
-        "  #{c["old_tracker_ref"]} #{inspect(c["title"])} (#{c["local_epic_id"]}): " <>
-          "#{c["proposed_action"]}, #{length(c["child_tasks"] || [])} child stories, " <>
-          "target state #{c["target_state"]}"
-      )
-
-      for b <- c["blockers"] || [], do: IO.puts("      blocked: #{b}")
-    end
-
-    for e <- doc["entries"] || [] do
-      IO.puts(
-        "  #{e["old_tracker_ref"]} -> #{e["new_tracker_ref"] || "-"} (#{e["local_epic_id"]}): " <>
-          "#{e["status"]}#{if e["error"], do: " — #{e["error"]}", else: ""}"
-      )
-    end
+    Enum.each(doc["candidates"] || [], &emit_candidate/1)
+    Enum.each(doc["entries"] || [], &IO.puts("  " <> entry_line(&1)))
 
     for s <- doc["skipped"] || [], do: IO.puts("  skipped #{s["local_epic_id"]}: #{s["reason"]}")
 
     if (doc["candidates"] || []) == [] and (doc["entries"] || []) == [],
       do: IO.puts("  (no story-backed epics to migrate)")
+  end
+
+  defp emit_candidate(c) do
+    IO.puts(
+      "  #{c["old_tracker_ref"]} #{inspect(c["title"])} (#{c["local_epic_id"]}): " <>
+        "#{c["proposed_action"]}, #{length(c["child_tasks"] || [])} child stories, " <>
+        "target state #{c["target_state"]}"
+    )
+
+    for b <- c["blockers"] || [], do: IO.puts("      blocked: #{b}")
+  end
+
+  defp entry_line(e) do
+    "#{e["old_tracker_ref"]} -> #{e["new_tracker_ref"] || "-"} (#{e["local_epic_id"]}): " <>
+      "#{e["status"]}#{if e["error"], do: " — #{e["error"]}", else: ""}"
   end
 
   defp write!(path, doc), do: File.write!(path, Jason.encode!(doc, pretty: true))
