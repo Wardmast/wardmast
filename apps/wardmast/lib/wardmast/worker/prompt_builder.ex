@@ -301,7 +301,10 @@ defmodule Wardmast.Worker.PromptBuilder do
           optional viewports/themes/steps; never a command, host or credential) or
           `{"version": 1, "skip": "<why nothing visible changed>"}`. Run `ward screenshots check`
           (MCP: `screenshots_plan_check`) before `arb done`; the commit gate runs the same check
-          and sends a missing or invalid plan back. The plan file is git-excluded: do not commit it.
+          and sends a missing or invalid plan back. In a pod or on a cluster node there is no
+          `ward` and the host cannot see your file: pass the file's text as the `plan` argument of
+          `screenshots_plan_check`, and send it again after every edit. The plan file is
+          git-excluded: do not commit it.
           The copy checked at `arb done` is the one that gets shot.
           """
 

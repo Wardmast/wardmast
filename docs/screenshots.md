@@ -35,6 +35,37 @@ Every outcome is written to `capture.json` in the capture's output directory
 `skip_kind` (`no_sandbox`, `plan_skip`, `deps_changed`) with `skip`, or `failure` (`code`,
 `message`, `role`, `detail`).
 
+### How the plan reaches the host (remote and cluster workers)
+
+The plan is gitignored and worker-local, so only a worker whose worktree *is* the host's
+(local placement) writes it where the commit gate reads it. A worker placed on a cluster node
+or in a pod writes it into the pod's own checkout, which the host cannot read: no checkpoint
+carries an ignored file back, and the pod has no `ward` binary. The plan therefore travels as
+text, through the same early check a local worker runs:
+
+- The worker calls the `screenshots_plan_check` MCP tool with the file's contents as `plan`
+  (`ward screenshots check` sends the file by itself when it can run). The tool validates the
+  text against the repo's config, answers exactly as the commit gate would, and, when the plan
+  is valid, **records it on the host** (`PlanCheck.submit/3`, under
+  `$TMPDIR/arbiter-screenshot-plans/<task>/submitted.json`, outside every worktree). A plan
+  is recorded as soon as it is valid, even if the host copy of the branch does not show the UI
+  change yet (checkpoints lag a fresh commit); the gate re-checks it against the real diff. An
+  invalid plan is reported, not recorded, and clears any earlier recorded plan, so the gate
+  never passes on a plan you have replaced.
+- At `arb done` the `screenshots plan` step reads the host worktree's
+  `.arbiter/screenshots.json` first; if there is none it reads the recorded copy. The step
+  runs on the host in-process (it is not a recipe command), so it needs no `ward` in the pod
+  image. The gate stores the checked copy exactly as before, so the capture shoots what was
+  checked.
+- Later calls without `plan` check the recorded copy, so the plan written in one turn is still
+  there at the next turn and at completion. After editing the plan, send it again; the newest
+  valid submission wins.
+- If the pod's worktree is rebuilt (a run re-placed after a pre-push nudge), the node agent
+  keeps `.arbiter/screenshots.json` across the rebuild (`NodeAgent.Checkout`), like the
+  git-ignored `deps/` and `_build/`.
+- A UI diff with no plan on the host and none recorded is still red; the message tells the
+  worker to pass `plan`. `plan_required: false` still lets a missing plan pass.
+
 ### Which failures park, which proceed
 
 A failed capture never fails a merge. What a failure does to the review depends on whose it is

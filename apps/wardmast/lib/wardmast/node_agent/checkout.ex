@@ -133,6 +133,7 @@ defmodule Wardmast.NodeAgent.Checkout do
 
   defp build_shadow(store, shadow, branch, base, shas) do
     kept = stash_ignored(shadow)
+    plan = read_plan(shadow)
     File.rm_rf!(shadow)
     File.mkdir_p!(Path.dirname(shadow))
 
@@ -140,7 +141,34 @@ defmodule Wardmast.NodeAgent.Checkout do
       init_shadow(store, shadow, branch, base, shas)
     after
       unstash_ignored(kept, shadow)
+      restore_plan(shadow, plan)
     end
+  end
+
+  # The worker's screenshots plan is gitignored and worker-local: it exists only in this
+  # shadow (no checkpoint carries it to the primary, which cannot read this filesystem), so a
+  # re-seed must not wipe it (#1693). Only that one file: the rest of `.arbiter/` is rebuilt.
+  @plan_file ".arbiter/screenshots.json"
+
+  defp read_plan(shadow) do
+    case File.read(Path.join(shadow, @plan_file)) do
+      {:ok, body} -> body
+      _ -> nil
+    end
+  end
+
+  # A plan the seed itself carries (the branch tracks one) wins over the stale copy.
+  defp restore_plan(_shadow, nil), do: :ok
+
+  defp restore_plan(shadow, body) do
+    path = Path.join(shadow, @plan_file)
+
+    if File.dir?(shadow) and not File.exists?(path) do
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, body)
+    end
+
+    :ok
   end
 
   # A run re-placed under the same id (the pre-push nudge's respawn) is seeded over

@@ -89,4 +89,61 @@ defmodule Wardmast.MCP.ScreenshotsPlanCheckTest do
     File.write!(path, ~s({"version":1,"skip":"copy only"}))
     assert {:ok, %{ok: true, status: "skip"}} = check(ctx.worker)
   end
+
+  describe "a remote worker's plan (#1693)" do
+    @remote_plan ~s({"version":1,"shots":[{"id":"notifications","path":"/notifications"}]})
+
+    setup ctx do
+      on_exit(fn ->
+        File.rm_rf(Path.join(Wardmast.Screenshots.PlanCheck.store_root(), ctx.task.id))
+      end)
+
+      :ok
+    end
+
+    test "a plan passed to the tool reaches the commit gate when the host worktree has none",
+         ctx do
+      refute File.exists?(Path.join(ctx.dir, ".arbiter/screenshots.json"))
+
+      assert {:ok, %{ok: false}} = check(ctx.worker)
+
+      assert {:ok, %{ok: true, status: "ok", sha: sha}} =
+               check(ctx.worker, %{"plan" => @remote_plan})
+
+      assert sha == Wardmast.Screenshots.PlanCheck.sha(@remote_plan)
+
+      {:ok, config} =
+        Wardmast.Screenshots.Config.resolve(
+          %{
+            config: %{
+              "worker" => %{"screenshots" => %{"ui_paths" => ["web/**"], "start_cmd" => "true"}}
+            }
+          },
+          nil
+        )
+
+      gate = Wardmast.Screenshots.PlanCheck.gate(config, ctx.dir, "main", ctx.task.id)
+      assert gate.step.status == :passed
+      assert gate.plan.sha == sha
+    end
+
+    test "the plan recorded in one turn is still there on the next call without it", ctx do
+      assert {:ok, %{ok: true}} = check(ctx.worker, %{"plan" => @remote_plan})
+      assert {:ok, %{ok: true, status: "ok", sha: sha}} = check(ctx.worker)
+      assert sha == Wardmast.Screenshots.PlanCheck.sha(@remote_plan)
+    end
+
+    test "an invalid plan is reported and not recorded", ctx do
+      assert {:ok, %{ok: false, status: "invalid", messages: msgs}} =
+               check(ctx.worker, %{"plan" => ~s({"version":2})})
+
+      assert Enum.any?(msgs, &(&1 =~ "version"))
+      assert {:ok, %{ok: false}} = check(ctx.worker)
+    end
+
+    test "a missing-plan message names the plan argument", ctx do
+      assert {:ok, %{messages: [msg | _]}} = check(ctx.worker)
+      assert msg =~ "plan"
+    end
+  end
 end

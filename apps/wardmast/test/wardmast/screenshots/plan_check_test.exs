@@ -122,6 +122,71 @@ defmodule Wardmast.Screenshots.PlanCheckTest do
     assert :error = PlanCheck.stored_sha(out, "t1")
   end
 
+  describe "a plan submitted from a remote worker's pod (#1693)" do
+    setup %{dir: dir} do
+      git(dir, ["checkout", "-q", "-b", "feat"])
+      commit_ui(dir)
+      {:ok, root: Path.join(dir, "submitted-store")}
+    end
+
+    test "check/4 reads the submitted body when the host worktree has no plan", %{
+      dir: dir,
+      config: c
+    } do
+      assert {:error, [_]} = PlanCheck.check(c, dir, "main")
+
+      assert {:ok, %{sha: sha, body: @valid}} =
+               PlanCheck.check(c, dir, "main", submitted: @valid)
+
+      assert sha == PlanCheck.sha(@valid)
+    end
+
+    test "an invalid submitted plan fails like an invalid file", %{dir: dir, config: c} do
+      assert {:error, [_ | _] = errors} =
+               PlanCheck.check(c, dir, "main", submitted: ~s({"version":2}))
+
+      assert Enum.any?(errors, &(&1 =~ "version"))
+    end
+
+    test "the host file wins over a submitted body", %{dir: dir, config: c} do
+      write_plan(dir, @skip)
+
+      assert {:ok, %{skip: "copy-only change"}} =
+               PlanCheck.check(c, dir, "main", submitted: @valid)
+    end
+
+    test "submit/3 records the plan outside the worktree; submitted/2 reads it back", %{
+      root: root
+    } do
+      assert :error = PlanCheck.submitted(root, "t-sub")
+      :ok = PlanCheck.submit(root, "t-sub", @valid)
+      assert {:ok, @valid} = PlanCheck.submitted(root, "t-sub")
+      assert :error = PlanCheck.submitted(root, "other-task")
+    end
+
+    test "gate/5 passes on the submitted plan and stores the checked copy", %{
+      dir: dir,
+      config: c,
+      root: root
+    } do
+      :ok = PlanCheck.submit(root, "t-gate-sub", @valid)
+      gate = PlanCheck.gate(c, dir, "main", "t-gate-sub", store_root: root)
+      assert gate.step.status == :passed
+      assert gate.plan.sha == PlanCheck.sha(@valid)
+      assert {:ok, _} = PlanCheck.stored_sha(root, "t-gate-sub")
+    end
+
+    test "gate/5 without a submission stays red and points at the MCP tool", %{
+      dir: dir,
+      config: c,
+      root: root
+    } do
+      gate = PlanCheck.gate(c, dir, "main", "t-gate-nosub", store_root: root)
+      assert gate.step.status == :failed
+      assert gate.step.output =~ "screenshots_plan_check"
+    end
+  end
+
   test "excludes the plan from git", %{dir: dir} do
     :ok = PlanCheck.exclude_plan(dir)
     :ok = PlanCheck.exclude_plan(dir)

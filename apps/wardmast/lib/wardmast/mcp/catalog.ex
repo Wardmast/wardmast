@@ -127,7 +127,7 @@ defmodule Wardmast.MCP.Catalog do
   | `quota_get` | worker, coordinator | `Wardmast.Quota` snapshot per provider (or one account) |
   | `flake_record` | worker, coordinator | structured flake event for `arb loop analyze` (bd-6vullc) |
   | `run_tests` | worker | `Wardmast.Worker.TestRun.run/3` through `Wardmast.Worker.test_runner/1`: `mix test` in the run's own environment, failures-only (bd-57nhsi) |
-  | `screenshots_plan_check` | worker | `Wardmast.Screenshots.TaskCheck.run/1`: the `arb done` screenshots-plan check, asked early (bd-adrym0) |
+  | `screenshots_plan_check` | worker | `Wardmast.Screenshots.TaskCheck.run/2`: the `arb done` screenshots-plan check, asked early; its `plan` argument carries a remote worker's plan to the host (bd-adrym0, #1693) |
   | `external_review_list` | coordinator | `ExternalReview` audit records for a workspace (bd-31fh9e) |
   | `external_review_show` | coordinator | one `ExternalReview` record with its proposed comments |
   | `review_greenlight` | coordinator (`can_dispatch`) | posts the approved subset of a report-only review (bd-36qzgx) |
@@ -4338,13 +4338,22 @@ defmodule Wardmast.MCP.Catalog do
           "validate (a `skip` with a reason counts). Returns `ok`, `status` (`ok`, `skip`, `invalid`, " <>
           "`no_plan`, `not_applicable`, `not_configured`), the plan's `sha` and `messages` (the " <>
           "validation errors). Run it before `arb done`; a red result there is sent back to you. " <>
-          "CLI twin: `ward screenshots check`.",
+          "If you run in a pod or on a cluster node, the host cannot see your worktree: pass the " <>
+          "file's text as `plan` and the host records it for the commit gate (re-send it after " <>
+          "any edit). CLI twin: `ward screenshots check`.",
       input_schema: %{
         "type" => "object",
         "properties" => %{
           "id" => %{
             "type" => "string",
             "description" => "Ticket id. Optional; only your own ticket is accepted."
+          },
+          "plan" => %{
+            "type" => "string",
+            "description" =>
+              "The text of your `.arbiter/screenshots.json`. Needed when you run in a pod or " <>
+                "on a cluster node (the host cannot read that file); a valid plan is recorded " <>
+                "for the `arb done` commit gate. Optional for a local worker."
           }
         },
         "additionalProperties" => false

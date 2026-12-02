@@ -184,6 +184,95 @@ defmodule Wardmast.Worker.PrepushCheckScreenshotsTest do
     end
   end
 
+  describe "a worker placed on a cluster node (#1693)" do
+    @remote_meta %{claude_spawn: %{remote: %{node: "node-1", run_id: "run-1"}}}
+    @plan ~s({"version":1,"shots":[{"id":"notifications","path":"/notifications"}]})
+
+    test "the plan it passes to the plan check reaches the commit gate", %{repo: repo} do
+      ws = workspace(%{"screenshots" => @screenshots})
+      task = new_task(ws)
+      path = committed_worktree(repo, "bd-gate/#{task.id}")
+
+      on_exit(fn ->
+        File.rm_rf!(Path.join(Wardmast.Screenshots.PlanCheck.store_root(), task.id))
+      end)
+
+      pid = start_worker(task, repo, path, @remote_meta)
+      refute File.exists?(Path.join(path, ".arbiter/screenshots.json"))
+
+      # What the pod's worker does: the file is in the pod, the host gets the text.
+      assert {:ok, %{ok: true, status: "ok", sha: sha}} =
+               Wardmast.Screenshots.TaskCheck.run(task.id, plan: @plan)
+
+      done(pid)
+      wait_until(fn -> at_review_gate?(pid) end)
+      assert Worker.state(pid).meta.screenshots_plan_sha == sha
+    end
+
+    test "a plan sent before the host sees the UI commit is still there at the gate",
+         %{repo: repo} do
+      ws = workspace(%{"screenshots" => @screenshots})
+      task = new_task(ws)
+      branch = "bd-gate/#{task.id}"
+      path = committed_worktree(repo, branch)
+      # The host worktree has not received the UI change yet: reset it back to the base.
+      {_, 0} = git(["tag", "ui-commit", "HEAD"], path)
+      {_, 0} = git(["reset", "-q", "--hard", "main"], path)
+
+      on_exit(fn ->
+        File.rm_rf!(Path.join(Wardmast.Screenshots.PlanCheck.store_root(), task.id))
+      end)
+
+      pid = start_worker(task, repo, path, @remote_meta)
+
+      assert {:ok, %{ok: true, status: "not_applicable"}} =
+               Wardmast.Screenshots.TaskCheck.run(task.id, plan: @plan)
+
+      # The next checkpoint brings the UI commit over; the plan sent earlier is not asked for again.
+      {_, 0} = git(["merge", "-q", "--ff-only", "ui-commit"], path)
+
+      done(pid)
+      wait_until(fn -> at_review_gate?(pid) end)
+
+      assert Worker.state(pid).meta.screenshots_plan_sha ==
+               Wardmast.Screenshots.PlanCheck.sha(@plan)
+    end
+
+    test "an invalid re-submission clears the older recorded plan", %{repo: repo} do
+      ws = workspace(%{"screenshots" => @screenshots})
+      task = new_task(ws)
+      path = committed_worktree(repo, "bd-gate/#{task.id}")
+      root = Wardmast.Screenshots.PlanCheck.store_root()
+      on_exit(fn -> File.rm_rf!(Path.join(root, task.id)) end)
+
+      _pid = start_worker(task, repo, path, @remote_meta)
+
+      assert {:ok, %{ok: true}} = Wardmast.Screenshots.TaskCheck.run(task.id, plan: @plan)
+      assert {:ok, @plan} = Wardmast.Screenshots.PlanCheck.submitted(root, task.id)
+
+      assert {:ok, %{ok: false, status: "invalid"}} =
+               Wardmast.Screenshots.TaskCheck.run(task.id, plan: ~s({"version":2}))
+
+      assert :error = Wardmast.Screenshots.PlanCheck.submitted(root, task.id)
+    end
+
+    test "without the plan the gate stays red and says how to hand it over", %{repo: repo} do
+      ws = workspace(%{"screenshots" => @screenshots})
+      task = new_task(ws)
+      path = committed_worktree(repo, "bd-gate/#{task.id}")
+
+      pid = start_worker(task, repo, path, Map.put(@remote_meta, :prepush_nudge_cap, 0))
+      done(pid)
+      wait_until(fn -> failed?(pid) end)
+
+      step =
+        Enum.find(Worker.state(pid).meta.prepush_steps, &(&1.name == "screenshots plan"))
+
+      assert step.status == :failed
+      assert step.output =~ "screenshots_plan_check"
+    end
+  end
+
   describe "committed manifest at arb done" do
     test "is stripped from the branch before the push, with no screenshots config", %{repo: repo} do
       ws = workspace(nil)

@@ -162,6 +162,41 @@ defmodule Wardmast.Nodes.CheckoutTest do
     end
   end
 
+  # #1693: the worker's screenshots plan is gitignored and lives only in the shadow; the
+  # primary cannot read it, so a re-seed that wiped it left the worker with no plan at all.
+  describe "re-seeding a shadow keeps the worker's screenshots plan" do
+    test "the plan survives; other leftovers under .arbiter do not", c do
+      # as the real repos have it: `.arbiter/Containerfile` tracked, the rest of the dir ignored
+      File.write!(Path.join(c.home, ".gitignore"), ".arbiter/*\n!.arbiter/Containerfile\n")
+      File.mkdir_p!(Path.join(c.home, ".arbiter"))
+      File.write!(Path.join(c.home, ".arbiter/Containerfile"), "FROM scratch\n")
+      commit_all!(c.home, "ignore .arbiter")
+
+      %{shadow: shadow} = seed!(c)
+      File.mkdir_p!(Path.join(shadow, ".arbiter"))
+      File.write!(Path.join(shadow, ".arbiter/screenshots.json"), ~s({"version":1}))
+      File.write!(Path.join(shadow, ".arbiter/scratch.txt"), "scratch\n")
+
+      %{shadow: ^shadow} = seed!(c)
+
+      assert File.read!(Path.join(shadow, ".arbiter/screenshots.json")) == ~s({"version":1})
+      refute File.exists?(Path.join(shadow, ".arbiter/scratch.txt"))
+    end
+
+    test "a plan the seed itself carries is not overwritten by the stale copy", c do
+      %{shadow: shadow} = seed!(c)
+      File.mkdir_p!(Path.join(shadow, ".arbiter"))
+      File.write!(Path.join(shadow, ".arbiter/screenshots.json"), "old")
+
+      File.mkdir_p!(Path.join(c.home, ".arbiter"))
+      File.write!(Path.join(c.home, ".arbiter/screenshots.json"), "from seed")
+      commit_all!(c.home, "commit a plan")
+
+      %{shadow: ^shadow} = seed!(c)
+      assert File.read!(Path.join(shadow, ".arbiter/screenshots.json")) == "from seed"
+    end
+  end
+
   describe "round trip" do
     test "exec bits, symlinks, deletions, renames and uncommitted work survive", c do
       %{shadow: shadow, info: info} = seed!(c)
