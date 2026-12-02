@@ -67,6 +67,49 @@ defmodule WardmastWeb.Api.TrackerController do
     end
   end
 
+  @doc """
+  `POST /api/tracker/migrate_epics` — `Wardmast.Trackers.EpicMigration`.
+
+  Body: `mode` (`"plan"` default | `"apply"` | `"rollback"`), optional
+  `workspace`, `ref`, `old_story` (`"archive"` | `"close"`), and for a rollback
+  the `manifest` map returned by an earlier apply (plus `dry_run`). Replies
+  `200` with the plan / manifest; a run where some entry failed replies `207`
+  with the (partial) manifest so the caller can still persist and roll it back.
+  """
+  def migrate_epics(conn, params) do
+    opts =
+      [workspace: params["workspace"], ref: params["ref"], old_story: params["old_story"]]
+      |> Enum.reject(fn {_k, v} -> is_nil(v) or v == "" end)
+
+    result =
+      case Map.get(params, "mode", "plan") do
+        "plan" ->
+          Wardmast.Trackers.EpicMigration.plan(opts)
+
+        "apply" ->
+          Wardmast.Trackers.EpicMigration.apply(opts)
+
+        "rollback" ->
+          Wardmast.Trackers.EpicMigration.rollback(params["manifest"],
+            dry_run: params["dry_run"] == true
+          )
+
+        other ->
+          {:error, {:invalid_mode, other}}
+      end
+
+    case result do
+      {:ok, doc} ->
+        json(conn, doc)
+
+      {:error, {:partial, doc}} ->
+        conn |> put_status(207) |> json(doc)
+
+      {:error, reason} ->
+        conn |> put_status(:unprocessable_entity) |> json(%{error: inspect(reason)})
+    end
+  end
+
   # ---- helpers -----------------------------------------------------------
 
   # bd-43sydg: with a GitHub App and no personal token the claim set is the claim

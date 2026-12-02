@@ -104,6 +104,7 @@ defmodule WardmastCli.Verbs do
          ["greenlight", "r1"]
        ]
      ]},
+    {"tracker", Module.concat(@cmd, Tracker), [workspace: :resolve, probes: [["migrate-epics"]]]},
     {"repo", Module.concat(@cmd, Repo), [workspace: :none, probes: [["list"], ["show", "r"]]]},
     {"dep", Module.concat(@cmd, Dep),
      [
