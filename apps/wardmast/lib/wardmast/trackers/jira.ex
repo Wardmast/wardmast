@@ -1248,7 +1248,7 @@ defmodule Wardmast.Trackers.Jira do
   # they pick up the workspace's field-id mapping and ADF encoding — exactly
   # like `update_fields/2`.
   defp build_create_payload(cfg, attrs, title) do
-    issue_type = pluck(attrs, [:issue_type, "issue_type"]) || @default_issue_type
+    issue_type = jira_issue_type(pluck(attrs, [:issue_type, "issue_type"]))
     description = pluck(attrs, [:description, "description"])
 
     domain_fields =
@@ -1264,6 +1264,20 @@ defmodule Wardmast.Trackers.Jira do
 
     {:ok, %{"fields" => fields}}
   end
+
+  # `CreateUpstream` passes the ticket's Wardmast issue type (`"bug"`,
+  # `"epic"`, ...), which is not a Jira issue-type name; mapping Wardmast types
+  # onto Jira's is a separate concern. Only an explicit Jira name (e.g. `"Bug"`
+  # from `create_ticket_only`) is honoured; a lowercase Wardmast type falls back
+  # to the default so a mirrored create keeps its pre-existing `Task` shape.
+  defp jira_issue_type(type) when is_atom(type) and not is_nil(type),
+    do: jira_issue_type(Atom.to_string(type))
+
+  defp jira_issue_type(type) when is_binary(type) do
+    if type in ~w(bug feature chore epic task story), do: @default_issue_type, else: type
+  end
+
+  defp jira_issue_type(_), do: @default_issue_type
 
   defp pluck(map, keys) do
     Enum.find_value(keys, fn k ->

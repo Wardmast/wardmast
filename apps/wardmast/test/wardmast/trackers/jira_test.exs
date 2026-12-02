@@ -1130,6 +1130,19 @@ defmodule Wardmast.Trackers.JiraTest do
                })
     end
 
+    test "a Wardmast issue type (from CreateUpstream) is not sent as a Jira issuetype" do
+      stub(fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        assert Jason.decode!(raw)["fields"]["issuetype"] == %{"name" => "Task"}
+
+        conn
+        |> Plug.Conn.put_status(201)
+        |> Req.Test.json(%{"key" => "AX-1001"})
+      end)
+
+      assert {:ok, "AX-1001"} = Jira.create(%{title: "t", issue_type: "feature", priority: 1})
+    end
+
     test "defaults issuetype to Task when none is given" do
       stub(fn conn ->
         {:ok, raw, conn} = Plug.Conn.read_body(conn)

@@ -187,6 +187,38 @@ defmodule Wardmast.Trackers do
   end
 
   @doc """
+  Link the task's upstream item under `parent_ref` (the parent's upstream
+  ref) via the adapter's optional `link_parent/2`. A task with no
+  `tracker_ref`, or an adapter that doesn't implement it, is
+  `{:error, :not_supported}` — nothing to link, not a failure. Callers must
+  have seeded the adapter's per-process config first (see `prepare/2`).
+  """
+  @spec link_parent(Issue.t(), Tracker.ref()) :: :ok | {:error, :not_supported} | {:error, term()}
+  def link_parent(%Issue{tracker_ref: ref} = issue, parent_ref),
+    do: dispatch_parent(issue, ref, parent_ref, :link_parent)
+
+  @doc """
+  Detach the task's upstream item from `parent_ref`. Mirror of `link_parent/2`.
+  """
+  @spec unlink_parent(Issue.t(), Tracker.ref()) ::
+          :ok | {:error, :not_supported} | {:error, term()}
+  def unlink_parent(%Issue{tracker_ref: ref} = issue, parent_ref),
+    do: dispatch_parent(issue, ref, parent_ref, :unlink_parent)
+
+  defp dispatch_parent(issue, ref, parent_ref, fun)
+       when is_binary(ref) and ref != "" and is_binary(parent_ref) and parent_ref != "" do
+    adapter = for_task(issue)
+
+    if Code.ensure_loaded?(adapter) and function_exported?(adapter, fun, 2) do
+      apply(adapter, fun, [ref, parent_ref])
+    else
+      {:error, :not_supported}
+    end
+  end
+
+  defp dispatch_parent(_issue, _ref, _parent_ref, _fun), do: {:error, :not_supported}
+
+  @doc """
   Upload a file to the task's tracked item — the tracker half of mirroring a
   ticket attachment (`Wardmast.Attachments.mirror/2`).
 

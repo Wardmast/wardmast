@@ -564,8 +564,11 @@ defmodule Wardmast.Tasks.BatchCreate do
 
   # After the commit: mirror upstream, then (optionally) promote.
   defp finish(entries, created, opts) do
-    tickets =
-      for e <- entries do
+    # Mirror parents before their children, so a child's upstream create can
+    # carry its (already minted) parent's ref — a native epic is made first and
+    # its stories are filed inside it. The result stays in request order.
+    minted =
+      for e <- parents_first(entries), into: %{} do
         issue = Map.fetch!(created.by_index, e.index)
 
         {issue, upstream} =
@@ -577,14 +580,17 @@ defmodule Wardmast.Tasks.BatchCreate do
         # board again now that the ticket is really there.
         Issue.broadcast_lifecycle(:updated, issue)
 
-        %{
-          index: e.index,
-          ref: e.ref,
-          issue: issue,
-          warnings: Create.warnings(issue),
-          failures: List.wrap(upstream)
-        }
+        {e.index,
+         %{
+           index: e.index,
+           ref: e.ref,
+           issue: issue,
+           warnings: Create.warnings(issue),
+           failures: List.wrap(upstream)
+         }}
       end
+
+    tickets = Enum.map(entries, &Map.fetch!(minted, &1.index))
 
     edges =
       for e <- entries,
@@ -599,6 +605,40 @@ defmodule Wardmast.Tasks.BatchCreate do
        edges: edges,
        promote: if(Keyword.get(opts, :promote, false) == true, do: promote(tickets, opts))
      }}
+  end
+
+  # Stable topological order over the in-batch `{:ref, _}` parent edges: an entry
+  # follows its parent entry, otherwise request order is kept. A malformed
+  # (cyclic) graph cannot loop — each entry is visited once.
+  defp parents_first(entries) do
+    by_ref = for e <- entries, e.ref, into: %{}, do: {e.ref, e}
+
+    {ordered, _seen} =
+      Enum.reduce(entries, {[], MapSet.new()}, &visit_entry(&1, &2, by_ref))
+
+    Enum.reverse(ordered)
+  end
+
+  defp visit_entry(e, {acc, seen}, by_ref) do
+    if MapSet.member?(seen, e.index) do
+      {acc, seen}
+    else
+      state = {acc, MapSet.put(seen, e.index)}
+
+      {acc, seen} =
+        case e.parent do
+          {:ref, ref} ->
+            case Map.fetch(by_ref, ref) do
+              {:ok, parent} -> visit_entry(parent, state, by_ref)
+              :error -> state
+            end
+
+          _ ->
+            state
+        end
+
+      {[e | acc], seen}
+    end
   end
 
   defp promote(tickets, opts) do

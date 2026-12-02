@@ -131,7 +131,8 @@ defmodule Wardmast.Trackers.Tracker do
           optional(:description) => String.t(),
           optional(:status) => status,
           optional(:priority) => non_neg_integer() | nil,
-          optional(:issue_type) => String.t() | nil
+          optional(:issue_type) => String.t() | nil,
+          optional(:parent_ref) => ref | nil
         }
 
   @doc """
@@ -176,6 +177,21 @@ defmodule Wardmast.Trackers.Tracker do
               {:ok, [summary]} | {:error, :not_supported} | {:error, term()}
   @callback create(create_attrs) ::
               {:ok, ref} | {:error, :not_supported} | {:error, term()}
+
+  @doc """
+  Attach the upstream item `child_ref` to the upstream parent (epic) item
+  `parent_ref` (native-epic mirroring). Optional: an adapter without a native
+  parent/epic construct leaves it unimplemented, and `Wardmast.Trackers`
+  reports that as `{:error, :not_supported}` (the local `:parent_of` edge is
+  unaffected).
+  """
+  @callback link_parent(child_ref :: ref, parent_ref :: ref) :: :ok | {:error, term()}
+
+  @doc """
+  Detach the upstream item `child_ref` from its parent (epic) `parent_ref`.
+  Optional, like `c:link_parent/2`.
+  """
+  @callback unlink_parent(child_ref :: ref, parent_ref :: ref) :: :ok | {:error, term()}
 
   @doc """
   Returns the identity (login, accountId, member UUID, etc.) for the
@@ -473,5 +489,7 @@ defmodule Wardmast.Trackers.Tracker do
                       extract_difficulty: 1,
                       extract_field: 2,
                       extract_estimate: 1,
-                      extract_issue_type: 1
+                      extract_issue_type: 1,
+                      link_parent: 2,
+                      unlink_parent: 2
 end

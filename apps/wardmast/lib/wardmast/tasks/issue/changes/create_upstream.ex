@@ -38,7 +38,9 @@ defmodule Wardmast.Tasks.Issue.Changes.CreateUpstream do
 
   require Logger
 
-  alias Wardmast.Tasks.Workspace
+  require Ash.Query
+
+  alias Wardmast.Tasks.{Dependency, Issue, Workspace}
   alias Wardmast.Trackers
 
   @pdict_key {__MODULE__, :last_error}
@@ -154,7 +156,38 @@ defmodule Wardmast.Tasks.Issue.Changes.CreateUpstream do
     |> put_if_present(:title, issue.title)
     |> put_if_present(:description, issue.description)
     |> put_if_present(:status, Wardmast.Trackers.Tracker.status_for_state(issue.state))
+    |> put_if_present(:issue_type, issue_type_name(issue))
+    |> put_if_present(:priority, issue.priority)
+    |> put_if_present(:parent_ref, parent_ref(issue))
   end
+
+  defp issue_type_name(%{issue_type: type}) when is_atom(type) and not is_nil(type),
+    do: Atom.to_string(type)
+
+  defp issue_type_name(%{issue_type: type}) when is_binary(type), do: type
+  defp issue_type_name(_issue), do: nil
+
+  # The upstream ref of the ticket's `:parent_of` parent, when that parent is
+  # mirrored on the *same* tracker. `Create` / `BatchCreate` commit the edge
+  # before `mirror/1`, so it is visible here; a parent that is local-only
+  # (`:none`), on another tracker, or not yet mirrored yields no `:parent_ref`.
+  defp parent_ref(%{id: id, tracker_type: tracker_type}) when is_binary(id) do
+    Dependency
+    |> Ash.Query.filter(type == :parent_of and to_issue_id == ^id)
+    |> Ash.Query.sort(created_at: :asc)
+    |> Ash.read!()
+    |> Enum.find_value(fn %{from_issue_id: parent_id} ->
+      with {:ok, parent} <- Ash.get(Issue, parent_id),
+           true <- parent.tracker_type == tracker_type,
+           ref when is_binary(ref) and ref != "" <- parent.tracker_ref do
+        ref
+      else
+        _ -> nil
+      end
+    end)
+  end
+
+  defp parent_ref(_issue), do: nil
 
   defp put_if_present(map, _key, nil), do: map
   defp put_if_present(map, _key, ""), do: map

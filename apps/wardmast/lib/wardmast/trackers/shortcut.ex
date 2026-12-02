@@ -37,6 +37,18 @@ defmodule Wardmast.Trackers.Shortcut do
   to a single workflow — useful when a workspace has multiple workflows that
   share state names.
 
+  ## Native Epics (`"epic-<id>"` refs)
+
+  Shortcut Epics and Stories have overlapping integer id spaces, so an Epic's
+  `tracker_ref` is `"epic-<id>"` (the shape `epic_for/1` already produces). Every
+  ref-taking callback routes that prefix to `/epics/<id>` (and `/epic-workflow`
+  for states) instead of `/stories/<id>`. `create/1` POSTs `/epics` for an
+  `issue_type: :epic` ticket; a child story is created with `"epic_id"` when
+  `create_attrs` carries an `"epic-<id>"` `:parent_ref`, and
+  `link_parent/2` / `unlink_parent/2` re-parent an existing story via
+  `PUT /stories/:id`. Epic states are chosen by workflow-state *type*
+  (`:open` → unstarted, `:in_progress` → started, `:closed` → done).
+
   ## Tests
 
   Wired up to `Req.Test`: when
@@ -72,6 +84,13 @@ defmodule Wardmast.Trackers.Shortcut do
   end
 
   @impl true
+  def fetch("epic-" <> _ = ref) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, epic} when is_map(epic) <- request(cfg, :get, item_path(ref), []) |> handle_json() do
+      {:ok, Map.put(epic, "arbiter_epic", true)}
+    end
+  end
+
   def fetch(ref) when is_binary(ref) do
     with {:ok, cfg} <- Config.resolve(),
          {:ok, story} <- request(cfg, :get, "/stories/#{ref}", []) |> handle_json() do
@@ -115,6 +134,9 @@ defmodule Wardmast.Trackers.Shortcut do
   defp priority_field?(_), do: false
 
   @impl true
+  def transition("epic-" <> _ = ref, status) when is_atom(status),
+    do: transition_epic(ref, status)
+
   def transition(ref, status) when is_binary(ref) and is_atom(status) do
     with {:ok, cfg} <- Config.resolve(),
          {:ok, target_name} <- map_status(cfg, status),
@@ -130,7 +152,9 @@ defmodule Wardmast.Trackers.Shortcut do
   end
 
   defp put_state(cfg, ref, state_id) do
-    case request(cfg, :put, "/stories/#{ref}", json: %{"workflow_state_id" => state_id}) do
+    {key, _} = state_field(ref)
+
+    case request(cfg, :put, item_path(ref), json: %{key => state_id}) do
       {:ok, %Req.Response{status: status_code}} when status_code in 200..299 ->
         :ok
 
@@ -142,12 +166,156 @@ defmodule Wardmast.Trackers.Shortcut do
     end
   end
 
+  # ---- Epics: transitions & re-parenting ----------------------------------
+
+  # Epics have their own workflow (`GET /epic-workflow`), whose states carry a
+  # `type` (unstarted | started | done). A status picks the earliest state of
+  # its type; the same never-move-backwards rule as stories applies.
+  defp transition_epic(ref, status) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, states} <- list_epic_states(cfg),
+         {:ok, %{"id" => state_id} = target} <- epic_state_for(states, status),
+         :ok <- guard_epic_forward(cfg, ref, status, states, target) do
+      put_state(cfg, ref, state_id)
+    else
+      :noop -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  defp list_epic_states(cfg) do
+    case request(cfg, :get, "/epic-workflow", []) do
+      {:ok, %Req.Response{status: status_code, body: %{"epic_states" => states}}}
+      when status_code in 200..299 and is_list(states) ->
+        {:ok, states}
+
+      {:ok, %Req.Response{status: status_code, body: body}} when status_code in 200..299 ->
+        {:error,
+         %Error{
+           kind: :validation_failed,
+           status: status_code,
+           message: "epic-workflow response had no \"epic_states\"",
+           raw: body
+         }}
+
+      {:ok, %Req.Response{status: status_code, body: body}} ->
+        {:error, http_error(status_code, body)}
+
+      {:error, exception} ->
+        {:error, transport_error(exception)}
+    end
+  end
+
+  @status_epic_type %{open: "unstarted", in_progress: "started", closed: "done"}
+
+  defp epic_state_for(states, status) do
+    type = Map.get(@status_epic_type, status)
+
+    candidates =
+      states
+      |> Enum.filter(&(&1["type"] == type and is_integer(&1["id"])))
+      |> Enum.sort_by(&(&1["position"] || 0))
+
+    case candidates do
+      [state | _] ->
+        {:ok, state}
+
+      [] ->
+        {:error,
+         %Error{
+           kind: :transition_not_found,
+           status: nil,
+           message:
+             "no Shortcut epic state of type #{inspect(type)} for tracker status " <>
+               "#{inspect(status)}; available: #{inspect(Enum.map(states, & &1["name"]))}",
+           raw: states
+         }}
+    end
+  end
+
+  defp guard_epic_forward(_cfg, _ref, :open, _states, _target), do: :ok
+
+  defp guard_epic_forward(cfg, ref, status, states, target) do
+    with {:ok, epic} <- request(cfg, :get, item_path(ref), []) |> handle_json() do
+      current = Enum.find(states, &(&1["id"] == epic["epic_state_id"]))
+
+      cond do
+        epic["epic_state_id"] == target["id"] ->
+          :noop
+
+        is_map(current) and state_at_or_past?(current, true, target) ->
+          {:error,
+           %Error{
+             kind: :upstream_past_target,
+             status: nil,
+             message:
+               "epic #{ref} is in #{inspect(current["name"])}, already at or past the " <>
+                 "#{status}-mapped state #{inspect(target["name"])} — leaving it where it is",
+             raw: nil
+           }}
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  # Re-parent a story under / out of a native epic: `PUT /stories/:id` with
+  # `"epic_id"` (an integer, or null to detach). Epics cannot be nested.
+  @impl true
+  def link_parent(child_ref, parent_ref) when is_binary(child_ref) and is_binary(parent_ref),
+    do: set_story_epic(child_ref, parent_ref)
+
+  @impl true
+  def unlink_parent(child_ref, parent_ref) when is_binary(child_ref) and is_binary(parent_ref),
+    do: set_story_epic(child_ref, parent_ref, :unlink)
+
+  defp set_story_epic(child_ref, parent_ref, mode \\ :link) do
+    with :ok <- ensure_story_ref(child_ref),
+         {:ok, epic_id} <- epic_parent_id(parent_ref),
+         {:ok, cfg} <- Config.resolve() do
+      value = if mode == :link, do: epic_id, else: nil
+
+      case request(cfg, :put, "/stories/#{child_ref}", json: %{"epic_id" => value}) do
+        {:ok, %Req.Response{status: status_code}} when status_code in 200..299 ->
+          :ok
+
+        {:ok, %Req.Response{status: status_code, body: body}} ->
+          {:error, http_error(status_code, body)}
+
+        {:error, exception} ->
+          {:error, transport_error(exception)}
+      end
+    end
+  end
+
+  defp ensure_story_ref("epic-" <> _ = ref),
+    do: {:error, parent_error("Shortcut epics cannot be nested under another epic (#{ref})")}
+
+  defp ensure_story_ref(_ref), do: :ok
+
+  defp epic_parent_id(parent_ref) do
+    case epic_numeric_id(parent_ref) do
+      {:ok, _} = ok ->
+        ok
+
+      :error ->
+        {:error,
+         parent_error(
+           "Shortcut parent #{inspect(parent_ref)} is not an epic (expected epic-<id>)"
+         )}
+    end
+  end
+
+  defp parent_error(message),
+    do: %Error{kind: :validation_failed, status: nil, message: message, raw: nil}
+
   @impl true
   def update_fields(ref, fields_map) when is_binary(ref) and is_map(fields_map) do
     with {:ok, cfg} <- Config.resolve() do
       payload = translate_fields(fields_map)
 
-      case request(cfg, :put, "/stories/#{ref}", json: payload) do
+      case request(cfg, :put, item_path(ref), json: payload) do
         {:ok, %Req.Response{status: status_code}} when status_code in 200..299 ->
           :ok
 
@@ -173,6 +341,9 @@ defmodule Wardmast.Trackers.Shortcut do
   # schema for this field (external_links holds bare URLs), so it's accepted
   # for interface parity with other adapters but otherwise unused here.
   @impl true
+  def add_remote_link("epic-" <> _, url, title) when is_binary(url) and is_binary(title),
+    do: {:error, :not_supported}
+
   def add_remote_link(ref, url, title)
       when is_binary(ref) and is_binary(url) and is_binary(title) do
     with {:ok, cfg} <- Config.resolve(),
@@ -194,25 +365,27 @@ defmodule Wardmast.Trackers.Shortcut do
   end
 
   @impl true
+  def link_for("epic-" <> id), do: "https://app.shortcut.com/epic/#{id}"
   def link_for(ref) when is_binary(ref), do: "https://app.shortcut.com/story/#{ref}"
 
   @impl true
   def parse_ref(s) when is_binary(s) do
     cond do
       String.starts_with?(s, "shortcut:") ->
-        s |> String.replace_prefix("shortcut:", "") |> integer_ref()
+        s |> String.replace_prefix("shortcut:", "") |> body_ref()
 
       String.starts_with?(s, "sc-") ->
-        s |> String.replace_prefix("sc-", "") |> integer_ref()
+        s |> String.replace_prefix("sc-", "") |> body_ref()
 
       String.starts_with?(s, "http://") or String.starts_with?(s, "https://") ->
-        case Regex.run(~r{/story/(\d+)}, s) do
-          [_, id] -> {:ok, id}
+        case Regex.run(~r{/(story|epic)/(\d+)}, s) do
+          [_, "story", id] -> {:ok, id}
+          [_, "epic", id] -> {:ok, "epic-" <> id}
           _ -> :error
         end
 
       true ->
-        integer_ref(s)
+        body_ref(s)
     end
   end
 
@@ -245,8 +418,61 @@ defmodule Wardmast.Trackers.Shortcut do
   @impl true
   def create(attrs) when is_map(attrs) do
     with {:ok, cfg} <- Config.resolve(),
-         {:ok, title} <- fetch_title(attrs),
-         {:ok, workflows} <- list_workflows(cfg),
+         {:ok, title} <- fetch_title(attrs) do
+      if epic_attrs?(attrs),
+        do: create_epic(cfg, title, attrs),
+        else: create_story(cfg, title, attrs)
+    end
+  end
+
+  # A native Shortcut Epic (`POST /epics`); its ref is `"epic-<id>"`.
+  defp create_epic(cfg, title, attrs) do
+    with {:ok, payload} <- build_epic_payload(cfg, title, attrs) do
+      case request(cfg, :post, "/epics", json: payload) do
+        {:ok, %Req.Response{status: status_code, body: %{"id" => id}}}
+        when status_code in 200..299 and is_integer(id) ->
+          {:ok, "epic-" <> Integer.to_string(id)}
+
+        {:ok, %Req.Response{status: status_code, body: body}} when status_code in 200..299 ->
+          {:error,
+           %Error{
+             kind: :validation_failed,
+             status: status_code,
+             message: "Shortcut epic create response missing \"id\"",
+             raw: body
+           }}
+
+        {:ok, %Req.Response{status: status_code, body: body}} ->
+          {:error, http_error(status_code, body)}
+
+        {:error, exception} ->
+          {:error, transport_error(exception)}
+      end
+    end
+  end
+
+  # `epic_state_id` is only sent for a non-default status: a fresh `:open`
+  # epic lands in the workflow's initial (unstarted) state on its own, so the
+  # common create needs no `GET /epic-workflow`.
+  defp build_epic_payload(cfg, title, attrs) do
+    payload =
+      %{"name" => title}
+      |> maybe_put_description(pluck(attrs, [:description, "description"]))
+
+    case pluck(attrs, [:status, "status"]) do
+      status when status in [nil, :open] ->
+        {:ok, payload}
+
+      status ->
+        with {:ok, states} <- list_epic_states(cfg),
+             {:ok, %{"id" => id}} <- epic_state_for(states, status) do
+          {:ok, Map.put(payload, "epic_state_id", id)}
+        end
+    end
+  end
+
+  defp create_story(cfg, title, attrs) do
+    with {:ok, workflows} <- list_workflows(cfg),
          {:ok, state_id} <- resolve_initial_state(cfg, workflows, attrs),
          {:ok, payload} <- build_create_payload(title, state_id, attrs) do
       case request(cfg, :post, "/stories", json: payload) do
@@ -304,9 +530,49 @@ defmodule Wardmast.Trackers.Shortcut do
     payload =
       %{"name" => title, "workflow_state_id" => state_id}
       |> maybe_put_description(description)
+      |> maybe_put_story_type(attrs)
+      |> maybe_put_epic_id(attrs)
 
     {:ok, payload}
   end
+
+  defp epic_attrs?(attrs), do: issue_type_name(attrs) == "epic"
+
+  defp issue_type_name(attrs) do
+    case pluck(attrs, [:issue_type, "issue_type"]) do
+      nil -> nil
+      type -> type |> to_string() |> String.downcase()
+    end
+  end
+
+  # Shortcut's `story_type` is bug | feature | chore; any other Wardmast
+  # issue type has no Shortcut equivalent and keeps the workspace default.
+  defp maybe_put_story_type(payload, attrs) do
+    case issue_type_name(attrs) do
+      type when type in ~w(bug feature chore) -> Map.put(payload, "story_type", type)
+      _ -> payload
+    end
+  end
+
+  # A child of a native epic is created inside it: `parent_ref` is the epic's
+  # `"epic-<id>"`. A non-epic parent has no Shortcut equivalent and is ignored.
+  defp maybe_put_epic_id(payload, attrs) do
+    with parent when is_binary(parent) <- pluck(attrs, [:parent_ref, "parent_ref"]),
+         {:ok, id} <- epic_numeric_id(parent) do
+      Map.put(payload, "epic_id", id)
+    else
+      _ -> payload
+    end
+  end
+
+  defp epic_numeric_id("epic-" <> id) do
+    case Integer.parse(id) do
+      {n, ""} when n > 0 -> {:ok, n}
+      _ -> :error
+    end
+  end
+
+  defp epic_numeric_id(_), do: :error
 
   defp pluck(map, keys) do
     Enum.find_value(keys, fn k ->
@@ -354,9 +620,12 @@ defmodule Wardmast.Trackers.Shortcut do
   end
 
   @search_page_limit 10
+  @epic_state_status %{"unstarted" => :open, "started" => :in_progress, "done" => :closed}
 
   @impl true
   def search_stories({:epic, epic_id}) when is_binary(epic_id) do
+    epic_id = String.replace_prefix(epic_id, "epic-", "")
+
     with {:ok, cfg} <- Config.resolve() do
       case request(cfg, :get, "/epics/#{URI.encode(epic_id)}/stories", []) do
         {:ok, %Req.Response{status: status_code, body: stories}}
@@ -412,6 +681,19 @@ defmodule Wardmast.Trackers.Shortcut do
 
   defp next_page_token(_), do: nil
   @impl true
+  def list_transitions("epic-" <> _) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, states} <- list_epic_states(cfg) do
+      atoms =
+        states
+        |> Enum.map(&Map.get(@epic_state_status, &1["type"]))
+        |> Enum.reject(&is_nil/1)
+        |> Enum.uniq()
+
+      {:ok, atoms}
+    end
+  end
+
   def list_transitions(ref) when is_binary(ref) do
     with {:ok, cfg} <- Config.resolve(),
          {:ok, workflows} <- list_workflows(cfg) do
@@ -618,6 +900,9 @@ defmodule Wardmast.Trackers.Shortcut do
   def extract_issue_type(%{"story_type" => "bug"}), do: {:ok, :bug}
   def extract_issue_type(%{"story_type" => "feature"}), do: {:ok, :feature}
   def extract_issue_type(%{"story_type" => "chore"}), do: {:ok, :chore}
+  # A Shortcut Epic payload carries no `story_type`, but does carry its epic workflow state.
+  def extract_issue_type(%{"arbiter_epic" => true}), do: {:ok, :epic}
+  def extract_issue_type(%{"epic_state_id" => id}) when is_integer(id), do: {:ok, :epic}
   def extract_issue_type(_), do: nil
 
   # Shortcut stories expose an `estimate` integer when story-point estimation
@@ -696,7 +981,7 @@ defmodule Wardmast.Trackers.Shortcut do
 
   defp list_comments(ref) do
     with {:ok, cfg} <- Config.resolve() do
-      case request(cfg, :get, "/stories/#{ref}/comments", []) do
+      case request(cfg, :get, item_path(ref) <> "/comments", []) do
         {:ok, %Req.Response{status: status_code, body: list}}
         when status_code in 200..299 and is_list(list) ->
           {:ok, list}
@@ -721,7 +1006,7 @@ defmodule Wardmast.Trackers.Shortcut do
 
   defp post_comment(ref, text) do
     with {:ok, cfg} <- Config.resolve() do
-      case request(cfg, :post, "/stories/#{ref}/comments", json: %{"text" => text}) do
+      case request(cfg, :post, item_path(ref) <> "/comments", json: %{"text" => text}) do
         {:ok, %Req.Response{status: status_code}} when status_code in 200..299 ->
           :ok
 
@@ -737,14 +1022,14 @@ defmodule Wardmast.Trackers.Shortcut do
   defp assign_user(ref, member_id) do
     with {:ok, cfg} <- Config.resolve() do
       current_ids =
-        case request(cfg, :get, "/stories/#{ref}", []) |> handle_json() do
+        case request(cfg, :get, item_path(ref), []) |> handle_json() do
           {:ok, %{"owner_ids" => ids}} when is_list(ids) -> ids
           _ -> []
         end
 
       new_ids = Enum.uniq([member_id | current_ids])
 
-      case request(cfg, :put, "/stories/#{ref}", json: %{"owner_ids" => new_ids}) do
+      case request(cfg, :put, item_path(ref), json: %{"owner_ids" => new_ids}) do
         {:ok, %Req.Response{status: status_code}} when status_code in 200..299 ->
           :ok
 
@@ -937,6 +1222,18 @@ defmodule Wardmast.Trackers.Shortcut do
   end
 
   # ---- Internals: ref parsing ---------------------------------------------
+
+  # Ref body after a `sc-` / `shortcut:` prefix (or a bare ref): a story id, or
+  # `epic-<id>` / `<id>`-less epic forms.
+  defp body_ref("epic-" <> id), do: with({:ok, n} <- integer_ref(id), do: {:ok, "epic-" <> n})
+  defp body_ref(s), do: integer_ref(s)
+
+  # Story refs are bare ids; Epic refs are `epic-<id>` (a separate id space).
+  defp item_path("epic-" <> id), do: "/epics/#{id}"
+  defp item_path(ref), do: "/stories/#{ref}"
+
+  defp state_field("epic-" <> _), do: {"epic_state_id", :epic}
+  defp state_field(_), do: {"workflow_state_id", :story}
 
   defp integer_ref(s) do
     case Integer.parse(s) do
