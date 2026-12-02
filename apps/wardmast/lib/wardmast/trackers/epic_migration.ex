@@ -58,7 +58,6 @@ defmodule Wardmast.Trackers.EpicMigration do
   alias Wardmast.Trackers.Shortcut
 
   require Ash.Query
-  require Logger
 
   @manifest_version 1
   @digest_comment_limit 20
@@ -718,7 +717,9 @@ defmodule Wardmast.Trackers.EpicMigration do
       end)
 
     reads =
-      Enum.map(movable, fn c ->
+      movable
+      |> Enum.sort_by(&String.to_integer(&1.tracker_ref))
+      |> Enum.map(fn c ->
         {c, Integer.parse(c.tracker_ref), Shortcut.fetch(c.tracker_ref)}
       end)
 

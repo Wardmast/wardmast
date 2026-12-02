@@ -405,4 +405,60 @@ defmodule Wardmast.Trackers.EpicMigrationTest do
       assert upstream_epics(ctx.upstream)[1580]["archived"] == false
     end
   end
+
+  describe "manifest files and the mix task" do
+    @describetag :tmp_dir
+
+    test "apply writes the manifest and rollback accepts its path", ctx do
+      path = Path.join(ctx.tmp_dir, "manifest.json")
+      assert {:ok, _} = EpicMigration.apply(manifest_path: path)
+
+      assert %{"entries" => [%{"status" => "applied"}]} = path |> File.read!() |> Jason.decode!()
+      assert reload(ctx.epic).tracker_ref == "epic-1580"
+
+      assert {:ok, _} = EpicMigration.rollback(path)
+      assert reload(ctx.epic).tracker_ref == "1409"
+
+      assert %{"entries" => [%{"status" => "rolled_back"}]} =
+               path |> File.read!() |> Jason.decode!()
+    end
+
+    test "mix wardmast.migrate_epics defaults to a read-only dry run", ctx do
+      out =
+        ExUnit.CaptureIO.capture_io(fn ->
+          Mix.Tasks.Wardmast.MigrateEpics.execute(["--workspace", ctx.ws.name])
+        end)
+
+      assert out =~ "dry_run"
+      assert out =~ "nothing was written"
+      assert writes(ctx.upstream) == []
+      assert reload(ctx.epic).tracker_ref == "1409"
+    end
+
+    test "mix wardmast.migrate_epics --apply then --rollback round-trips", ctx do
+      path = Path.join(ctx.tmp_dir, "m.json")
+
+      ExUnit.CaptureIO.capture_io(fn ->
+        Mix.Tasks.Wardmast.MigrateEpics.execute(["--apply", "--manifest", path])
+      end)
+
+      assert reload(ctx.epic).tracker_ref == "epic-1580"
+
+      ExUnit.CaptureIO.capture_io(fn ->
+        Mix.Tasks.Wardmast.MigrateEpics.execute(["--rollback", path])
+      end)
+
+      assert reload(ctx.epic).tracker_ref == "1409"
+    end
+
+    test "mix wardmast.migrate_epics rejects bad flags" do
+      assert_raise Mix.Error, ~r/unrecognised/, fn ->
+        Mix.Tasks.Wardmast.MigrateEpics.execute(["--bogus"])
+      end
+
+      assert_raise Mix.Error, ~r/exclusive/, fn ->
+        Mix.Tasks.Wardmast.MigrateEpics.execute(["--apply", "--rollback", "x.json"])
+      end
+    end
+  end
 end
