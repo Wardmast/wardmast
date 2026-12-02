@@ -66,6 +66,9 @@ defmodule Wardmast.Tasks.Dependencies do
   alias Wardmast.Tasks.DependencyGraph
   alias Wardmast.Tasks.Issue
   alias Wardmast.Tasks.Workspace
+  alias Wardmast.Trackers
+
+  require Logger
 
   # Ids per `id in ^ids` read; keeps each query well under SQLite's expression-depth limit (1000).
   @id_chunk 500
@@ -96,6 +99,12 @@ defmodule Wardmast.Tasks.Dependencies do
 
     * `:notes` — Markdown context on why the edge exists.
     * `:created_by` — actor label (e.g. `"dashboard"`, an MCP session).
+    * `:sync_upstream` — default `true`. A `:parent_of` edge between two
+      tracker-linked tasks (same workspace and tracker, both with a
+      `tracker_ref`) also re-parents the child upstream (`Trackers.link_parent/2`)
+      once the edge has committed — best effort: a tracker failure is logged
+      and never undoes the local edge. Pass `false` when the upstream already
+      reflects the edge (e.g. a claim mirroring a tracker's own epic).
 
   Returns `{:ok, %Dependency{}}`, or `{:error, {reason, message}}` for a facade
   guard, or `{:error, %Ash.Error.Invalid{}}` for a resource-level rejection.
@@ -115,6 +124,7 @@ defmodule Wardmast.Tasks.Dependencies do
         end
       end)
       |> after_commit(from_id, to_id)
+      |> sync_upstream_parent(:link, type, from_id, to_id, opts)
     end
   end
 
@@ -130,32 +140,45 @@ defmodule Wardmast.Tasks.Dependencies do
 
   Unlike `add/4` this does not apply the cross-workspace guard: edges written
   before the guard existed must stay removable.
+
+  Removing a `:parent_of` edge also detaches the child upstream, with the same
+  post-commit, best-effort semantics (and `:sync_upstream` option) as `add/4`.
   """
-  @spec remove(String.t(), String.t(), atom() | String.t() | nil) ::
+  @spec remove(String.t(), String.t(), atom() | String.t() | nil, keyword()) ::
           {:ok, non_neg_integer()} | {:error, error()}
-  def remove(from_id, to_id, type \\ nil) when is_binary(from_id) and is_binary(to_id) do
+  def remove(from_id, to_id, type \\ nil, opts \\ [])
+      when is_binary(from_id) and is_binary(to_id) do
     with {:ok, type} <- cast_optional_type(type) do
       transaction(fn ->
         case edges_between(from_id, to_id, type) do
-          [] -> {:ok, 0}
+          [] -> {:ok, {0, false}}
           edges -> destroy_edges_and_reevaluate(edges, from_id)
         end
       end)
       |> case do
-        {:ok, 0} -> {:ok, 0}
-        other -> after_commit(other, from_id, to_id)
+        {:ok, {0, _}} ->
+          {:ok, 0}
+
+        {:ok, {count, parent_of?}} ->
+          {:ok, count}
+          |> after_commit(from_id, to_id)
+          |> sync_upstream_parent(:unlink, if(parent_of?, do: :parent_of), from_id, to_id, opts)
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end
   end
 
   defp destroy_edges_and_reevaluate(edges, from_id) do
     Enum.each(edges, &Ash.destroy!/1)
+    parent_of? = Enum.any?(edges, &(&1.type == :parent_of))
 
-    if Enum.any?(edges, &(&1.type == :parent_of)) do
+    if parent_of? do
       reevaluate_parent_auto_close(from_id)
     end
 
-    {:ok, length(edges)}
+    {:ok, {length(edges), parent_of?}}
   end
 
   defp reevaluate_parent_auto_close(from_id) do
@@ -532,6 +555,66 @@ defmodule Wardmast.Tasks.Dependencies do
   end
 
   defp after_commit({:error, reason}, _from_id, _to_id), do: {:error, reason}
+
+  # Re-parent the child upstream for a `:parent_of` edge (native-epic mirroring).
+  # Runs after the edge committed and never changes the result: a tracker
+  # failure is logged, not rolled back. Both endpoints must live in one
+  # workspace, share a tracker, and carry a `tracker_ref`.
+  defp sync_upstream_parent({:ok, _} = result, mode, :parent_of, parent_id, child_id, opts) do
+    if Keyword.get(opts, :sync_upstream, true), do: sync_parent_link(mode, parent_id, child_id)
+    result
+  end
+
+  defp sync_upstream_parent(result, _mode, _type, _parent_id, _child_id, _opts), do: result
+
+  defp sync_parent_link(mode, parent_id, child_id) do
+    with {:ok, %Issue{} = parent} <- Ash.get(Issue, parent_id),
+         {:ok, %Issue{} = child} <- Ash.get(Issue, child_id),
+         true <- upstream_linkable?(parent, child) do
+      Trackers.prepare_with_repo(child, load_workspace(child.workspace_id), child.repo)
+
+      result =
+        case mode do
+          :link -> Trackers.link_parent(child, parent.tracker_ref)
+          :unlink -> Trackers.unlink_parent(child, parent.tracker_ref)
+        end
+
+      log_parent_sync(result, mode, parent, child)
+    end
+
+    :ok
+  rescue
+    e -> Logger.warning("Dependencies: upstream parent #{mode} failed: #{Exception.message(e)}")
+  catch
+    :exit, reason ->
+      Logger.warning("Dependencies: upstream parent #{mode} exited: #{inspect(reason)}")
+  end
+
+  defp upstream_linkable?(parent, child) do
+    parent.workspace_id == child.workspace_id and parent.tracker_type != :none and
+      parent.tracker_type == child.tracker_type and tracker_ref?(parent) and tracker_ref?(child)
+  end
+
+  defp tracker_ref?(%Issue{tracker_ref: ref}), do: is_binary(ref) and String.trim(ref) != ""
+
+  defp log_parent_sync(:ok, _mode, _parent, _child), do: :ok
+  defp log_parent_sync({:error, :not_supported}, _mode, _parent, _child), do: :ok
+
+  defp log_parent_sync({:error, reason}, mode, parent, child) do
+    Logger.warning(
+      "Dependencies: upstream parent #{mode} failed for task=#{child.id} " <>
+        "ref=#{child.tracker_ref} parent=#{parent.tracker_ref}: #{inspect(reason)}"
+    )
+  end
+
+  defp load_workspace(nil), do: nil
+
+  defp load_workspace(workspace_id) do
+    case Ash.get(Workspace, workspace_id) do
+      {:ok, ws} -> ws
+      _ -> nil
+    end
+  end
 
   # Reload so a parent that just auto-closed is announced with its new state,
   # and so a caller can't be handed a stale struct.
