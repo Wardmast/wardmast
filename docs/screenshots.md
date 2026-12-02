@@ -47,8 +47,11 @@ text, through the same early check a local worker runs:
   (`ward screenshots check` sends the file by itself when it can run). The tool validates the
   text against the repo's config, answers exactly as the commit gate would, and, when the plan
   is valid, **records it on the host** (`PlanCheck.submit/3`, under
-  `$TMPDIR/arbiter-screenshot-plans/<task>/submitted.json`, outside every worktree). An invalid
-  plan is reported and not recorded.
+  `$TMPDIR/arbiter-screenshot-plans/<task>/submitted.json`, outside every worktree). A plan
+  is recorded as soon as it is valid, even if the host copy of the branch does not show the UI
+  change yet (checkpoints lag a fresh commit); the gate re-checks it against the real diff. An
+  invalid plan is reported, not recorded, and clears any earlier recorded plan, so the gate
+  never passes on a plan you have replaced.
 - At `arb done` the `screenshots plan` step reads the host worktree's
   `.arbiter/screenshots.json` first; if there is none it reads the recorded copy. The step
   runs on the host in-process (it is not a recipe command), so it needs no `ward` in the pod

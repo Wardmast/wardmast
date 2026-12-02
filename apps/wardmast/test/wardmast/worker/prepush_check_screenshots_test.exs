@@ -209,6 +209,53 @@ defmodule Wardmast.Worker.PrepushCheckScreenshotsTest do
       assert Worker.state(pid).meta.screenshots_plan_sha == sha
     end
 
+    test "a plan sent before the host sees the UI commit is still there at the gate",
+         %{repo: repo} do
+      ws = workspace(%{"screenshots" => @screenshots})
+      task = new_task(ws)
+      branch = "bd-gate/#{task.id}"
+      path = committed_worktree(repo, branch)
+      # The host worktree has not received the UI change yet: reset it back to the base.
+      {_, 0} = git(["tag", "ui-commit", "HEAD"], path)
+      {_, 0} = git(["reset", "-q", "--hard", "main"], path)
+
+      on_exit(fn ->
+        File.rm_rf!(Path.join(Wardmast.Screenshots.PlanCheck.store_root(), task.id))
+      end)
+
+      pid = start_worker(task, repo, path, @remote_meta)
+
+      assert {:ok, %{ok: true, status: "not_applicable"}} =
+               Wardmast.Screenshots.TaskCheck.run(task.id, plan: @plan)
+
+      # The next checkpoint brings the UI commit over; the plan sent earlier is not asked for again.
+      {_, 0} = git(["merge", "-q", "--ff-only", "ui-commit"], path)
+
+      done(pid)
+      wait_until(fn -> at_review_gate?(pid) end)
+
+      assert Worker.state(pid).meta.screenshots_plan_sha ==
+               Wardmast.Screenshots.PlanCheck.sha(@plan)
+    end
+
+    test "an invalid re-submission clears the older recorded plan", %{repo: repo} do
+      ws = workspace(%{"screenshots" => @screenshots})
+      task = new_task(ws)
+      path = committed_worktree(repo, "bd-gate/#{task.id}")
+      root = Wardmast.Screenshots.PlanCheck.store_root()
+      on_exit(fn -> File.rm_rf!(Path.join(root, task.id)) end)
+
+      _pid = start_worker(task, repo, path, @remote_meta)
+
+      assert {:ok, %{ok: true}} = Wardmast.Screenshots.TaskCheck.run(task.id, plan: @plan)
+      assert {:ok, @plan} = Wardmast.Screenshots.PlanCheck.submitted(root, task.id)
+
+      assert {:ok, %{ok: false, status: "invalid"}} =
+               Wardmast.Screenshots.TaskCheck.run(task.id, plan: ~s({"version":2}))
+
+      assert :error = Wardmast.Screenshots.PlanCheck.submitted(root, task.id)
+    end
+
     test "without the plan the gate stays red and says how to hand it over", %{repo: repo} do
       ws = workspace(%{"screenshots" => @screenshots})
       task = new_task(ws)

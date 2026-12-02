@@ -8,11 +8,12 @@ defmodule Wardmast.Screenshots.TaskCheck do
   it records is a plan the worker passes in (`plan:`): a worker placed in a pod or on a cluster
   node writes `.arbiter/screenshots.json` in a worktree the host cannot read (the file is
   gitignored, so no checkpoint carries it), and hands the body over here instead. A valid body is
-  recorded (`PlanCheck.submit/3`) and the commit gate reads it back when the host worktree has no
+  recorded (`PlanCheck.submit/3`, even while the host diff does not touch `ui_paths` yet) and the commit gate reads it back when the host worktree has no
   plan file of its own (#1693).
   """
 
   alias Wardmast.Screenshots.Config
+  alias Wardmast.Screenshots.Plan
   alias Wardmast.Screenshots.PlanCheck
   alias Wardmast.Tasks.Issue
   alias Wardmast.Tasks.Workspace
@@ -58,6 +59,7 @@ defmodule Wardmast.Screenshots.TaskCheck do
 
   defp respond({:ok, config}, %{worktree: worktree, target: target}, task_id, plan) do
     root = PlanCheck.store_root()
+    record_submission(root, task_id, plan, config)
     submitted = plan || recorded(root, task_id)
 
     case PlanCheck.check(config, worktree, target, submitted: submitted) do
@@ -77,12 +79,10 @@ defmodule Wardmast.Screenshots.TaskCheck do
            messages: ["no plan (plan_required is false): default_routes will be shot"]
          }}
 
-      {:ok, %{skip: skip, sha: sha} = checked} when is_binary(skip) ->
-        record(root, task_id, plan, checked)
+      {:ok, %{skip: skip, sha: sha}} when is_binary(skip) ->
         {:ok, %{status: "skip", ok: true, sha: sha, messages: ["valid skip: #{skip}"]}}
 
-      {:ok, %{sha: sha} = checked} ->
-        record(root, task_id, plan, checked)
+      {:ok, %{sha: sha}} ->
         {:ok, %{status: "ok", ok: true, sha: sha, messages: ["plan is valid"]}}
 
       {:error, messages} ->
@@ -97,11 +97,19 @@ defmodule Wardmast.Screenshots.TaskCheck do
     end
   end
 
-  # Keep a passing submitted plan (not one the host worktree's own file shadowed) for the gate.
-  defp record(root, task_id, plan, %{body: body}) when is_binary(plan) and body == plan,
-    do: PlanCheck.submit(root, task_id, plan)
+  # A handed-over plan is recorded as soon as it parses, whatever the host diff looks like: a
+  # remote worker's UI commit may not have reached the host worktree yet (checkpoints run on a
+  # timer), so "not applicable" here must not drop the plan. The gate re-validates it against the
+  # real diff. An invalid submission clears the older recorded plan, so the gate never passes on a
+  # plan the worker has since replaced.
+  defp record_submission(_root, _task_id, nil, _config), do: :ok
 
-  defp record(_root, _task_id, _plan, _checked), do: :ok
+  defp record_submission(root, task_id, plan, config) do
+    case Plan.parse(plan, config) do
+      {:ok, _plan} -> PlanCheck.submit(root, task_id, plan)
+      {:error, _} -> PlanCheck.clear_submitted(root, task_id)
+    end
+  end
 
   defp fetch(resource, id, message) do
     case Ash.get(resource, id) do

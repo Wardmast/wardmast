@@ -172,6 +172,13 @@ defmodule Wardmast.Screenshots.PlanCheck do
     :ok
   end
 
+  @doc "Forget the plan recorded by `submit/3` (a newer submission failed validation)."
+  @spec clear_submitted(String.t(), String.t()) :: :ok
+  def clear_submitted(root, task_id) do
+    File.rm(submitted_path(root, task_id))
+    :ok
+  end
+
   @doc "The plan body recorded by `submit/3` for `task_id`."
   @spec submitted(String.t(), String.t()) :: {:ok, binary()} | :error
   def submitted(root, task_id) do
