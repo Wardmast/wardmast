@@ -16,8 +16,8 @@ operator needs to turn it on and what it does and does not protect.
    from each (one after the other), every command inside the **capture sandbox** (below: no
    network, an allowlisted filesystem). Each boot first gets its own fresh **services**
    (a database, an object store: podman containers with no network, `screenshots.services`)
-   and, with `deps.mix`, its Mix dependencies from an **offline cache** built from the default
-   branch's lockfile. It shoots every declared route with headless Chromium (sandboxed too) and
+   and, with `deps.mix` / `deps.npm`, its Mix dependencies and npm `node_modules` from **offline
+   caches** built from the default branch's lockfiles. It shoots every declared route with headless Chromium (sandboxed too) and
    pairs the images. A diff that does not touch `ui_paths` skips the capture.
 4. Outcome routing: pairs (or a declared skip) go into the reviewer's brief; a *worker
    fault* (`manifest_missing`, `manifest_invalid`, `route_error`) is sent back to the worker
@@ -74,7 +74,7 @@ unset. `base_url` must be loopback and `env` may not carry a proxy variable or a
 URL; the config is rejected otherwise. `enabled: false` turns the feature off.
 
 `setup_cmd` runs with **no network**, so it cannot `mix deps.get` or download asset tools on its
-own: turn on the offline deps cache (`"deps": {"mix": true}`, below) or list a dependency
+own: turn on the offline deps caches (`"deps": {"mix": true, "npm": true}`, below) or list a dependency
 cache under `sandbox.readonly_paths`. A database or object store comes from `services`. A full
 DB-backed example is at the end of this page.
 
@@ -287,9 +287,51 @@ kept (absolute, no `..`); the rest is dropped, and with nothing left the server'
 "deps": {"mix": true}
 ```
 
-Not covered: npm packages (a `npm ci` in `setup_cmd` has no network; vendor them or list a
-`node_modules` cache under `readonly_paths`), dependencies fetched over SSH or from a private
-Hex organisation (the seed has no credentials).
+Not covered: dependencies fetched over SSH or from a private Hex organisation (the seed has no
+credentials).
+
+### npm packages (`deps.npm`)
+
+Assets that import npm packages (daisyUI, a chart library, an editor) cannot build with no
+network, so `"deps": {"npm": true}` seeds an offline `node_modules` the way the Mix cache is
+seeded:
+
+```json
+"deps": {"mix": true, "npm": true, "npm_dir": "assets"}
+```
+
+* `npm_dir` (default `assets`) is the directory holding `package.json` and `package-lock.json`,
+  relative to the repo root (`.` for the root). A repo with no `package-lock.json` there at
+  either commit gets no cache.
+* **Which lockfile.** Only one the default branch has had, exactly as for `mix.lock`: a change
+  that edits, adds or deletes `<npm_dir>/package-lock.json` is **skipped** (`deps_changed`), so
+  its `package.json` and lockfile never run with a network. The seed reads them from the
+  default branch's commit.
+* **The seed** runs outside the capture's network-less mode (network on, an environment built
+  from nothing plus your `deps.env` and the server's credential-free proxy settings):
+  `npm ci --ignore-scripts` from the lockfile. `npm` and `node` must be on the seed's `PATH` (pin
+  it in `env.PATH` and list the install under `sandbox.readonly_paths`, as for Elixir). It takes
+  up to `limits.setup_seconds`; a failure is `deps_failed` with npm's output.
+* **Keyed by the lockfile.** `<scratch_root>/capture-npm/<lock>-<node>[-scripts]`: a changed
+  lockfile (or another Node version/arch) gets a new cache, the same one is reused by every
+  capture. When the head's lockfile is newer than the merge-base's (the branch merged main), the
+  before side gets its own cache. Caches unused for 14 days are removed.
+* **Lifecycle scripts are not run** (`--ignore-scripts`): the seed has a network, so it runs
+  nothing the packages ship. If a package needs its `postinstall` (a native addon, a downloaded
+  binary), set `"npm_scripts": true`: they run in the seed, with the same trust as `mix
+  deps.compile`, and that cache is separate. Prefer pure-JavaScript packages.
+* **In the boot** the cache is read-only, and the app's asset build finds it through:
+
+  | | |
+  |---|---|
+  | `SCREENSHOT_NODE_MODULES` | the cached `node_modules` directory (a start script can symlink or `NODE_PATH` it) |
+  | `NODE_PATH` | the same path (Node's CommonJS lookup) |
+  | `<checkout>/<npm_dir>/node_modules` | already a symlink to it (use `ln -sfn` if your script links its own) |
+
+  `env` may not set `NODE_PATH` or `SCREENSHOT_NODE_MODULES` while `deps.npm` is on. Because the
+  tree is read-only, a tool that writes its cache inside `node_modules` (`.cache`, `.vite`) must
+  be pointed at `$TMPDIR`. `file:` dependencies on `deps/` (`"phoenix": "file:../deps/phoenix"`)
+  do not resolve in the seed.
 
 ## What a start script can rely on
 
@@ -303,7 +345,9 @@ should not start podman, `socat` bridges or its own `bwrap` (none of them is rea
 * `HOME` and `TMPDIR` in the boot's scratch (`{{scratch}}`), the checkout as the working
   directory (`{{checkout}}`), `{{role}}` = `before` or `after`;
 * with `deps.mix`: `HEX_OFFLINE=1` and `MIX_DEPS_PATH` set (a script can test for them to skip
-  its own fetching), the cached esbuild/tailwind in `_build/`.
+  its own fetching), the cached esbuild/tailwind in `_build/`;
+* with `deps.npm`: `SCREENSHOT_NODE_MODULES` (and `NODE_PATH`) naming a read-only `node_modules`,
+  also linked at `<npm_dir>/node_modules`: no `npm ci` is needed (or possible).
 
 ## A DB-backed example
 

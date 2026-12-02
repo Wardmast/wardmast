@@ -159,7 +159,8 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchemaScreenshotsTest do
 
     for word <-
           ~w(image port env command ready socket timeout_seconds tcp cmd mix MIX_DEPS_PATH
-             HEX_OFFLINE deps_changed boot_failed) do
+             HEX_OFFLINE deps_changed boot_failed npm_dir npm_scripts
+             SCREENSHOT_NODE_MODULES package-lock.json) do
       assert section =~ word, "#{word} is missing from the screenshots schema text"
     end
   end
