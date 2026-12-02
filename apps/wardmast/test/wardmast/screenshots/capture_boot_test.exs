@@ -578,6 +578,114 @@ defmodule Wardmast.Screenshots.CaptureBootTest do
       refute_received {:sandbox_command, _, _, _}
     end
 
+    # bd-ms5777: the offline npm cache: shown read-only, named by env, node_modules linked in.
+    test "the npm cache is shown read-only, named in the env and linked into the asset dir", %{
+      tmp_dir: dir
+    } do
+      marks = Path.join(dir, "marks")
+      checkout = Path.join(dir, "checkout")
+      cache = Path.join(dir, "npm-cache")
+      File.mkdir_p!(marks)
+      File.mkdir_p!(checkout)
+      File.mkdir_p!(Path.join(cache, "node_modules/daisyui"))
+      File.write!(Path.join(cache, "node_modules/daisyui/index.js"), "ok")
+
+      modules = Path.join(cache, "node_modules")
+
+      npm = %{
+        dir: cache,
+        node_modules: modules,
+        npm_dir: "assets",
+        env: [{"NODE_PATH", modules}, {"SCREENSHOT_NODE_MODULES", modules}]
+      }
+
+      spec = %{
+        role: "after",
+        checkout: checkout,
+        scratch: Path.join(dir, "scratch"),
+        seed: nil,
+        config:
+          config(%{
+            setup_cmd:
+              ~s(env > "#{marks}/env.txt"; ls assets/node_modules/daisyui >> "#{marks}/ls.txt"),
+            start_cmd: "exit 3",
+            env: %{"NODE_PATH" => "/hand/set", "APP" => "x"}
+          }),
+        task_id: "bd-boot",
+        sandbox: Wardmast.Test.CaptureRecordingSandbox,
+        npm: npm,
+        ctx: nil
+      }
+
+      assert {:error, {:start, _}} = Booter.Command.boot(spec)
+
+      # The sandbox is told to show the cache directory read-only, to setup and the app alike.
+      assert_received {:sandbox_command, _argv, setup_box, nil}
+      assert_received {:sandbox_command, _argv, start_box, %{port: _}}
+
+      for box <- [setup_box, start_box], do: assert(box.cache_dirs == [cache])
+
+      # The cache's variables win over a hand-set one; the rest of env stays.
+      env = File.read!(Path.join(marks, "env.txt"))
+      assert env =~ ~r/^NODE_PATH=#{Regex.escape(modules)}$/m
+      assert env =~ ~r/^SCREENSHOT_NODE_MODULES=#{Regex.escape(modules)}$/m
+      refute env =~ "/hand/set"
+      assert env =~ ~r/^APP=x$/m
+
+      # Where the app's asset build looks for it, before setup runs.
+      assert File.read_link!(Path.join(checkout, "assets/node_modules")) == modules
+      assert File.read!(Path.join(marks, "ls.txt")) =~ "index.js"
+    end
+
+    test "the Mix and npm caches are both shown", %{tmp_dir: dir} do
+      checkout = Path.join(dir, "checkout")
+      File.mkdir_p!(checkout)
+
+      spec = %{
+        role: "after",
+        checkout: checkout,
+        scratch: Path.join(dir, "scratch"),
+        seed: nil,
+        config: config(%{start_cmd: "exit 3"}),
+        task_id: "bd-boot",
+        sandbox: Wardmast.Test.CaptureRecordingSandbox,
+        deps: %{dir: "/c/mix", env: [{"HEX_OFFLINE", "1"}], links: []},
+        npm: %{dir: "/c/npm", node_modules: "/c/npm/node_modules", npm_dir: "assets", env: []},
+        ctx: nil
+      }
+
+      assert {:error, {:start, _}} = Booter.Command.boot(spec)
+      assert_received {:sandbox_command, _argv, box, %{port: _}}
+      assert box.cache_dirs == ["/c/mix", "/c/npm"]
+    end
+
+    test "an asset directory that is a link is never followed to link node_modules", %{
+      tmp_dir: dir
+    } do
+      checkout = Path.join(dir, "checkout")
+      victim = Path.join(dir, "victim")
+      File.mkdir_p!(checkout)
+      File.mkdir_p!(victim)
+      File.ln_s!(victim, Path.join(checkout, "assets"))
+
+      spec = %{
+        role: "after",
+        checkout: checkout,
+        scratch: Path.join(dir, "scratch"),
+        seed: nil,
+        config: config(%{start_cmd: "exit 3"}),
+        task_id: "bd-boot",
+        sandbox: Wardmast.Test.CaptureRecordingSandbox,
+        npm: %{dir: "/c/npm", node_modules: "/c/npm/node_modules", npm_dir: "assets", env: []},
+        ctx: nil
+      }
+
+      assert {:error, {:setup, message}} = Booter.Command.boot(spec)
+      assert message =~ "assets"
+      assert File.ls!(victim) == []
+      refute_received {:sandbox_command, _, _, _}
+    end
+
     test "no services and no deps cache: the box has none", %{tmp_dir: dir} do
       spec = %{
         role: "before",

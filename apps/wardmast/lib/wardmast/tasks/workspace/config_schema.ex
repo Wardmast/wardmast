@@ -784,7 +784,21 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchema do
                                          SECRET_KEY_BASE). The seed gets nothing else of
                                          yours: no operator secret, no scrubbed credential,
                                          no proxy, no PATH/HOME/MIX_* name (unknown keys
-                                         refused)
+                                         refused).
+                                         npm (bool, default false): the same for the app's
+                                         npm packages. Runs `npm ci --ignore-scripts` from a
+                                         default-branch <npm_dir>/package-lock.json (network
+                                         on, trusted code only) into a read-only node_modules
+                                         cache keyed by the lockfile hash and Node, shown to
+                                         every boot, linked at <checkout>/<npm_dir>/node_modules
+                                         and named by SCREENSHOT_NODE_MODULES and NODE_PATH
+                                         (env may not set them). npm_dir (relative path,
+                                         default "assets") holds package.json and the
+                                         lockfile. npm_scripts (bool, default false) runs the
+                                         packages' lifecycle scripts in the seed (a
+                                         postinstall some package needs); a cache of its
+                                         own. A head whose package-lock.json differs is
+                                         skipped (deps_changed), like mix.lock.
                       start_cmd, setup_cmd, seed_cmd, seeds and env values may use {{port}},
                       {{role}} (before/after), {{scratch}}, {{checkout}}, {{task_id}}.
                       Every command and the browser run in a bwrap sandbox with no network

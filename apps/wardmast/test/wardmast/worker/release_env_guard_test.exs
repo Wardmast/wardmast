@@ -271,6 +271,13 @@ defmodule Wardmast.Worker.ReleaseEnvGuardTest do
     # `elixir` toolchain fingerprint, the `mix deps.get` seed) run only inside the capture
     # sandbox's argv, under `AppProcess` (its Port, scrubbed there), never on the host directly.
     "apps/wardmast/lib/wardmast/screenshots/capture/deps_cache.ex" => :scrubbed,
+    # bd-ms5777: the capture's offline npm cache (`deps.npm`). `chmod` (read-only seal) through
+    # `ReleaseEnv.cmd/3`. The `npm ci --ignore-scripts` seed runs only inside the capture
+    # sandbox's argv under `AppProcess` (its Port, scrubbed there), never on the host directly.
+    "apps/wardmast/lib/wardmast/screenshots/capture/npm_cache.ex" => :scrubbed,
+    # bd-ms5777: helpers shared by the Mix and npm seeds: `git` (lockfile / tree reads) and `tar`
+    # through `ReleaseEnv.cmd/3`.
+    "apps/wardmast/lib/wardmast/screenshots/capture/seed_kit.ex" => :scrubbed,
     # bd-3glf2a: capture services. Its one direct spawn is `ps -p` (is the server that labelled
     # an orphan container alive), as `Worker.TestServices`. `podman` / `nsenter` / `socat` /
     # `timeout` go through `Container.cmd/4` (`ReleaseEnv.cmd/3`), and the long-running

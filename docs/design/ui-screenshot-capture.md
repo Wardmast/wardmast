@@ -291,6 +291,50 @@ come from the host side, **without opening the sandbox**. Operator guide: [scree
     while `deps.mix` is on); the binaries are also linked at `_build/<tool>-<target>` in the
     checkout. Measured while building it: a fresh checkout compiled and loaded `exqlite`'s NIF
     from a `chmod a-w` cache with `HEX_OFFLINE=1` and no proxy, and wrote nothing into it.
+* **Offline npm packages (bd-ms5777, `deps.npm`, `Capture.NpmCache`).** A repo whose assets
+  import npm packages (daisyUI, a chart library, an editor) could not build them in the
+  network-less sandbox, so its base boot failed. The cache is the Mix cache's twin and reuses its
+  machinery (`SeedKit`, and `DepsCache.plan/5` with `lockfile: "<npm_dir>/package-lock.json"`):
+  * **Trust.** Only a `package-lock.json` the default branch has had, by the same rule as
+    `mix.lock` (the head's equals the merge-base's on the default branch, or the tip's). A head
+    that edits, adds or deletes it is `deps_changed`. The seed runs in a `git archive` of the
+    **default branch's** commit, so the `package.json` and lockfile `npm ci` reads are never the
+    worker's. A head with a newer lockfile than its merge-base (it merged main) seeds a second
+    cache for the before side, as for Mix.
+  * **Seed.** Outside the capture sandbox's mode: the sandbox's `fetch_command/2` (the boot's
+    filesystem allowlist, **network on**), an environment built from nothing plus the server's
+    credential-free proxy variables and the config's literal `deps.env`. `npm ci
+    --ignore-scripts --no-audit --no-fund` in `<npm_dir>`. `node_modules` is moved into a staging
+    directory only when it and its parents are real directories, made `a-w`, stamped, and
+    published by an atomic rename.
+  * **Key.** `<lock sha256[:12]>-<node fingerprint[:12]>[-scripts]` under
+    `<scratch_root>/capture-npm/`. The fingerprint is `node`'s version, platform, arch and ABI as
+    run inside the sandbox (optional dependencies are chosen per platform, native addons per ABI).
+    A changed lockfile is a new cache; the same lockfile is reused across captures.
+  * **Decision: lifecycle scripts.** `--ignore-scripts` by default. It fetches and unpacks the
+    lockfile's packages and runs nothing from them; the seed is the only step with a
+    network, so it should run the least code. A package that needs its `postinstall` (a native
+    addon, a binary download) opts in with `deps.npm_scripts: true`: the scripts run in the seed,
+    network on, with the same trust as `mix deps.compile` (default-branch lockfile), and that
+    cache is keyed apart (`-scripts`). Not run in the boot: the boot has no network and the cache
+    is read-only.
+  * **Decision: size and eviction**, in line with the Mix cache. One directory per
+    lockfile+Node(+scripts), a hit refreshes its stamp, and completed caches unused for 14 days
+    (and a killed seed's leftovers) are removed after the next seed. No size cap: one
+    `node_modules` serves every capture of that lockfile instead of being copied per boot (a
+    Mix `deps/` is copied per boot only because Mix compiles into it).
+  * **In the boot.** The cache directory is in `box.cache_dirs` (read-only, `--ro-bind`; the
+    boot has no network, `--unshare-all` without `--share-net`). `SCREENSHOT_NODE_MODULES` and
+    `NODE_PATH` name `<cache>/node_modules` (`env` may not set them while `deps.npm` is on), and
+    `<checkout>/<npm_dir>/node_modules` is a symlink to it (never through a link in the
+    worker's tree; an existing `node_modules` is left alone). Consumer contract (vstim's
+    `screenshot_start.sh`): read `SCREENSHOT_NODE_MODULES`, no npm runs in the sandbox. The link
+    is already there, so a script that wants its own should use `ln -sfn` or skip when present.
+  * **Residual risks.** A tool that writes a cache into `node_modules` (`.cache`, `.vite`) fails
+    on the read-only tree: point it at `$TMPDIR`. `file:../deps/...` dependencies in
+    `package.json` do not resolve in the seed (the tree has no `deps/`). Packages are fetched from
+    the default registry through the server's network and proxy: no private registry
+    credentials.
 * **Deviations from the ticket's sketch.** `command` is a service key (SILO needs its arguments).
   `port` is the same on both sides and at least 1024 (the sandbox's user namespace has no
   `CAP_NET_BIND_SERVICE`), and outside `port_range`. Each service has a namespace of its own, so
@@ -299,7 +343,7 @@ come from the host side, **without opening the sandbox**. Operator guide: [scree
   the merge-base when that is on the default branch (the base boot runs that tree; the default
   branch's tip can have moved on). The seed compiles the deps to warm the NIF caches and run the
   installers, but its `_build` is thrown away: a warm `_build` per boot is still the later
-  optimisation of §4, and npm packages are not cached.
+  optimisation of §4. (npm packages are cached since bd-ms5777, below.)
 * **Residual risks.** The seed has the network *and* the host's loopback (bwrap cannot give
   "internet but not loopback" without a user-mode network stack); it runs only default-branch
   code. A dependency that writes into its own source directory while compiling fails offline (the
@@ -1124,7 +1168,7 @@ anywhere before N2 is enabled.
 * **R6. `git archive` omits submodules/LFS.** Such repos are `skipped` in v1.
 * **R7. The host-mode sandbox is strict (bd-bhrsdv).** With no network, a `setup_cmd` that
   fetches dependencies or downloads asset tools fails the boot (unless `deps.mix` provides the
-  Mix ones, bd-3glf2a; npm packages are still not provided), and a toolchain installed under
+  Mix ones, bd-3glf2a, and `deps.npm` the npm ones, bd-ms5777), and a toolchain installed under
   the home directory is invisible until listed in `sandbox.readonly_paths`. Both are boot
   failures (escalated, never unsandboxed), so the cost is a configuration round, not a leak.
   Real Chromium inside the bwrap browser sandbox has not been run in the worktree that built it

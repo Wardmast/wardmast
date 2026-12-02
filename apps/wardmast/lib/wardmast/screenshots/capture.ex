@@ -18,7 +18,9 @@ defmodule Wardmast.Screenshots.Capture do
      an offline cache built from a **default-branch** `mix.lock` (`Capture.DepsCache`). A head
      whose `mix.lock` differs is `{:skipped, {:deps_changed, reason}}`: its code never runs with
      a network, and the cache is never built from it. A cache that cannot be built is a
-     `:deps_failed` failure.
+     `:deps_failed` failure. `deps.npm` (bd-ms5777) does the same for the app's npm packages
+     (`Capture.NpmCache`, from the default branch's `package-lock.json`): every boot gets the
+     cached `node_modules` read-only, linked into the asset directory.
   5. **Two boots, one after the other.** Extract the base tree with `git archive`, start the
      boot's **services** (bd-3glf2a, `screenshots.services`: fresh containers for this boot alone,
      `Capture.Services`), boot it via the `Booter`, shoot every entry with the `Shooter`, stop it,
@@ -61,7 +63,7 @@ defmodule Wardmast.Screenshots.Capture do
   `:record` (`(map -> any)`), `:budget_seconds` (default `limits.budget_seconds`; checked
   before every boot and shot, on top of the booter's own per-phase timeouts), `:services`
   (default `Services.default/0`, podman) with `:services_opts`, `:deps` (default
-  `Capture.DepsCache`) with `:deps_opts`.
+  `Capture.DepsCache`) with `:deps_opts`, `:npm` (default `Capture.NpmCache`) with `:npm_opts`.
   """
 
   require Logger
@@ -69,6 +71,7 @@ defmodule Wardmast.Screenshots.Capture do
   alias Wardmast.Screenshots.Capture.Booter
   alias Wardmast.Screenshots.Capture.DepsCache
   alias Wardmast.Screenshots.Capture.Failure
+  alias Wardmast.Screenshots.Capture.NpmCache
   alias Wardmast.Screenshots.Capture.Safety
   alias Wardmast.Screenshots.Capture.Sandbox
   alias Wardmast.Screenshots.Capture.Services
@@ -159,7 +162,10 @@ defmodule Wardmast.Screenshots.Capture do
       services_opts: Keyword.get(opts, :services_opts, []),
       deps: Keyword.get(opts, :deps) || DepsCache,
       deps_opts: Keyword.get(opts, :deps_opts, []),
+      npm: Keyword.get(opts, :npm) || NpmCache,
+      npm_opts: Keyword.get(opts, :npm_opts, []),
       deps_cache: nil,
+      npm_cache: nil,
       attempt: Workdir.attempt_dir(input.out_dir),
       path_warning: nil,
       budget: budget,
@@ -192,11 +198,16 @@ defmodule Wardmast.Screenshots.Capture do
   end
 
   # bd-3glf2a: the offline Mix deps every boot compiles from (`deps.mix`), from a trusted lockfile
-  # only. `deps_cache` stays `nil` when the repo has no lockfile or the feature is off.
-  defp deps_cache(%{input: %{config: %Config{deps: %{"mix" => true}}} = input} = st) do
+  # only. `deps_cache` stays `nil` when the repo has no lockfile or the feature is off (`npm_cache`
+  # likewise, for `deps.npm`).
+  defp deps_cache(st) do
+    with {:ok, st} <- mix_cache(st), do: npm_cache(st)
+  end
+
+  defp deps_input(%{input: input} = st) do
     seed = Config.deps_seed(input.config)
 
-    deps_input = %{
+    %{
       task_id: input.task_id,
       repo_path: input.repo_path,
       base_sha: input.base_sha,
@@ -208,6 +219,41 @@ defmodule Wardmast.Screenshots.Capture do
       mix_env: seed.mix_env,
       seed_env: seed.env
     }
+  end
+
+  # bd-ms5777: the offline npm `node_modules` (`deps.npm`), from the default branch's
+  # `package-lock.json` only, by the same rules (`Capture.NpmCache`).
+  defp npm_cache(%{input: %{config: %Config{} = config}} = st) do
+    case Config.npm_cache(config) do
+      nil ->
+        {:ok, st}
+
+      %{dir: dir, scripts: scripts} ->
+        input = st |> deps_input() |> Map.merge(%{npm_dir: dir, npm_scripts: scripts})
+
+        case call_npm(st, input) do
+          {:ok, cache} ->
+            {:ok, %{st | npm_cache: cache, path_warning: path_warning(st, input)}}
+
+          {:skip, reason} ->
+            {:skip, :deps_changed, reason}
+
+          {:error, message} ->
+            {:error, Failure.new(:deps_failed, detail_text(message))}
+        end
+    end
+  end
+
+  # The pinned PATH entries the toolchain filter dropped (named once, whichever cache said so).
+  defp path_warning(%{path_warning: nil}, input) do
+    {_path, dropped} = DepsCache.toolchain_path(input.readonly_paths, input.seed_env)
+    DepsCache.path_warning(dropped)
+  end
+
+  defp path_warning(%{path_warning: warning}, _input), do: warning
+
+  defp mix_cache(%{input: %{config: %Config{deps: %{"mix" => true}}}} = st) do
+    deps_input = deps_input(st)
 
     case call_deps(st, deps_input) do
       {:ok, cache} ->
@@ -224,7 +270,7 @@ defmodule Wardmast.Screenshots.Capture do
     end
   end
 
-  defp deps_cache(st), do: {:ok, st}
+  defp mix_cache(st), do: {:ok, st}
 
   # bd-5eegxz: a bad manifest is the worker's to fix only when the capture could otherwise run.
   # When the deps cache says this change cannot boot offline (`deps_changed`) or cannot be built,
@@ -242,6 +288,14 @@ defmodule Wardmast.Screenshots.Capture do
       other ->
         other
     end
+  end
+
+  defp call_npm(st, npm_input) do
+    st.npm.prepare(npm_input, st.npm_opts)
+  rescue
+    e -> {:error, "the offline npm cache crashed: #{Exception.message(e)}"}
+  catch
+    :exit, reason -> {:error, "the offline npm cache exited: #{inspect(reason)}"}
   end
 
   defp call_deps(st, deps_input) do
@@ -427,7 +481,8 @@ defmodule Wardmast.Screenshots.Capture do
       task_id: st.input.task_id,
       sandbox: st.sandbox,
       ctx: st.ctx,
-      deps: role_cache(st.deps_cache, role)
+      deps: role_cache(st.deps_cache, role),
+      npm: role_cache(st.npm_cache, role)
     }
 
     # bd-3glf2a: this boot's own services, up before anything of the app runs and stopped after

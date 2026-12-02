@@ -294,6 +294,105 @@ defmodule Wardmast.Screenshots.CaptureServicesTest do
     end
   end
 
+  # bd-ms5777: `deps.npm` asks the npm cache (not the Mix one), with the asset directory.
+  describe "the offline npm cache" do
+    @npm_cache %{
+      dir: "/npm/abc",
+      node_modules: "/npm/abc/node_modules",
+      npm_dir: "assets",
+      env: []
+    }
+
+    defp npm_run(dir, deps, npm_opts, opts \\ []) do
+      run(
+        dir,
+        plan!(dir, [%{"id" => "home", "path" => "/"}]),
+        Keyword.merge(
+          [
+            config: %{@config | deps: deps},
+            npm: CaptureStubDeps,
+            npm_opts: [test_pid: self(), tag: :npm_prepare] ++ npm_opts
+          ],
+          opts
+        )
+      )
+    end
+
+    test "off unless deps.npm: it is never asked", %{tmp_dir: dir} do
+      assert {:ok, _} = npm_run(dir, %{"mix" => true}, [])
+      refute_received {:npm_prepare, _}
+    end
+
+    test "is asked with the npm_dir and scripts switch, and its cache goes to every boot", %{
+      tmp_dir: dir
+    } do
+      assert {:ok, _} =
+               npm_run(dir, %{"npm" => true, "npm_dir" => "web/assets", "npm_scripts" => true},
+                 answer: {:ok, @npm_cache}
+               )
+
+      assert_received {:npm_prepare, input}
+      assert input.npm_dir == "web/assets"
+      assert input.npm_scripts == true
+      assert input.default_branch == "main"
+      # The Mix cache is not what answered it.
+      refute_received {:deps_prepare, _}
+
+      assert_received {:boot_npm, "before", @npm_cache}
+      assert_received {:boot_npm, "after", @npm_cache}
+    end
+
+    test "the npm_dir defaults to assets, scripts off", %{tmp_dir: dir} do
+      assert {:ok, _} = npm_run(dir, %{"npm" => true}, answer: {:ok, nil})
+      assert_received {:npm_prepare, %{npm_dir: "assets", npm_scripts: false}}
+    end
+
+    test "the merge-base's boot gets its own npm cache when its lockfile differs", %{tmp_dir: dir} do
+      before = %{@npm_cache | dir: "/npm/old", node_modules: "/npm/old/node_modules"}
+
+      assert {:ok, _} =
+               npm_run(dir, %{"npm" => true}, answer: {:ok, Map.put(@npm_cache, :before, before)})
+
+      assert_received {:boot_npm, "before", ^before}
+      assert_received {:boot_npm, "after", after_cache}
+      assert after_cache == @npm_cache
+    end
+
+    test "a changed package-lock.json is skipped (deps_changed) before anything boots", %{
+      tmp_dir: dir
+    } do
+      reason = "the change edits assets/package-lock.json"
+
+      assert {:skipped, {:deps_changed, ^reason}} =
+               npm_run(dir, %{"npm" => true}, answer: {:skip, reason})
+
+      assert lifecycle() == []
+      assert manifest(dir)["skip_kind"] == "deps_changed"
+    end
+
+    test "an npm install that fails is deps_failed, with npm's own words", %{tmp_dir: dir} do
+      assert {:error, %{code: :deps_failed} = failure} =
+               npm_run(dir, %{"npm" => true}, answer: {:error, "npm ci: E404 daisyui"})
+
+      assert failure.message =~ "E404"
+      assert lifecycle() == []
+    end
+
+    test "one that exits is deps_failed, not a crash", %{tmp_dir: dir} do
+      assert {:error, %{code: :deps_failed}} =
+               npm_run(dir, %{"npm" => true}, answer: {:exit, :lock_lost})
+    end
+
+    test "with both on, a Mix skip wins and npm is not even asked", %{tmp_dir: dir} do
+      assert {:skipped, {:deps_changed, "mix"}} =
+               npm_run(dir, %{"mix" => true, "npm" => true}, [answer: {:ok, nil}],
+                 deps_opts: [test_pid: self(), answer: {:skip, "mix"}]
+               )
+
+      refute_received {:npm_prepare, _}
+    end
+  end
+
   describe "the offline deps cache" do
     test "off unless deps.mix: the deps cache is never asked", %{tmp_dir: dir} do
       assert {:ok, _} = run(dir, plan!(dir, [%{"id" => "home", "path" => "/"}]))

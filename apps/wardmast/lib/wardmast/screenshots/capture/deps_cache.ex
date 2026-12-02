@@ -86,24 +86,34 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
   """
 
   alias Wardmast.Config.Paths
-  alias Wardmast.Screenshots.Capture.AppProcess
   alias Wardmast.Screenshots.Capture.Sandbox
+  alias Wardmast.Screenshots.Capture.SeedKit
   alias Wardmast.Screenshots.Capture.Workdir
   alias Wardmast.Worker.ReleaseEnv
   alias Wardmast.Worker.Worktree
+
+  import SeedKit,
+    only: [
+      digest: 1,
+      export: 4,
+      force_rm_rf: 1,
+      git: 2,
+      proxy_env: 0,
+      sandboxed: 5,
+      tail: 1,
+      token: 0
+    ]
 
   require Logger
 
   @complete ".complete"
   @fingerprint_timeout_ms 60_000
-  @git_timeout_ms 120_000
-  @proxy_env ~w(HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy)
   @keep_days 14
   @system_dirs ~w(/usr /bin /sbin /lib /lib64 /opt)
   # What the seed sets itself: a config value for one of these is dropped, not applied.
   @host_env ~w(PATH HOME LANG TMPDIR MIX_ENV ARB_NEED_HEX ARB_NEED_REBAR MIX_DEPS_PATH MIX_HOME
                HEX_HOME HEX_OFFLINE ELIXIR_MAKE_CACHE_DIR RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH
-               MIX_ESBUILD_PATH MIX_TAILWIND_PATH) ++ @proxy_env
+               MIX_ESBUILD_PATH MIX_TAILWIND_PATH) ++ SeedKit.proxy_env_names()
   # What the seed produces that boots are pointed at (`bin/` is the host's own).
   @adopted ~w(deps mix hex cache)
 
@@ -155,7 +165,8 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
   The trusted lockfile for a capture of `base..head` in `repo`: `{:ok, %{source:, lock_hash:,
   lock:, repo:}}` (the commit to seed from, in the server-owned repository `repo`), `{:ok, :none}`
   (no `mix.lock` at either commit), `{:skip, reason}` (the head's lockfile is not one the default
-  branch vouches for) or `{:error, message}`. Options: `:root`.
+  branch vouches for) or `{:error, message}`. Options: `:root`, `:lockfile` (the path of the lockfile to trust, default `"mix.lock"`;
+  `Capture.NpmCache` asks about `<dir>/package-lock.json`).
 
   Nothing in `repo` (the worker's checkout) is trusted: its refs and objects are writable from the
   worker's jail. The default branch's tip is read live from origin (`git ls-remote`, whose URL is
@@ -177,46 +188,50 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
           | {:skip, String.t()}
           | {:error, String.t()}
   def plan(repo, base, head, default_branch, opts \\ []) do
-    base_lock = lock_at(repo, base)
+    lockfile = Keyword.get(opts, :lockfile, "mix.lock")
+    tgt = {default_branch, lockfile}
+    base_lock = lock_at(repo, base, lockfile)
 
-    case {base_lock, lock_at(repo, head)} do
+    case {base_lock, lock_at(repo, head, lockfile)} do
       {:none, :none} ->
         {:ok, :none}
 
       {_, :none} ->
-        {:skip, changed("deletes mix.lock")}
+        {:skip, changed("deletes #{lockfile}", lockfile)}
 
       {_, {:ok, head_lock}} ->
-        trusted_source(repo, base, base_lock, head_lock, default_branch, opts)
+        trusted_source(repo, base, base_lock, head_lock, tgt, opts)
     end
   end
 
-  defp changed(what) do
+  defp changed(what, lockfile) do
     "the change #{what}; a capture boot has no network and only gets dependencies fetched from " <>
-      "a lockfile the default branch has had, so it cannot boot this change (its own mix.exs " <>
-      "and lockfile never run with a network)"
+      "a lockfile the default branch has had, so it cannot boot this change (its own " <>
+      "#{if lockfile == "mix.lock", do: "mix.exs and lockfile", else: "package.json and lockfile"} " <>
+      "never run with a network)"
   end
 
   # bd-5eegxz: the head's lockfile is judged against the default branch, never against the
   # merge-base alone. A branch that merged main after main bumped its lockfile has a (stale)
   # merge-base with the older lock, yet carries exactly main's current one: not a lockfile edit.
-  defp trusted_source(repo, base, base_lock, head_lock, branch, opts) do
+  # `tgt` is `{default branch, lockfile path}`.
+  defp trusted_source(repo, base, base_lock, head_lock, {branch, lockfile} = tgt, opts) do
     with {:ok, tip} <- live_tip(repo, branch),
          {:ok, trusted} <- trusted_repo(repo, tip, branch, opts) do
       # The worker's copy of the base's lockfile is only a hint; what counts is the trusted one.
       on_branch? = ancestor?(trusted, base, tip)
       candidates = if on_branch?, do: Enum.uniq([base, tip]), else: [tip]
 
-      case Enum.find(candidates, &(lock_at(trusted, &1) == {:ok, head_lock})) do
+      case Enum.find(candidates, &(lock_at(trusted, &1, lockfile) == {:ok, head_lock})) do
         nil ->
-          {:skip, not_trusted(base_lock, on_branch?, branch)}
+          {:skip, not_trusted(base_lock, on_branch?, tgt)}
 
         source ->
           # The before side boots the merge-base's own tree, whose `mix.lock` Mix checks the deps
           # against: when it is not the head's, it needs deps of its own, fetched from its own
           # (default-branch) lockfile, never the head's (a lock mismatch aborts the boot).
           with {:ok, base_source} <-
-                 base_source(trusted, base, base_lock, head_lock, on_branch?, branch) do
+                 base_source(trusted, base, base_lock, head_lock, on_branch?, tgt) do
             {:ok, Map.put(source_map(trusted, source, head_lock), :base, base_source)}
           end
       end
@@ -227,26 +242,29 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
     do: %{source: source, lock_hash: digest(lock), lock: lock, repo: trusted}
 
   # `nil`: the base's lockfile is the head's, one cache serves both sides.
-  defp base_source(_trusted, _base, {:ok, lock}, lock, _on_branch?, _branch), do: {:ok, nil}
+  defp base_source(_trusted, _base, {:ok, lock}, lock, _on_branch?, _tgt), do: {:ok, nil}
 
-  defp base_source(_trusted, _base, :none, _lock, _on_branch?, branch),
-    do: {:skip, not_trusted(:none, false, branch)}
+  defp base_source(_trusted, _base, :none, _lock, _on_branch?, tgt),
+    do: {:skip, not_trusted(:none, false, tgt)}
 
-  defp base_source(trusted, base, {:ok, base_lock}, _head_lock, true, branch) do
+  defp base_source(trusted, base, {:ok, base_lock}, _head_lock, true, {_, lockfile} = tgt) do
     # Only a lockfile the default branch has had: the trusted repository's, not the worker's copy.
-    if lock_at(trusted, base) == {:ok, base_lock},
+    if lock_at(trusted, base, lockfile) == {:ok, base_lock},
       do: {:ok, source_map(trusted, base, base_lock)},
-      else: {:skip, not_trusted({:ok, base_lock}, true, branch)}
+      else: {:skip, not_trusted({:ok, base_lock}, true, tgt)}
   end
 
-  defp base_source(_trusted, _base, base_lock, _head_lock, false, branch),
-    do: {:skip, not_trusted(base_lock, false, branch)}
+  defp base_source(_trusted, _base, base_lock, _head_lock, false, tgt),
+    do: {:skip, not_trusted(base_lock, false, tgt)}
 
-  defp not_trusted(:none, _on_branch?, _branch), do: changed("adds a mix.lock")
-  defp not_trusted(_base_lock, true, _branch), do: changed("edits mix.lock")
+  defp not_trusted(:none, _on_branch?, {_, lockfile}),
+    do: changed("adds a #{lockfile}", lockfile)
 
-  defp not_trusted(_base_lock, false, branch) do
-    "this change's mix.lock is not one the default branch (#{branch}) has: its merge-base " <>
+  defp not_trusted(_base_lock, true, {_, lockfile}),
+    do: changed("edits #{lockfile}", lockfile)
+
+  defp not_trusted(_base_lock, false, {branch, lockfile}) do
+    "this change's #{lockfile} is not one the default branch (#{branch}) has: its merge-base " <>
       "is not on #{branch} and #{branch}'s own lockfile differs. A capture boot only gets " <>
       "dependencies fetched from a default-branch lockfile"
   end
@@ -336,8 +354,8 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
     end
   end
 
-  defp lock_at(repo, rev) do
-    case git(repo, ["cat-file", "blob", rev <> ":mix.lock"]) do
+  defp lock_at(repo, rev, lockfile) do
+    case git(repo, ["cat-file", "blob", rev <> ":" <> lockfile]) do
       {body, 0} -> {:ok, body}
       _ -> :none
     end
@@ -537,18 +555,6 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
     end
   end
 
-  defp export(repo, sha, work, src) do
-    tar = Path.join(work, "tree.tar")
-
-    with {_, 0} <- git(repo, ["archive", "--format=tar", "-o", tar, sha]),
-         {_, 0} <- ReleaseEnv.cmd("tar", ["-xf", tar, "-C", src], stderr_to_stdout: true) do
-      File.rm(tar)
-      :ok
-    else
-      {output, _} -> {:error, "could not export #{String.slice(sha, 0, 12)}: #{tail(output)}"}
-    end
-  end
-
   defp run_seed(input, source, src, scratch, out, opts) do
     script = Keyword.get(opts, :seed_script, @seed_script)
     box = %{checkout: src, scratch: scratch, readonly_paths: input.readonly_paths}
@@ -644,16 +650,6 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
 
   defp flag(true), do: "1"
   defp flag(false), do: "0"
-
-  # The trusted seed reaches the network the way the server does, but never with a proxy
-  # credential: a URL with userinfo (`user:pass@`) stays with the server.
-  defp proxy_env do
-    for name <- @proxy_env,
-        value = System.get_env(name),
-        value not in [nil, ""],
-        not String.contains?(value, "@"),
-        do: {name, value}
-  end
 
   defp seed_paths(out) do
     [
@@ -945,70 +941,4 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
 
   defp copy_error(from, reason),
     do: "could not copy the deps cache's #{from} for the boot: #{reason}"
-
-  # ── running in the sandbox ──────────────────────────────────────────────
-
-  defp sandboxed(wrap, argv, box, env, timeout_ms) do
-    case wrap.(argv, box) do
-      {:ok, boxed} -> run(boxed, box.checkout, env, timeout_ms)
-      {:error, reason} -> {:error, "the capture sandbox refused to run it: #{inspect(reason)}"}
-    end
-  end
-
-  defp run(argv, cd, env, timeout_ms) do
-    case AppProcess.start_link(%{argv: argv, cd: cd, env: env}) do
-      {:ok, pid} ->
-        try do
-          case AppProcess.await_exit(pid, timeout_ms) do
-            {:exited, 0, output} ->
-              {:ok, output}
-
-            {:exited, code, output} ->
-              {:error, "exit #{code}: #{output}"}
-
-            {:timeout, output} ->
-              {:error, "timed out after #{div(timeout_ms, 1000)} s: #{output}"}
-          end
-        after
-          AppProcess.stop(pid)
-        end
-
-      {:error, reason} ->
-        {:error, "could not start it: #{inspect(reason)}"}
-    end
-  end
-
-  # ── helpers ─────────────────────────────────────────────────────────────
-
-  defp git(repo, args) do
-    task =
-      Task.async(fn ->
-        case System.find_executable("git") do
-          nil -> {"git: not found", 127}
-          git -> ReleaseEnv.cmd(git, ["-C", repo | args], stderr_to_stdout: true)
-        end
-      end)
-
-    case Task.yield(task, @git_timeout_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} -> result
-      _ -> {"git timed out after #{@git_timeout_ms} ms", 124}
-    end
-  end
-
-  defp digest(data), do: :crypto.hash(:sha256, data) |> Base.encode16(case: :lower)
-
-  defp token, do: Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
-
-  defp tail(text) when is_binary(text), do: text |> String.trim() |> String.slice(-1500, 1500)
-  defp tail(other), do: inspect(other)
-
-  # A compiled tree can hold read-only files; make it writable first.
-  defp force_rm_rf(path) do
-    if File.exists?(path) do
-      _ = ReleaseEnv.cmd("chmod", ["-R", "u+rwX", path], stderr_to_stdout: true)
-      File.rm_rf(path)
-    end
-
-    :ok
-  end
 end

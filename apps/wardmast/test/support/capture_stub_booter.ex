@@ -14,6 +14,8 @@ defmodule Wardmast.Test.CaptureStubBooter do
     send(ctx.test_pid, {:boot_sandbox, spec.role, Map.get(spec, :sandbox)})
     send(ctx.test_pid, {:boot_spec, spec.role, Map.get(spec, :services), Map.get(spec, :deps)})
 
+    send(ctx.test_pid, {:boot_npm, spec.role, Map.get(spec, :npm)})
+
     # A slow boot, to let a capture's budget run out after it.
     if ms = ctx[:boot_delay_ms], do: Process.sleep(ms)
 

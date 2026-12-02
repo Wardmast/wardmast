@@ -29,6 +29,7 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
 
   alias Wardmast.Screenshots.Capture.AppProcess
   alias Wardmast.Screenshots.Capture.DepsCache
+  alias Wardmast.Screenshots.Capture.NpmCache
   alias Wardmast.Screenshots.Capture.Sandbox
 
   @probe_ms 250
@@ -68,6 +69,7 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
       limits = cfg.limits
 
       with :ok <- link_deps(spec),
+           :ok <- link_npm(spec),
            :ok <- run_once(run, :setup, cfg.setup_cmd, limits["setup_seconds"] || 600),
            :ok <- run_once(run, :seed, cfg.seed_cmd, limits["seed_seconds"] || 120),
            :ok <-
@@ -168,8 +170,10 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
   end
 
   # bd-3glf2a: the offline deps cache (`Capture.DepsCache`), when the capture built one.
-  defp deps_dirs(%{deps: %{dir: dir}}) when is_binary(dir), do: [dir]
-  defp deps_dirs(_spec), do: []
+  defp deps_dirs(spec), do: cache_dir(Map.get(spec, :deps)) ++ cache_dir(Map.get(spec, :npm))
+
+  defp cache_dir(%{dir: dir}) when is_binary(dir), do: [dir]
+  defp cache_dir(_cache), do: []
 
   # bd-8udsgf: the cache is shown read-only, and a dependency may write into its own source
   # directory while compiling. The boot gets a copy of `deps/` (in its scratch) and of the seed's
@@ -188,8 +192,22 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
 
   defp writable_deps(_spec), do: {:ok, []}
 
-  defp deps_env(%{deps: %{env: env}}) when is_list(env), do: env
-  defp deps_env(_spec), do: []
+  defp deps_env(spec), do: cache_env(Map.get(spec, :deps)) ++ cache_env(Map.get(spec, :npm))
+
+  defp cache_env(%{env: env}) when is_list(env), do: env
+  defp cache_env(_cache), do: []
+
+  # bd-ms5777: the offline npm cache (`Capture.NpmCache`), when the capture built one: its
+  # `node_modules` linked into the app's asset directory (the cache itself is shown read-only,
+  # `deps_dirs/1`, and named by `NODE_PATH` and `SCREENSHOT_NODE_MODULES`, `deps_env/1`).
+  defp link_npm(%{npm: %{node_modules: _} = cache, checkout: checkout}) do
+    case NpmCache.link(cache, checkout) do
+      :ok -> :ok
+      {:error, message} -> {:error, {:setup, message}}
+    end
+  end
+
+  defp link_npm(_spec), do: :ok
 
   # The cache's asset tools (esbuild, tailwind) linked where a stock Phoenix config looks for them,
   # `_build/<tool>-<target>` of the checkout: the link resolves inside the sandbox, where the cache
