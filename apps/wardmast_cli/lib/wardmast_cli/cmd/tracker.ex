@@ -160,6 +160,7 @@ defmodule WardmastCli.Cmd.Tracker do
     end
   end
 
+  @spec partial_exit() :: no_return()
   defp partial_exit do
     IO.puts(:stderr, "ward: some entries FAILED — the manifest records what was done.")
     Output.halt(1)
