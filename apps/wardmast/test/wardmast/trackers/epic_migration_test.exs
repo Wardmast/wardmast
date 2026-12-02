@@ -120,6 +120,12 @@ defmodule Wardmast.Trackers.EpicMigrationTest do
     end)
   end
 
+  defp handle_story_put(id, body, state) do
+    id = String.to_integer(id)
+    stories = Map.update!(state.stories, id, &Map.merge(&1, body))
+    {{200, stories[id]}, %{state | stories: stories}}
+  end
+
   defp handle("GET", "/stories/" <> rest, _body, state) do
     case String.split(rest, "/") do
       [id] -> {fetch_story(state, id), state}
@@ -181,11 +187,14 @@ defmodule Wardmast.Trackers.EpicMigrationTest do
     {{200, []}, %{state | stories: stories}}
   end
 
-  defp handle("PUT", "/stories/" <> id, body, state) do
-    id = String.to_integer(id)
-    stories = Map.update!(state.stories, id, &Map.merge(&1, body))
-    {{200, stories[id]}, %{state | stories: stories}}
+  defp handle("PUT", "/stories/" <> id, %{"archived" => true}, %{fail_archive: fail_id} = state)
+       when is_integer(fail_id) do
+    if String.to_integer(id) == fail_id,
+      do: {{500, %{"message" => "archive failed"}}, state},
+      else: handle_story_put(id, %{"archived" => true}, state)
   end
+
+  defp handle("PUT", "/stories/" <> id, body, state), do: handle_story_put(id, body, state)
 
   defp handle("PUT", "/epics/" <> id, body, state) do
     id = String.to_integer(id)
@@ -366,6 +375,27 @@ defmodule Wardmast.Trackers.EpicMigrationTest do
       assert old["workflow_state_id"] == 501
 
       assert upstream_epics(ctx.upstream)[1580]["archived"] == true
+    end
+
+    test "a partial failure disposing the old story is still rolled back", ctx do
+      # the close transition lands, then the archive PUT fails
+      Agent.update(ctx.upstream, &Map.put(&1, :fail_archive, 1409))
+
+      assert {:error, {:partial, manifest}} = EpicMigration.apply(old_story: :archive)
+      assert [%{"status" => "failed", "failed_step" => "old_story"} = entry] = manifest["entries"]
+      assert "old_story_comment" in entry["steps"]
+      assert upstream_story(ctx.upstream, 1409)["workflow_state_id"] != 501
+
+      Agent.update(ctx.upstream, &Map.delete(&1, :fail_archive))
+      manifest = manifest |> Jason.encode!() |> Jason.decode!()
+
+      assert {:ok, result} = EpicMigration.rollback(manifest)
+      assert [%{"status" => "rolled_back"}] = result["entries"]
+
+      old = upstream_story(ctx.upstream, 1409)
+      assert old["workflow_state_id"] == 501
+      assert old["archived"] == false
+      assert reload(ctx.epic).tracker_ref == "1409"
     end
 
     test "is idempotent and --dry-run writes nothing", ctx do

@@ -17,7 +17,7 @@ defmodule WardmastCli.Cmd.Tracker do
 
       --dry-run             the default; accepted for explicitness
       --apply               perform the migration; writes the rollback manifest
-      --workspace <n>       limit to one workspace (also `-w`); default: all
+      --workspace <n>       the workspace to scan (also `-w`); default: the selected workspace
       --ref <ref>           limit to one legacy story ref (`1409` / `sc-1409`)
       --old-story <p>       archive (default) | close — what to do with the old story
       --manifest <path>     where --apply writes the manifest

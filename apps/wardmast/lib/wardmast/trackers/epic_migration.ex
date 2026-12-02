@@ -388,8 +388,13 @@ defmodule Wardmast.Trackers.EpicMigration do
     old_ref = issue.tracker_ref
     new_ref = entry["new_tracker_ref"]
 
+    # Recorded *before* the first mutating call: a `with` `else` cannot see
+    # bindings made inside its clauses, so a step added mid-`with` would be lost
+    # from a failed entry and `rollback_old_story/1` would skip restoring the
+    # story's state after a partial disposal (e.g. closed, then archive failed).
+    entry = step(entry, "old_story_comment")
+
     with :ok <- comment_superseded(old_ref, new_ref, issue),
-         entry = step(entry, "old_story_comment"),
          :ok <- Shortcut.transition(old_ref, :closed),
          :ok <- archive_old(old_ref, policy) do
       {:ok, step(entry, "old_story")}
