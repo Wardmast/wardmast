@@ -724,10 +724,11 @@ defmodule Wardmast.Trackers.Linear do
   defp maybe_put(map, _key, ""), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
-  # Linear priority: 0=No priority, 1=Urgent, 2=High, 3=Medium, 4=Low
-  # Task priority: 0..4 (0 highest). Map directly — the scales match closely.
+  # Outbound inverse of `extract_priority/1`. Linear: 0=No priority, 1=Urgent,
+  # 2=High, 3=Medium, 4=Low. Wardmast P0..P3 → 1..4; P4 → 4 (Linear has no
+  # lower level than Low).
   defp maybe_put_priority(payload, p) when is_integer(p) and p >= 0 and p <= 4,
-    do: Map.put(payload, "priority", p)
+    do: Map.put(payload, "priority", min(p + 1, 4))
 
   defp maybe_put_priority(payload, _), do: payload
 
