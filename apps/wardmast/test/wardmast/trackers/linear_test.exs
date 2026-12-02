@@ -661,6 +661,48 @@ defmodule Wardmast.Trackers.LinearTest do
       assert {:ok, "ENG-99"} = Linear.create(%{title: "New Issue"})
     end
 
+    for {wardmast, linear} <- [{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 4}] do
+      test "sends Linear priority #{linear} for Wardmast P#{wardmast} (inverse of extract_priority/1)" do
+        test_pid = self()
+
+        Req.Test.stub(Wardmast.Trackers.Linear.HTTP, fn conn ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          parsed = Jason.decode!(body)
+
+          if String.contains?(parsed["query"] || "", "issueCreate") do
+            send(test_pid, {:issue_create, parsed})
+
+            Req.Test.json(conn, %{
+              "data" => %{
+                "issueCreate" => %{
+                  "success" => true,
+                  "issue" => %{"id" => "new-issue-uuid", "identifier" => "ENG-99"}
+                }
+              }
+            })
+          else
+            Req.Test.json(conn, %{
+              "data" => %{
+                "team" => %{
+                  "states" => %{
+                    "nodes" => [%{"id" => "state-todo", "name" => "Todo", "type" => "unstarted"}]
+                  }
+                }
+              }
+            })
+          end
+        end)
+
+        assert {:ok, "ENG-99"} =
+                 Linear.create(%{title: "New Issue", priority: unquote(wardmast)})
+
+        assert_received {:issue_create, parsed}
+        input = parsed["variables"]["input"]
+        assert input["priority"] == unquote(linear)
+        assert {:ok, unquote(min(wardmast, 3))} = Linear.extract_priority(input)
+      end
+    end
+
     test "returns validation_failed when title missing" do
       assert {:error, %Error{kind: :validation_failed}} =
                Linear.create(%{description: "no title"})
