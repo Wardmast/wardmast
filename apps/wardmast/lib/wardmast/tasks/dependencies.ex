@@ -105,6 +105,10 @@ defmodule Wardmast.Tasks.Dependencies do
       once the edge has committed — best effort: a tracker failure is logged
       and never undoes the local edge. Pass `false` when the upstream already
       reflects the edge (e.g. a claim mirroring a tracker's own epic).
+      The upstream write runs synchronously on the caller's process (the
+      tracker call needs that process's per-process tracker config), so a slow
+      tracker adds its latency to `add/4` / `remove/4`; it is bounded by the
+      adapter's HTTP timeout and never fails the call.
 
   Returns `{:ok, %Dependency{}}`, or `{:error, {reason, message}}` for a facade
   guard, or `{:error, %Ash.Error.Invalid{}}` for a resource-level rejection.
@@ -576,7 +580,7 @@ defmodule Wardmast.Tasks.Dependencies do
       result =
         case mode do
           :link -> Trackers.link_parent(child, parent.tracker_ref)
-          :unlink -> Trackers.unlink_parent(child, parent.tracker_ref)
+          :unlink -> unlink_or_relink(child, parent)
         end
 
       log_parent_sync(result, mode, parent, child)
@@ -588,6 +592,40 @@ defmodule Wardmast.Tasks.Dependencies do
   catch
     :exit, reason ->
       Logger.warning("Dependencies: upstream parent #{mode} exited: #{inspect(reason)}")
+  end
+
+  # A child may keep another `:parent_of` parent after this edge is removed
+  # (re-parenting adds the new edge, then drops the old one). Detaching
+  # upstream would then clear the child's *new* container, so first re-point it
+  # at a remaining linkable parent; only when none takes the link is the child
+  # detached from the removed parent.
+  defp unlink_or_relink(child, removed_parent) do
+    case remaining_linkable_parents(child, removed_parent) do
+      [] ->
+        Trackers.unlink_parent(child, removed_parent.tracker_ref)
+
+      remaining ->
+        if Enum.any?(remaining, &(Trackers.link_parent(child, &1.tracker_ref) == :ok)) do
+          :ok
+        else
+          Trackers.unlink_parent(child, removed_parent.tracker_ref)
+        end
+    end
+  end
+
+  defp remaining_linkable_parents(child, removed_parent) do
+    parent_ids =
+      Dependency
+      |> Ash.Query.filter(type == :parent_of and to_issue_id == ^child.id)
+      |> Ash.read!()
+      |> Enum.map(& &1.from_issue_id)
+      |> Enum.reject(&(&1 == removed_parent.id))
+
+    Issue
+    |> Ash.Query.filter(id in ^parent_ids)
+    |> Ash.Query.sort(created_at: :desc)
+    |> Ash.read!()
+    |> Enum.filter(&upstream_linkable?(&1, child))
   end
 
   defp upstream_linkable?(parent, child) do

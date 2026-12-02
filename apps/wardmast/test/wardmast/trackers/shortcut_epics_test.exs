@@ -268,10 +268,11 @@ defmodule Wardmast.Trackers.ShortcutEpicsTest do
       assert_received {:req, "PUT", "/api/v3/stories/77", %{"epic_id" => nil}}
     end
 
-    test "a non-epic parent or an epic child is refused without a request" do
+    test "a non-epic parent or an epic child is :not_supported without a request" do
       stub(fn _ -> flunk("no request expected") end)
-      assert {:error, %Error{kind: :validation_failed}} = Shortcut.link_parent("77", "88")
-      assert {:error, %Error{kind: :validation_failed}} = Shortcut.link_parent("epic-1", "epic-2")
+      assert {:error, :not_supported} = Shortcut.link_parent("77", "88")
+      assert {:error, :not_supported} = Shortcut.link_parent("epic-1", "epic-2")
+      assert {:error, :not_supported} = Shortcut.unlink_parent("77", "88")
     end
 
     test "an HTTP failure is returned" do
