@@ -667,7 +667,7 @@ defmodule Wardmast.Screenshots.ConfigTest do
     end
 
     test "with deps.npm on, env may not set what the npm cache manages" do
-      for key <- ~w(NODE_PATH ARB_NODE_MODULES) do
+      for key <- ~w(NODE_PATH SCREENSHOT_NODE_MODULES) do
         assert [msg] = errors(%{"deps" => %{"npm" => true}, "env" => %{key => "/x"}})
         assert msg =~ "s.env.#{key}"
         assert msg =~ "deps.npm"
@@ -676,7 +676,7 @@ defmodule Wardmast.Screenshots.ConfigTest do
     end
 
     test "deps.env may not set what the npm seed sets itself" do
-      for key <- ~w(ARB_NPM_DIR ARB_NPM_SCRIPTS NODE_PATH ARB_NODE_MODULES) do
+      for key <- ~w(ARB_NPM_DIR ARB_NPM_SCRIPTS NODE_PATH SCREENSHOT_NODE_MODULES) do
         assert [msg] = errors(%{"deps" => %{"npm" => true, "env" => %{key => "x"}}})
         assert msg =~ "s.deps.env.#{key}"
       end

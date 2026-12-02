@@ -4,7 +4,7 @@ defmodule Wardmast.Screenshots.Capture.NpmCacheTest do
   commit's `<npm_dir>/package-lock.json`, never the head's), the seed that runs `npm ci` from it
   through the sandbox's network-on command, the cache keyed by the lockfile's hash, and how a boot
   gets it (read-only in `box.cache_dirs`, `node_modules` linked into the app's asset directory,
-  `NODE_PATH` and `ARB_NODE_MODULES` set).
+  `NODE_PATH` and `SCREENSHOT_NODE_MODULES` set).
 
   Runs under `CaptureHostSandbox` (no isolation, test support) with a stand-in `npm` on the seed's
   PATH: no host needs Node for this. The seed's real command is what runs, so the argv and the
@@ -405,10 +405,12 @@ defmodule Wardmast.Screenshots.Capture.NpmCacheTest do
       %{cache: cache, checkout: checkout}
     end
 
-    test "the cache names its node_modules in NODE_PATH and ARB_NODE_MODULES", %{cache: cache} do
+    test "the cache names its node_modules in NODE_PATH and SCREENSHOT_NODE_MODULES", %{
+      cache: cache
+    } do
       env = Map.new(cache.env)
       assert env["NODE_PATH"] == cache.node_modules
-      assert env["ARB_NODE_MODULES"] == cache.node_modules
+      assert env["SCREENSHOT_NODE_MODULES"] == cache.node_modules
       assert cache.node_modules == Path.join(cache.dir, "node_modules")
       # Every name it sets is one the config refuses in `env` (Config.npm_env_names/0).
       assert Map.keys(env) -- Wardmast.Screenshots.Config.npm_env_names() == []

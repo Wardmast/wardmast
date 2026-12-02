@@ -84,7 +84,7 @@ defmodule Wardmast.Screenshots.Config do
                ELIXIR_MAKE_CACHE_DIR RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH)
   # bd-ms5777: what the offline npm cache (`deps.npm`, `Capture.NpmCache`) sets in a boot, and what
   # its seed sets itself.
-  @npm_env ~w(NODE_PATH ARB_NODE_MODULES)
+  @npm_env ~w(NODE_PATH SCREENSHOT_NODE_MODULES)
   @npm_seed_reserved ~w(ARB_NPM_DIR ARB_NPM_SCRIPTS)
   @default_npm_dir "assets"
   @npm_dir ~r{\A(\.|[A-Za-z0-9_@][A-Za-z0-9_.@-]*(/[A-Za-z0-9_@][A-Za-z0-9_.@-]*)*)\z}

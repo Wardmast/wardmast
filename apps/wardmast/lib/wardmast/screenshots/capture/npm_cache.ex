@@ -56,7 +56,7 @@ defmodule Wardmast.Screenshots.Capture.NpmCache do
 
   ## What a boot gets
 
-  The cache directory read-only (`box.cache_dirs`), `NODE_PATH` and `ARB_NODE_MODULES` naming its
+  The cache directory read-only (`box.cache_dirs`), `NODE_PATH` and `SCREENSHOT_NODE_MODULES` naming its
   `node_modules` (which `env` may not set while `deps.npm` is on, `Config.npm_env_names/0`), and
   `<checkout>/<npm_dir>/node_modules` linked to it (`link/2`) where an asset build looks for it.
   The cache is never written by a boot, so a tool that keeps a cache inside `node_modules` (a
@@ -92,7 +92,7 @@ defmodule Wardmast.Screenshots.Capture.NpmCache do
   @probe_timeout_ms 60_000
   @keep_days 14
   # What the seed sets itself: a config value for one of these is dropped, not applied.
-  @host_env ~w(PATH HOME LANG TMPDIR ARB_NPM_DIR ARB_NPM_SCRIPTS NODE_PATH ARB_NODE_MODULES) ++
+  @host_env ~w(PATH HOME LANG TMPDIR ARB_NPM_DIR ARB_NPM_SCRIPTS NODE_PATH SCREENSHOT_NODE_MODULES) ++
               SeedKit.proxy_env_names()
 
   @seed_script """
@@ -492,7 +492,7 @@ defmodule Wardmast.Screenshots.Capture.NpmCache do
       dir: dir,
       node_modules: node_modules,
       npm_dir: npm_dir,
-      env: [{"NODE_PATH", node_modules}, {"ARB_NODE_MODULES", node_modules}]
+      env: [{"NODE_PATH", node_modules}, {"SCREENSHOT_NODE_MODULES", node_modules}]
     }
   end
 
