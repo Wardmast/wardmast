@@ -82,6 +82,12 @@ defmodule Wardmast.Screenshots.Config do
   @seed_reserved ~w(PATH HOME LANG TMPDIR MIX_ENV ARB_NEED_HEX ARB_NEED_REBAR)
   @deps_env ~w(MIX_DEPS_PATH MIX_HOME HEX_HOME HEX_OFFLINE MIX_ESBUILD_PATH MIX_TAILWIND_PATH
                ELIXIR_MAKE_CACHE_DIR RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH)
+  # bd-ms5777: what the offline npm cache (`deps.npm`, `Capture.NpmCache`) sets in a boot, and what
+  # its seed sets itself.
+  @npm_env ~w(NODE_PATH ARB_NODE_MODULES)
+  @npm_seed_reserved ~w(ARB_NPM_DIR ARB_NPM_SCRIPTS)
+  @default_npm_dir "assets"
+  @npm_dir ~r{\A(\.|[A-Za-z0-9_@][A-Za-z0-9_.@-]*(/[A-Za-z0-9_@][A-Za-z0-9_.@-]*)*)\z}
 
   defstruct ui_paths: [],
             ignore_paths: [],
@@ -296,6 +302,10 @@ defmodule Wardmast.Screenshots.Config do
   @doc "The variables the offline deps cache (`deps.mix`) sets in every boot's environment."
   @spec deps_env_names() :: [String.t()]
   def deps_env_names, do: @deps_env
+
+  @doc "The variables the offline npm cache (`deps.npm`) sets in every boot's environment."
+  @spec npm_env_names() :: [String.t()]
+  def npm_env_names, do: @npm_env
 
   # ── ui_paths matching ───────────────────────────────────────────────────
 
@@ -1175,17 +1185,42 @@ defmodule Wardmast.Screenshots.Config do
 
   defp deps(%{} = v, label),
     do:
-      unknown_keys(v, ~w(mix mix_env env), label) ++
+      unknown_keys(v, ~w(mix mix_env env npm npm_dir npm_scripts), label) ++
         check(v, "mix", label, &is_boolean/1, "must be a boolean") ++
+        npm(v, label) ++
         check(
           v,
           "mix_env",
           label,
           &(is_binary(&1) and Regex.match?(@mix_env, &1)),
           "must be a Mix environment name (lowercase letters, digits and _)"
-        ) ++ deps_env(Map.get(v, "env", %{}), "#{label}.env")
+        ) ++ deps_env(Map.get(v, "env", %{}), "#{label}.env", Map.get(v, "npm") == true)
 
   defp deps(_v, label), do: ["#{label} must be a map"]
+
+  # bd-ms5777: `npm` (the cache is on), `npm_dir` (where its package.json and package-lock.json
+  # are, relative to the repo root; default "assets"), `npm_scripts` (run the packages' lifecycle
+  # scripts during the seed; default off). The last two mean nothing without the first.
+  defp npm(v, label) do
+    check(v, "npm", label, &is_boolean/1, "must be a boolean") ++
+      check(
+        v,
+        "npm_dir",
+        label,
+        &(is_binary(&1) and Regex.match?(@npm_dir, &1) and ".." not in Path.split(&1)),
+        "must be a relative directory inside the repo (e.g. \"assets\"), no \"..\" or empty parts"
+      ) ++
+      check(v, "npm_scripts", label, &is_boolean/1, "must be a boolean") ++
+      npm_needed(v, label)
+  end
+
+  defp npm_needed(%{"npm" => true}, _label), do: []
+
+  defp npm_needed(v, label) do
+    for key <- ~w(npm_dir npm_scripts), Map.has_key?(v, key) do
+      "#{label}.#{key} needs deps.npm: true (the offline npm cache is off)"
+    end
+  end
 
   # A cache compiled under one env is no use to a boot of another.
   defp mix_env_conflict(%{"mix_env" => seed}, label, %{"env" => %{"MIX_ENV" => boot}})
@@ -1198,23 +1233,31 @@ defmodule Wardmast.Screenshots.Config do
   # config's literal values and nothing else: no placeholder (there is no boot to render it for),
   # no credential the server scrubs from worker environments (`env/2`), nothing the seed or the
   # cache sets itself.
-  defp deps_env(%{} = env, label) do
+  defp deps_env(%{} = env, label, npm?) do
     env(env, label) ++
       for {k, v} <- Enum.sort(env),
           is_binary(k),
           is_binary(v),
-          error <- deps_env_pair(k, v, label),
+          error <- deps_env_pair(k, v, label, npm?),
           do: error
   end
 
-  defp deps_env(_v, label), do: ["#{label} must be a map of strings"]
+  defp deps_env(_v, label, _npm?), do: ["#{label} must be a map of strings"]
 
-  defp deps_env_pair(k, v, label) do
+  defp deps_env_pair(k, v, label, npm?) do
     reserved =
       cond do
-        k == "MIX_ENV" -> ["#{label}.#{k} is set by deps.mix_env"]
-        k in @seed_reserved or k in @deps_env -> ["#{label}.#{k} is set by the seed itself"]
-        true -> []
+        k == "MIX_ENV" ->
+          ["#{label}.#{k} is set by deps.mix_env"]
+
+        k in @seed_reserved or k in @deps_env ->
+          ["#{label}.#{k} is set by the seed itself"]
+
+        npm? and (k in @npm_env or k in @npm_seed_reserved) ->
+          ["#{label}.#{k} is set by the seed itself"]
+
+        true ->
+          []
       end
 
     templated =
@@ -1245,10 +1288,28 @@ defmodule Wardmast.Screenshots.Config do
     }
   end
 
+  @doc """
+  The offline npm cache's settings (bd-ms5777): `%{dir:, scripts:}` when `deps.npm` is on (`dir`
+  the directory holding `package.json` and `package-lock.json`, default `"assets"`; `scripts`
+  whether the seed runs the packages' lifecycle scripts, default `false`), else `nil`.
+  """
+  @spec npm_cache(t()) :: %{dir: String.t(), scripts: boolean()} | nil
+  def npm_cache(%__MODULE__{deps: %{"npm" => true} = deps}),
+    do: %{
+      dir: Map.get(deps, "npm_dir", @default_npm_dir),
+      scripts: Map.get(deps, "npm_scripts") == true
+    }
+
+  def npm_cache(%__MODULE__{}), do: nil
+
   # With the deps cache on, these point at it; a hand-set value would quietly undo that.
-  defp deps_managed_env(%{} = env, label, %{"deps" => %{"mix" => true}}) do
-    for key <- Enum.sort(Map.keys(env)), key in @deps_env do
-      "#{label}.#{key} is set by the offline deps cache (deps.mix); remove it from env"
+  defp deps_managed_env(%{} = env, label, %{"deps" => %{} = deps}) do
+    managed =
+      if(deps["mix"] == true, do: Enum.map(@deps_env, &{&1, "deps.mix"}), else: []) ++
+        if deps["npm"] == true, do: Enum.map(@npm_env, &{&1, "deps.npm"}), else: []
+
+    for key <- Enum.sort(Map.keys(env)), {^key, flag} <- managed do
+      "#{label}.#{key} is set by the offline deps cache (#{flag}); remove it from env"
     end
   end
 

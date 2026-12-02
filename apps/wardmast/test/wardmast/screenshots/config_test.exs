@@ -518,9 +518,55 @@ defmodule Wardmast.Screenshots.ConfigTest do
       assert [] = errors(%{"deps" => %{"mix" => false}})
       assert [] = errors(%{"deps" => %{}})
       assert [_] = errors(%{"deps" => %{"mix" => "yes"}})
-      assert [msg] = errors(%{"deps" => %{"npm" => true}})
-      assert msg =~ "s.deps has unknown key(s) npm"
+      assert [msg] = errors(%{"deps" => %{"pnpm" => true}})
+      assert msg =~ "s.deps has unknown key(s) pnpm"
       assert [_] = errors(%{"deps" => true})
+    end
+
+    # bd-ms5777: the offline npm cache (`Capture.NpmCache`).
+    test "deps.npm, deps.npm_dir and deps.npm_scripts configure the offline node_modules" do
+      assert [] = errors(%{"deps" => %{"npm" => true}})
+      assert [] = errors(%{"deps" => %{"npm" => true, "npm_dir" => "assets"}})
+      assert [] = errors(%{"deps" => %{"npm" => true, "npm_dir" => "apps/web/assets"}})
+      assert [] = errors(%{"deps" => %{"npm" => true, "npm_dir" => "."}})
+      assert [] = errors(%{"deps" => %{"npm" => true, "npm_scripts" => true}})
+      assert [] = errors(%{"deps" => %{"mix" => true, "npm" => true}})
+      assert [_] = errors(%{"deps" => %{"npm" => "yes"}})
+      assert [_] = errors(%{"deps" => %{"npm" => true, "npm_scripts" => "yes"}})
+    end
+
+    test "deps.npm_dir is a relative path inside the checkout, and needs deps.npm" do
+      for bad <- ["/etc", "../x", "assets/../../x", "a//b", "", "assets/", "a b", 5] do
+        assert [msg] = errors(%{"deps" => %{"npm" => true, "npm_dir" => bad}})
+        assert msg =~ "s.deps.npm_dir"
+      end
+
+      assert [msg] = errors(%{"deps" => %{"npm_dir" => "assets"}})
+      assert msg =~ "deps.npm_dir"
+      assert msg =~ "deps.npm"
+      assert [msg] = errors(%{"deps" => %{"npm_scripts" => true}})
+      assert msg =~ "deps.npm_scripts"
+      assert [] = errors(%{"deps" => %{"npm" => false}})
+    end
+
+    test "npm_cache/1: the directory and the lifecycle-scripts switch, nil when off" do
+      workspace = fn deps ->
+        ws(%{"repos" => %{"app" => %{"screenshots" => Map.put(@minimal, "deps", deps)}}})
+      end
+
+      assert {:ok, c} = Config.resolve(workspace.(%{"npm" => true}), "app")
+      assert Config.npm_cache(c) == %{dir: "assets", scripts: false}
+
+      assert {:ok, c} =
+               Config.resolve(
+                 workspace.(%{"npm" => true, "npm_dir" => "web/assets", "npm_scripts" => true}),
+                 "app"
+               )
+
+      assert Config.npm_cache(c) == %{dir: "web/assets", scripts: true}
+
+      assert {:ok, c} = Config.resolve(workspace.(%{"mix" => true}), "app")
+      assert Config.npm_cache(c) == nil
     end
 
     # bd-ur1zty: the seed (MIX_ENV=dev, an empty environment) could not compile an app whose
@@ -617,6 +663,22 @@ defmodule Wardmast.Screenshots.ConfigTest do
         assert [msg] = errors(%{"deps" => %{"mix" => true}, "env" => %{key => "/x"}})
         assert msg =~ "s.env.#{key}"
         assert [] = errors(%{"env" => %{key => "/x"}})
+      end
+    end
+
+    test "with deps.npm on, env may not set what the npm cache manages" do
+      for key <- ~w(NODE_PATH ARB_NODE_MODULES) do
+        assert [msg] = errors(%{"deps" => %{"npm" => true}, "env" => %{key => "/x"}})
+        assert msg =~ "s.env.#{key}"
+        assert msg =~ "deps.npm"
+        assert [] = errors(%{"deps" => %{"mix" => true}, "env" => %{key => "/x"}})
+      end
+    end
+
+    test "deps.env may not set what the npm seed sets itself" do
+      for key <- ~w(ARB_NPM_DIR ARB_NPM_SCRIPTS NODE_PATH ARB_NODE_MODULES) do
+        assert [msg] = errors(%{"deps" => %{"npm" => true, "env" => %{key => "x"}}})
+        assert msg =~ "s.deps.env.#{key}"
       end
     end
   end
