@@ -312,6 +312,83 @@ defmodule Wardmast.Usage.ClaudeSessionFile do
     end
   end
 
+  @default_context_window 200_000
+  @long_context_window 1_000_000
+
+  @doc """
+  Context-window pressure and compaction events for the live HUD.
+
+  Returns `{:ok, %{context_tokens, context_window, compactions}}`:
+
+    * `context_tokens` — the prompt size of the *latest* assistant turn
+      (input + cache read + cache creation), or `nil` when the file has none.
+      The newest turn is what is in the window now, so unlike `read_totals/2`
+      this is not a sum.
+    * `context_window` — 1M for a `[1m]` model, otherwise 200k.
+    * `compactions` — the number of `compact_boundary` system lines.
+
+  Malformed lines are skipped. `{:error, reason}` when the file can't be read.
+  """
+  @spec read_context(String.t()) ::
+          {:ok,
+           %{
+             context_tokens: non_neg_integer() | nil,
+             context_window: pos_integer(),
+             compactions: non_neg_integer()
+           }}
+          | {:error, term()}
+  def read_context(path) when is_binary(path) do
+    case File.open(path, [:read, :binary]) do
+      {:ok, io} ->
+        try do
+          acc =
+            io
+            |> IO.binstream(:line)
+            |> Enum.reduce(%{tokens: nil, model: nil, compactions: 0}, &absorb_context/2)
+
+          {:ok,
+           %{
+             context_tokens: acc.tokens,
+             context_window: context_window(acc.model),
+             compactions: acc.compactions
+           }}
+        after
+          File.close(io)
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp absorb_context(line, acc) do
+    case decode(line) do
+      {:ok, %{"type" => "system", "subtype" => "compact_boundary"}} ->
+        %{acc | compactions: acc.compactions + 1}
+
+      {:ok, %{"type" => "assistant", "message" => %{"usage" => usage} = msg}}
+      when is_map(usage) ->
+        %{acc | tokens: context_size(usage), model: Map.get(msg, "model") || acc.model}
+
+      _ ->
+        acc
+    end
+  end
+
+  defp context_size(usage) do
+    Enum.sum(
+      for key <- ~w(input_tokens cache_read_input_tokens cache_creation_input_tokens),
+          is_integer(usage[key]),
+          do: usage[key]
+    )
+  end
+
+  defp context_window(model) when is_binary(model) do
+    if String.contains?(model, "[1m]"), do: @long_context_window, else: @default_context_window
+  end
+
+  defp context_window(_model), do: @default_context_window
+
   @doc """
   Convenience: `locate/2` then `read_totals/2`. Returns `{:ok, totals}`,
   `:not_found`, or `{:error, reason}`. `opts` are passed through to

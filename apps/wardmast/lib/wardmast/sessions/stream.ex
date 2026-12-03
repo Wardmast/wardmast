@@ -780,8 +780,8 @@ defmodule Wardmast.Sessions.Stream do
     state = %{state | usage_task_ref: nil}
 
     case result do
-      {:ok, totals} ->
-        publish_usage(state, totals)
+      {:ok, totals, context} ->
+        publish_usage(state, totals, context)
         {:noreply, state}
 
       _ ->
@@ -1504,7 +1504,10 @@ defmodule Wardmast.Sessions.Stream do
       stat ->
         %Task{ref: ref} =
           Task.Supervisor.async_nolink(Wardmast.TaskSupervisor, fn ->
-            ClaudeSessionFile.read_totals(path, session_id: provider_session_id)
+            with {:ok, totals} <-
+                   ClaudeSessionFile.read_totals(path, session_id: provider_session_id) do
+              {:ok, totals, read_context(path)}
+            end
           end)
 
         %{state | usage_task_ref: ref, usage_file_stat: stat}
@@ -1518,8 +1521,21 @@ defmodule Wardmast.Sessions.Stream do
     end
   end
 
-  defp publish_usage(state, totals) do
+  # Context pressure and compaction count ride the same event (HC T13). A
+  # failed context read must not suppress the cost figure, so it degrades to
+  # no context fields rather than an error.
+  defp read_context(path) do
+    case ClaudeSessionFile.read_context(path) do
+      {:ok, context} -> context
+      _ -> %{context_tokens: nil, context_window: nil, compactions: 0}
+    end
+  end
+
+  defp publish_usage(state, totals, context) do
     Sessions.broadcast_usage(state.id, %{
+      context_tokens: context.context_tokens,
+      context_window: context.context_window,
+      compactions: context.compactions,
       tokens_in: totals.tokens_in,
       tokens_out: totals.tokens_out,
       cache_creation: totals.cache_creation_tokens,

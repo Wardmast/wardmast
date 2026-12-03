@@ -348,6 +348,7 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGateTest do
       assert ScreenshotGate.classify(boot.("after", :setup)) == :change
       assert ScreenshotGate.classify(boot.("before", :start)) == :infrastructure
       assert ScreenshotGate.classify(boot.("after", :services)) == :infrastructure
+      assert ScreenshotGate.classify(boot.("after", :unstable)) == :infrastructure
       # No detail to tell by: not the change's to answer for.
       assert ScreenshotGate.classify(Failure.new(:boot_failed, "m", role: "after")) ==
                :infrastructure

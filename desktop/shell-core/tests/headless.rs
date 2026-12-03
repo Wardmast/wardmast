@@ -204,3 +204,35 @@ fn the_default_single_instance_socket_lives_in_the_app_runtime_dir() {
     sh.expect_line("quit stopped");
     assert!(sh.child.wait().unwrap().success());
 }
+
+#[test]
+fn unreachable_keychain_surfaces_boot_failure_without_starting_release() {
+    let dir = workdir("keychain-unavail");
+    let home = dir.join("home");
+    let data = dir.join("data");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut sh = Shell::launch(
+        &dir,
+        &[
+            ("HOME", home.to_str().unwrap()),
+            ("SHELL_DATA_HOME", data.to_str().unwrap()),
+            ("SHELL_KEYCHAIN", "1"),
+            ("PATH", ""),
+            ("WARDMAST_CLOAK_KEY_REF", ""),
+            ("SECRET_KEY_BASE_REF", ""),
+        ],
+    );
+    let l = sh.expect_line("boot-failed ");
+    assert!(
+        l.contains("keychain") || l.contains("Secret Service"),
+        "expected clear keychain message, got: {l}"
+    );
+    assert!(
+        log(&dir).is_empty(),
+        "release must not be started or boot-looped when keychain is unreachable: {:?}",
+        log(&dir)
+    );
+    sh.send("quit");
+    sh.expect_line("quit stopped");
+    assert!(sh.child.wait().unwrap().success());
+}

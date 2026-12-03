@@ -87,6 +87,7 @@ defmodule Wardmast.Screenshots.Capture do
             status: :ok,
             file: String.t(),
             name: String.t(),
+            scan: :clean,
             sha256: String.t(),
             bytes: non_neg_integer()
           }
@@ -536,7 +537,7 @@ defmodule Wardmast.Screenshots.Capture do
   # and never the body. With a `login` the marker is not probed here (anonymously it could only
   # be a redirect to sign-in): the shooter checks it in the logged-in session, after login and
   # `post_login_path`, before the shot (bd-ckriya; see `Safety.probe_marker/3`), and its refusal
-  # arrives from `shoot_one/4` as the same `:fixture_marker_mismatch`.
+  # arrives from `shoot_one/5` as the same `:fixture_marker_mismatch`.
   defp probe_fixture(st, spec, target) do
     reach = if target.app, do: st.sandbox.reach(target.app), else: []
 
@@ -638,7 +639,7 @@ defmodule Wardmast.Screenshots.Capture do
     with :ok <- recheck_ready(st, spec, target) do
       Enum.reduce_while(group, {:ok, %{}}, fn entry, {:ok, acc} ->
         with :ok <- check_budget(st),
-             {:ok, outcome} <- shoot_one(st, spec, target, entry) do
+             {:ok, outcome} <- shoot_one(st, spec, target, entry, acc == %{}) do
           {:cont, {:ok, Map.put(acc, key(entry), outcome)}}
         else
           {:error, _} = error -> {:halt, error}
@@ -689,6 +690,28 @@ defmodule Wardmast.Screenshots.Capture do
       log
     end
   end
+
+  # The side's first goto died at the connection level and the host probe finds the socket closed: the
+  # server the ready probe saw is gone, so this is an unstable boot, not a browser problem.
+  defp unstable_server(%{server_log: log} = failure, reason, role, true) when is_binary(log) do
+    if transport_failure?(reason) and
+         log =~ ~r/--- host probe ---.*(socket closed|econnrefused|connection refused)/is do
+      Failure.new(
+        :boot_failed,
+        "the app was reachable at the #{describe_role(role)} during boot but its server was gone " <>
+          "before the first page load (socket closed): an unstable server; a setup or seed step " <>
+          "may be briefly binding the port. Browser: #{failure.message}",
+        role: role,
+        shot: failure.shot,
+        detail: %{phase: :unstable, output: failure.detail},
+        server_log: log
+      )
+    else
+      failure
+    end
+  end
+
+  defp unstable_server(failure, _reason, _role, _first?), do: failure
 
   defp host_probe(st, spec, target, probe_path) do
     if Code.ensure_loaded?(st.booter) and function_exported?(st.booter, :diagnose, 3) do
@@ -741,7 +764,7 @@ defmodule Wardmast.Screenshots.Capture do
     :exit, _ -> default
   end
 
-  defp shoot_one(st, spec, target, entry) do
+  defp shoot_one(st, spec, target, entry, first?) do
     role = spec.role
     path = if role == "before", do: entry.before_path || entry.path, else: entry.path
     name = "#{entry.id}__#{entry.viewport}-#{entry.theme}__#{role}.png"
@@ -772,23 +795,29 @@ defmodule Wardmast.Screenshots.Capture do
     try do
       st.shooter
       |> call_shooter(shot)
-      |> shot_outcome(st, spec, target, {out_file, name, role, entry, path})
+      |> shot_outcome(st, spec, target, {out_file, name, role, entry, path, first?})
     after
       File.rm_rf(scratch)
     end
   end
 
-  defp shot_outcome(:ok, st, _spec, _target, {out_file, name, role, entry, _path}) do
+  defp shot_outcome(:ok, st, _spec, _target, {out_file, name, role, entry, _path, _first}) do
     # No page text reported: nothing was scanned, so nothing is trusted.
     scanned(st, :unscanned, out_file, name, role, entry)
   end
 
-  defp shot_outcome({:ok, %{text: texts}}, st, _spec, _target, {out_file, name, role, entry, _})
+  defp shot_outcome(
+         {:ok, %{text: texts}},
+         st,
+         _spec,
+         _target,
+         {out_file, name, role, entry, _, _}
+       )
        when is_list(texts) do
     scanned(st, texts, out_file, name, role, entry)
   end
 
-  defp shot_outcome({:error, reason}, st, spec, target, {_out, _name, role, entry, path}) do
+  defp shot_outcome({:error, reason}, st, spec, target, {_out, _name, role, entry, path, first?}) do
     case reason do
       {:http_status, 404} ->
         {:ok, :absent}
@@ -801,7 +830,8 @@ defmodule Wardmast.Screenshots.Capture do
 
       reason ->
         failure = shot_failure(reason, role, entry, path)
-        {:error, %{failure | server_log: failure_log(st, spec, target, reason, path)}}
+        log = failure_log(st, spec, target, reason, path)
+        {:error, unstable_server(%{failure | server_log: log}, reason, role, first?)}
     end
   end
 
@@ -847,6 +877,7 @@ defmodule Wardmast.Screenshots.Capture do
             status: :ok,
             file: file,
             name: name,
+            scan: :clean,
             sha256: :crypto.hash(:sha256, data) |> Base.encode16(case: :lower),
             bytes: byte_size(data)
           }}}
@@ -974,12 +1005,18 @@ defmodule Wardmast.Screenshots.Capture do
   defp poster_side(%{status: :ok, name: name, file: file}),
     do: %{name: name, data: File.read!(file)}
 
-  defp poster_side(%{status: :absent, reason: reason}), do: {:text, reason}
+  defp poster_side(side), do: {:text, side_text(side)}
 
-  defp poster_side(%{status: :redirected} = side), do: {:text, redirect_text(side)}
+  @doc """
+  The text a side that has no image shows in the PR table: why it is absent, where it redirected
+  to, or that the data-safety scan withheld it.
+  """
+  @spec side_text(side()) :: String.t()
+  def side_text(%{status: :absent, reason: reason}), do: reason
+  def side_text(%{status: :redirected} = side), do: redirect_text(side)
 
-  defp poster_side(%{status: :withheld, rule: rule}),
-    do: {:text, "withheld by the data-safety scan: #{rule}"}
+  def side_text(%{status: :withheld, rule: rule}),
+    do: "withheld by the data-safety scan: #{rule}"
 
   # ── budget and recording ────────────────────────────────────────────────
 
@@ -1046,6 +1083,7 @@ defmodule Wardmast.Screenshots.Capture do
     do: %{
       "status" => "ok",
       "file" => Path.basename(s.file),
+      "scan" => "clean",
       "sha256" => s.sha256,
       "bytes" => s.bytes
     }

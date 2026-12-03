@@ -87,7 +87,9 @@ impl fmt::Display for CredentialError {
             CredentialError::Unavailable { item } => write!(
                 f,
                 "the OS keychain is not reachable for item {item} (macOS: `security`; Linux: \
-                 `secret-tool` and a running Secret Service)"
+                 `secret-tool` and a running Secret Service such as GNOME Keyring or KWallet). \
+                 Install `libsecret-tools` and unlock/start your Secret Service, or set \
+                 WARDMAST_CLOAK_KEY_REF and SECRET_KEY_BASE_REF, then try again"
             ),
             CredentialError::StoreFailed { item } => {
                 write!(f, "could not store keychain item {item}")
@@ -243,13 +245,39 @@ pub fn prepare_with(
     random: &dyn Fn(usize) -> std::io::Result<Vec<u8>>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<(String, String)> {
+    match prepare_checked_with(store, data_dir, random, env) {
+        Ok(vars) => vars,
+        Err(e) => {
+            eprintln!("arbiter-shell: {e}");
+            ref_env()
+        }
+    }
+}
+
+/// Like [`prepare`], returning the `CredentialError` so the supervisor can
+/// surface a boot failure immediately instead of boot-looping the release.
+pub fn prepare_checked(
+    store: &dyn SecretStore,
+    data_dir: &Path,
+    random: &dyn Fn(usize) -> std::io::Result<Vec<u8>>,
+) -> Result<Vec<(String, String)>, CredentialError> {
+    prepare_checked_with(store, data_dir, random, &|name| {
+        std::env::var(name).ok().filter(|v| !v.is_empty())
+    })
+}
+
+/// [`prepare_checked`] with an injectable environment lookup.
+pub fn prepare_checked_with(
+    store: &dyn SecretStore,
+    data_dir: &Path,
+    random: &dyn Fn(usize) -> std::io::Result<Vec<u8>>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<(String, String)>, CredentialError> {
     if env(CLOAK_REF_ENV).is_some() && env(SECRET_KEY_BASE_REF_ENV).is_some() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    if let Err(e) = ensure(store, data_dir, random) {
-        eprintln!("arbiter-shell: {e}");
-    }
-    ref_env()
+    ensure(store, data_dir, random)?;
+    Ok(ref_env())
 }
 
 /// Random bytes from the OS (`/dev/urandom`); the shell is unix-only for now.
@@ -478,6 +506,10 @@ fn classify_failure(stderr: &str) -> Option<StoreError> {
         "autolaunch",
         "org.freedesktop.secrets",
         "cannot connect",
+        "could not connect",
+        "connection refused",
+        "not provided by any .service",
+        "serviceunknown",
         "no such interface",
         "dbus",
         "d-bus",
