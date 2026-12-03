@@ -148,7 +148,7 @@ defmodule Wardmast.Worker.ReviewOnlyWatchdogTest do
       Worker.start(task_id: task.id, repo: "rv/repo", workspace_id: task.workspace_id, meta: meta)
 
     :ok = Worker.advance(pid, :claude)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     # bd-741sid: an APPROVE hands the PR to the ticket's Watchdog, which
     # outlives the reviewer's run.
     on_exit(fn -> stop_watchdog(task.id) end)
@@ -507,7 +507,7 @@ defmodule Wardmast.Worker.ReviewOnlyWatchdogTest do
         Worker.start(task_id: task.id, repo: "rv/repo", workspace_id: ws.id, meta: meta)
 
       :ok = Worker.advance(pid, :claude)
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -608,7 +608,7 @@ defmodule Wardmast.Worker.ReviewOnlyWatchdogTest do
           max_ticks: 200
         )
 
-      on_exit(fn -> if Process.alive?(driver_pid), do: GenServer.stop(driver_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(driver_pid, :normal) end)
 
       send(worker_pid, {:__claude_session_done__, "arb done"})
 
@@ -645,7 +645,7 @@ defmodule Wardmast.Worker.ReviewOnlyWatchdogTest do
           max_ticks: 200
         )
 
-      on_exit(fn -> if Process.alive?(driver_pid), do: GenServer.stop(driver_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(driver_pid, :normal) end)
 
       # Monitor before triggering the transition so the :DOWN message carries
       # the real exit reason — the driver can exit before a post-hoc monitor
@@ -784,7 +784,7 @@ defmodule Wardmast.Worker.ReviewOnlyWatchdogTest do
           max_ticks: 200
         )
 
-      on_exit(fn -> if Process.alive?(driver_pid), do: GenServer.stop(driver_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(driver_pid, :normal) end)
 
       send(worker_pid, {:__claude_session_done__, "arb done"})
 
@@ -873,7 +873,7 @@ defmodule Wardmast.Worker.ReviewOnlyWatchdogTest do
           max_ticks: 400
         )
 
-      on_exit(fn -> if Process.alive?(driver_pid), do: GenServer.stop(driver_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(driver_pid, :normal) end)
 
       # Monitor before sending so we never miss the :DOWN.
       ref = Process.monitor(driver_pid)
@@ -959,7 +959,7 @@ defmodule Wardmast.Worker.ReviewOnlyWatchdogTest do
       {:ok, reloaded} = Ash.get(Issue, task.id)
       assert reloaded.state == :active
 
-      if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal)
+      Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal)
     end
 
     test "auto_merge:false workspace: APPROVE escalates the parked PR to the coordinator inbox (bd-b4pwxa)" do
@@ -1004,7 +1004,7 @@ defmodule Wardmast.Worker.ReviewOnlyWatchdogTest do
 
       assert length(matching) == 1
 
-      if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal)
+      Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal)
     end
 
     test "no Watchdog spawned and complete_now used when task has no pr_ref (github workspace)" do

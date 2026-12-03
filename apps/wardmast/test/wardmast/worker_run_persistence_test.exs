@@ -23,7 +23,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     [run] = runs_for(task_id)
     assert run.state == :starting
@@ -79,8 +79,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
 
     on_exit(fn ->
       for pid <- [main, review, impl, revonly],
-          Process.alive?(pid),
-          do: GenServer.stop(pid, :normal)
+          do: Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     end)
 
     assert [%{kind: :implement}] = runs_for(main_id)
@@ -95,7 +94,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :implement)
     :ok = Worker.report(pid, :model, "claude-opus-4-8")
@@ -121,7 +120,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     # Fail the worker with no model in meta (simulates fail_now before session exit).
     :ok = Worker.advance(pid, :implement)
@@ -178,7 +177,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     cwd = System.tmp_dir!()
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     init_event =
       Jason.encode!(%{
@@ -219,7 +218,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     File.chmod!(fake, 0o755)
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     {:ok, _port} =
       ClaudeSession.start(
@@ -242,7 +241,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     test "a container spawn's image, CLI set and label version land on the row", %{tmp_dir: dir} do
       task_id = "bd-runprov-#{System.unique_integer([:positive])}"
       {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       request = %{
         image_ref: "localhost/arbiter-dev/x:abc-clifeed0123",
@@ -306,7 +305,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
         meta: %{difficulty_at_dispatch: 1}
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     [run] = runs_for(task_id)
     assert run.difficulty_at_dispatch == 1
@@ -317,7 +316,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     [run] = runs_for(task_id)
     assert run.difficulty_at_dispatch == nil
@@ -329,7 +328,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     provenance = %{
       resolved_skills: [
@@ -370,7 +369,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :implement)
     :ok = Worker.report(pid, :output_lines, ["line one", "line two"])
@@ -389,7 +388,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :implement)
     :ok = Worker.report(pid, :output_lines, ["line one", "line two"])
@@ -410,7 +409,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :run_claude)
     send(pid, {:__claude_session_done__, "arb done"})
@@ -564,7 +563,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :verify)
     :ok = Worker.fail(pid, :max_ticks_exceeded)
@@ -585,7 +584,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     {:ok, _port} =
       ClaudeSession.start(
@@ -620,7 +619,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     # Inject 600 lines directly via report/3 (same mechanism sync_session_meta
     # uses) so we don't need a subprocess fixture that produces 600+ lines.
@@ -643,7 +642,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     cwd = System.tmp_dir!()
 
@@ -691,7 +690,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :claude)
 
@@ -721,7 +720,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :implement)
     :ok = Worker.complete(pid, :done)
@@ -772,7 +771,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     init_event =
       Jason.encode!(%{
@@ -822,7 +821,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     end)
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     {:ok, _port} =
       ClaudeSession.start(
@@ -856,7 +855,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     end)
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     {:ok, _port} =
       ClaudeSession.start(
@@ -877,7 +876,7 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     defp start_worker(prefix) do
       task_id = "bd-#{prefix}-#{System.unique_integer([:positive])}"
       {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-runs")
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       {task_id, pid}
     end
 

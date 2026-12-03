@@ -149,7 +149,7 @@ defmodule Wardmast.Workflows.MergedPRFinalizerTest do
   # `:working` — a genuinely active worker.
   #
   # Supervised by the test, `:temporary`, rather than linked with an `on_exit`
-  # `if Process.alive?(pid), do: GenServer.stop(pid)`: a task's `:close`
+  # `Wardmast.Test.ProcessCleanup.stop(pid)`: a task's `:close`
   # after-action reaps the worker (see below), and the test process's exit takes
   # a linked one down with it, so that check-then-stop raced both and failed
   # the test in teardown with "no process".

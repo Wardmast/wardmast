@@ -3233,7 +3233,7 @@ defmodule Wardmast.Workflows.ReviewPatrolTest do
       )
 
     Req.Test.allow(@stub_name, self(), pid)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal, 5_000) end)
     {pid, name}
   end
 

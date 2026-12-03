@@ -43,7 +43,7 @@ defmodule Wardmast.Worker.WorkerEnvE2ETest do
     {:ok, task} = Ash.create(Issue, %{title: "e2e", workspace_id: ws.id})
 
     {:ok, pid} = Worker.start(task_id: task.id, repo: "arbiter")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     cwd = System.tmp_dir!()
 
@@ -72,7 +72,7 @@ defmodule Wardmast.Worker.WorkerEnvE2ETest do
     {:ok, task} = Ash.create(Issue, %{title: "e2e-env-pairs", workspace_id: ws.id})
 
     {:ok, pid} = Worker.start(task_id: task.id, repo: "arbiter")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     {:ok, _port} =
       ClaudeSession.start(
@@ -137,7 +137,7 @@ defmodule Wardmast.Worker.WorkerEnvE2ETest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
 
       # A fixture argv has no prompt slot to splice the nudge into, so the

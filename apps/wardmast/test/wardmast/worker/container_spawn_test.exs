@@ -1721,7 +1721,7 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
       {:ok, pid} =
         Worker.start(task_id: "bd-p7bad-#{System.unique_integer([:positive])}", repo: "arbiter")
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       assert {:error, {:not_a_private_clone, _, _}} =
                ClaudeSession.start(
@@ -1749,7 +1749,7 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
             meta: %{role: :implementer, revise_source: unquote(pass)}
           )
 
-        on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+        on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
         assert {:error,
                 {:not_a_private_clone, ^linked,
@@ -1784,7 +1784,7 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
       {:ok, pid} =
         Worker.start(task_id: "bd-p7bwrap-#{System.unique_integer([:positive])}", repo: "arbiter")
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       assert {:ok, _port} =
                ClaudeSession.start(

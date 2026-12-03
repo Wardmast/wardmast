@@ -281,7 +281,7 @@ defmodule Wardmast.Worker.ReviewGateInterruptedReviewerTest do
         }
       )
 
-    on_exit(fn -> if Process.alive?(author), do: GenServer.stop(author, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(author, :normal) end)
     :ok = Worker.advance(author, :claude)
     send(author, {:__claude_session_done__, "arb done"})
 

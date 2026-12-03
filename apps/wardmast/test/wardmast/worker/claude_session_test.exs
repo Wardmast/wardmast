@@ -17,7 +17,7 @@ defmodule Wardmast.Worker.ClaudeSessionTest do
       Worker.start(Keyword.merge([task_id: task_id, repo: "arbiter"], extra_opts))
 
     on_exit(fn ->
-      if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+      Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     end)
 
     {pid, task_id}

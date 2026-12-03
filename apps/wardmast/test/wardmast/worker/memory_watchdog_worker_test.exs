@@ -30,7 +30,7 @@ defmodule Wardmast.Worker.MemoryWatchdogWorkerTest do
   defp run_agent(command) do
     task_id = "bd-memwd-#{System.unique_integer([:positive])}"
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-memwd")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
 
     {:ok, port} =

@@ -157,7 +157,7 @@ defmodule Wardmast.Worker.DivergedPushEscalationTest do
     }
 
     {:ok, pid} = Worker.start(task_id: task.id, repo: "widget", workspace_id: ws.id, meta: meta)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
 
     stub(fn conn -> conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{}) end)

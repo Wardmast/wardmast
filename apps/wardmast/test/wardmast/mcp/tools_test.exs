@@ -4156,7 +4156,7 @@ defmodule Wardmast.MCP.ToolsTest do
           fix_pass_dispatcher: StubFixPassDispatcher
         )
 
-      on_exit(fn -> Process.alive?(watchdog_pid) && GenServer.stop(watchdog_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(watchdog_pid, :normal) end)
 
       wait_until(fn -> StubFixPassDispatcher.call_count() >= 1 end)
       Process.sleep(60)
@@ -4192,7 +4192,7 @@ defmodule Wardmast.MCP.ToolsTest do
           conflict_resolver: RefusingConflictResolver
         )
 
-      on_exit(fn -> Process.alive?(watchdog_pid) && GenServer.stop(watchdog_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(watchdog_pid, :normal) end)
 
       assert_receive {:conflict_resolve_called, _}, 1_000
       assert_receive {:conflict_escalated, _}, 1_000
@@ -4218,7 +4218,7 @@ defmodule Wardmast.MCP.ToolsTest do
           initial_delay_ms: 600_000
         )
 
-      on_exit(fn -> Process.alive?(watchdog_pid) && GenServer.stop(watchdog_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(watchdog_pid, :normal) end)
 
       assert {:error, {:conflict, msg}} =
                Tools.queue_retry_auto_resolve(ctx.coordinator, %{"task_id" => ctx.task.id})
@@ -4503,7 +4503,7 @@ defmodule Wardmast.MCP.ToolsTest do
           meta: %{role: :reviewer, reviews: task.id}
         )
 
-      on_exit(fn -> Process.alive?(reviewer) && GenServer.stop(reviewer, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(reviewer, :normal) end)
 
       assert {:ok, snap} = Tools.worker_show(ctx.coordinator, %{"task_id" => task.id})
       assert snap.resumable == false
@@ -6194,8 +6194,8 @@ defmodule Wardmast.MCP.ToolsTest do
         )
 
       on_exit(fn ->
-        Process.alive?(primary) && GenServer.stop(primary, :normal)
-        Process.alive?(fixpass) && GenServer.stop(fixpass, :normal)
+        Wardmast.Test.ProcessCleanup.stop(primary, :normal)
+        Wardmast.Test.ProcessCleanup.stop(fixpass, :normal)
       end)
 
       assert {:ok, %{workers: workers}} = Tools.worker_list(ctx.coordinator, %{})

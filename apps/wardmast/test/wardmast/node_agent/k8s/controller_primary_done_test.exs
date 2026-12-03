@@ -202,7 +202,7 @@ defmodule Wardmast.NodeAgent.K8s.ControllerPrimaryDoneTest do
   defp start_worker do
     task_id = "bd-k8sdone-#{System.unique_integer([:positive])}"
     {:ok, pid} = Worker.start(task_id: task_id, repo: "r")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     handle = {:remote, {"k8s-node", "run-1", :ref}}
 
     session =

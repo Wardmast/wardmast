@@ -174,7 +174,7 @@ defmodule Wardmast.Worker.WatchdogTest do
   # the check and the stop, and the `on_exit` callback then fails a test that
   # had already passed. Treat "already gone" as success.
   defp stop_quietly(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     :ok
   catch
     :exit, _reason -> :ok
