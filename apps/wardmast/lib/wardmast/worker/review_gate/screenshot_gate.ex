@@ -46,17 +46,17 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
   @worker_codes [:manifest_missing, :manifest_invalid, :route_error]
 
   @type job :: %{
-          input: map(),
-          config: Config.t(),
-          opts: keyword(),
-          plan_hash: String.t() | nil,
-          config_hash: String.t(),
           optional(:delivery) => %{
             task_id: term(),
             config: Config.t(),
             adapter: module() | nil,
             mr_ref: term()
-          }
+          },
+          input: map(),
+          config: Config.t(),
+          opts: keyword(),
+          plan_hash: String.t() | nil,
+          config_hash: String.t()
         }
   @type outcome :: Capture.run_outcome()
   @type routed ::
