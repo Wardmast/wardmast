@@ -114,7 +114,10 @@ mod tests {
         release(&r.join("bundle"), "2.2.0");
         release(&r.join("home").join("releases").join("v2.1.0"), "2.1.0");
         std::os::unix::fs::symlink(r.join("home/releases/v2.1.0"), r.join("home/current")).unwrap();
-        assert_eq!(pick(&r.join("bundle"), Some(&r.join("home"))), r.join("bundle"));
+        assert_eq!(
+            pick(&r.join("bundle"), Some(&r.join("home"))),
+            r.join("bundle")
+        );
     }
 
     #[test]
@@ -123,7 +126,10 @@ mod tests {
         release(&r.join("bundle"), "2.0.0");
         fs::create_dir_all(r.join("home")).unwrap();
         std::os::unix::fs::symlink(r.join("gone"), r.join("home/current")).unwrap();
-        assert_eq!(pick(&r.join("bundle"), Some(&r.join("home"))), r.join("bundle"));
+        assert_eq!(
+            pick(&r.join("bundle"), Some(&r.join("home"))),
+            r.join("bundle")
+        );
     }
 
     #[test]
