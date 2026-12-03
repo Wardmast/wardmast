@@ -386,4 +386,168 @@ defmodule Wardmast.Screenshots.DeliveryTest do
       assert Repo.get!(Attachment, hand.id).pruned_at == nil
     end
   end
+
+  # The production path: the gate's `plan/3` carries the delivery context, and `run/2` runs the
+  # real `Capture.run/2` (stub booter and shooter, a real git repo) and then delivers.
+  describe "wired into the review gate's capture step" do
+    alias Wardmast.Test.CaptureHostSandbox
+    alias Wardmast.Test.CaptureStubBooter
+    alias Wardmast.Test.CaptureStubShooter
+    alias Wardmast.Worker.ReviewGate.ScreenshotGate
+
+    # The stub shooter, but the image it writes is a real png (with a metadata chunk).
+    defmodule PngShooter do
+      @moduledoc false
+      @behaviour Wardmast.Screenshots.Capture.Shooter
+
+      @impl true
+      def shoot(spec) do
+        result = CaptureStubShooter.shoot(spec)
+        if match?({:ok, _}, result) or result == :ok, do: File.write!(spec.out_file, png(spec))
+        result
+      end
+
+      defp png(spec) do
+        chunk = fn type, data -> <<byte_size(data)::32, type::binary, data::binary, 0::32>> end
+
+        <<137, 80, 78, 71, 13, 10, 26, 10>> <>
+          chunk.("IHDR", <<4::32, 3::32, 8, 6, 0, 0, 0>>) <>
+          chunk.("tEXt", "Comment\0SECRET-META") <>
+          chunk.("IDAT", "px-#{spec.role}-#{spec.path}") <> chunk.("IEND", <<>>)
+      end
+    end
+
+    defp git!(dir, args) do
+      {out, 0} = System.cmd("git", ["-C", dir] ++ args, stderr_to_stdout: true)
+      String.trim(out)
+    end
+
+    setup %{tmp_dir: dir, issue: issue} do
+      repo = Path.join(dir, "repo")
+      File.mkdir_p!(Path.join(repo, "web"))
+      git!(dir, ["init", "-q", "-b", "main", repo])
+      git!(repo, ["config", "user.email", "t@example.com"])
+      git!(repo, ["config", "user.name", "t"])
+      File.write!(Path.join(repo, "web/page.txt"), "v1")
+      git!(repo, ["add", "-A"])
+      git!(repo, ["commit", "-q", "-m", "base"])
+      base = git!(repo, ["rev-parse", "HEAD"])
+      File.write!(Path.join(repo, "web/page.txt"), "v2")
+      git!(repo, ["add", "-A"])
+      git!(repo, ["commit", "-q", "-m", "head"])
+      head = git!(repo, ["rev-parse", "HEAD"])
+
+      File.mkdir_p!(Path.join(repo, ".arbiter"))
+
+      File.write!(
+        Path.join([repo, ".arbiter", "screenshots.json"]),
+        Jason.encode!(%{"version" => 1, "shots" => [%{"id" => "home", "path" => "/"}]})
+      )
+
+      state = %{
+        task_id: issue.id,
+        repo: "trib/repo",
+        worktree_path: repo,
+        base_sha: base,
+        head_sha: head,
+        pr_ref: "#7",
+        ci_adapter: FakeForge,
+        screenshot_checked: nil,
+        screenshot_plan_root: Path.join(dir, "plans")
+      }
+
+      workspace = %{
+        config: %{
+          "worker" => %{
+            "repos" => %{
+              "trib/repo" => %{
+                "screenshots" => %{"ui_paths" => ["web/**"], "start_cmd" => "true"}
+              }
+            }
+          }
+        }
+      }
+
+      on_exit(fn ->
+        File.rm_rf(Path.join(System.tmp_dir!(), "arbiter-review-screenshots/#{issue.id}"))
+      end)
+
+      {:ok, state: state, workspace: workspace, dom: ["Hello, fixture"]}
+    end
+
+    defp run_gate(state, workspace, ctx, shooter \\ PngShooter) do
+      state =
+        Map.put(state, :screenshot_opts,
+          booter: CaptureStubBooter,
+          shooter: shooter,
+          sandbox: CaptureHostSandbox,
+          ctx:
+            Map.merge(
+              %{test_pid: self(), routes: %{"before" => %{"/" => 200}, "after" => %{"/" => 200}}},
+              ctx
+            )
+        )
+
+      assert {:run, job} = ScreenshotGate.plan(state, workspace)
+      ScreenshotGate.run(job)
+    end
+
+    test "a successful capture posts its pairs and attaches every image", c do
+      assert {:ok, %{pairs: [_]}} = run_gate(c.state, c.workspace, %{dom_text: c.dom})
+
+      # Poster.post ran: one table row on the PR description, hosted images in the forge.
+      assert [{images, _}] = hosted(c.agent)
+      assert length(images) == 2
+      refute Enum.any?(images, &(&1.data =~ "SECRET-META"))
+      assert description(c.agent) =~ "https://img.test/"
+
+      # Attachments.create_capture ran once per image.
+      rows = attachments(c.issue)
+      assert length(rows) == 2
+
+      assert Enum.all?(
+               rows,
+               &(&1.source == "arbiter-capture" and &1.head_sha == c.state.head_sha)
+             )
+    end
+
+    test "a shooter that reports no page text is unscanned: nothing is uploaded or attached", c do
+      assert {:ok, %{pairs: [pair]}} = run_gate(c.state, c.workspace, %{dom_text: :none})
+      assert %{status: :withheld, rule: "scan-unavailable"} = pair.after
+
+      assert hosted(c.agent) == []
+      assert attachments(c.issue) == []
+    end
+
+    test "a page whose text trips the scan has that image withheld, never uploaded", c do
+      dom = ["contact real.person@acme-corp.io"]
+      assert {:ok, %{pairs: [pair]}} = run_gate(c.state, c.workspace, %{dom_text: dom})
+      assert %{status: :withheld} = pair.after
+
+      assert hosted(c.agent) == []
+      assert attachments(c.issue) == []
+    end
+
+    test "a capture that failed delivers nothing and the outcome is unchanged", c do
+      assert {:error, %{code: :route_error}} =
+               run_gate(c.state, c.workspace, %{
+                 routes: %{"before" => %{"/" => 200}, "after" => %{"/" => 500}}
+               })
+
+      assert hosted(c.agent) == []
+      assert attachments(c.issue) == []
+    end
+
+    test "a delivery that raises does not change the capture outcome", c do
+      state = %{c.state | ci_adapter: __MODULE__.Exploding}
+      assert {:ok, %{pairs: [_]}} = run_gate(state, c.workspace, %{dom_text: c.dom})
+    end
+
+    defmodule Exploding do
+      @moduledoc false
+      def host_images(_ref, _images, _opts), do: raise("forge exploded")
+      def get_description(_ref), do: raise("forge exploded")
+      def update_description(_ref, _body), do: raise("forge exploded")
+    end
+  end
 end

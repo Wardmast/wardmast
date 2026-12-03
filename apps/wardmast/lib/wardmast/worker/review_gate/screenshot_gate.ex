@@ -26,13 +26,17 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
   browser crash, and looping a worker over a crash is the worse mistake.
   """
 
+  require Logger
+
   alias Wardmast.Mergers
   alias Wardmast.Screenshots.Capture
   alias Wardmast.Screenshots.Capture.Failure
   alias Wardmast.Screenshots.Captures
   alias Wardmast.Screenshots.Config
+  alias Wardmast.Screenshots.Delivery
   alias Wardmast.Screenshots.PlanCheck
   alias Wardmast.Tasks.Workspace
+  alias Wardmast.Worker.ReviewCi
 
   # The line a worker prints to declare a fix with no file change (see ReviewGate's
   # `@non_file_fix_marker`): the plan file is gitignored, so adding it moves no head.
@@ -94,7 +98,9 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
           {:cached, outcome}
 
         checked ->
-          lifecycle(state, config, base, head, checked, history, default_branch(workspace, state))
+          state
+          |> lifecycle(config, base, head, checked, history, default_branch(workspace, state))
+          |> with_delivery(state, workspace, config)
       end
     else
       _ -> :skip
@@ -102,6 +108,27 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
   end
 
   def plan(_state, _workspace, _history), do: :skip
+
+  # bd-2al7ft: where a successful capture's output goes (`Screenshots.Delivery`): the PR's
+  # description (when the gate has a PR and a merger adapter for the repo) and the ticket.
+  defp with_delivery({:run, job}, state, workspace, config) do
+    adapter =
+      case ReviewCi.adapter(workspace, Map.get(state, :repo), Map.get(state, :ci_adapter)) do
+        {:ok, adapter} -> adapter
+        {:error, _} -> nil
+      end
+
+    delivery = %{
+      task_id: state.task_id,
+      config: config,
+      adapter: adapter,
+      mr_ref: Map.get(state, :pr_ref)
+    }
+
+    {:run, Map.put(job, :delivery, delivery)}
+  end
+
+  defp with_delivery(plan, _state, _workspace, _config), do: plan
 
   defp lifecycle(state, config, base, head, _checked, nil, branch),
     do: {:run, job(state, config, base, head, branch)}
@@ -202,8 +229,10 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
   cannot take the ReviewGate down with it.
   """
   @spec run(job(), (map(), keyword() -> outcome())) :: outcome()
-  def run(%{input: input, opts: opts}, capture \\ &Capture.run/2) do
-    capture.(input, opts)
+  def run(%{input: input, opts: opts} = job, capture \\ &Capture.run/2) do
+    outcome = capture.(input, opts)
+    deliver(outcome, Map.get(job, :delivery))
+    outcome
   rescue
     e ->
       {:error,
@@ -214,6 +243,33 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
     :exit, reason ->
       {:error, Failure.new(:shot_failed, "the capture exited: #{inspect(reason)}")}
   end
+
+  # bd-2al7ft: a capture that produced pairs publishes them (`Screenshots.Delivery`: the scan gate,
+  # image checks, caps, the PR table and the ticket's attachments). The outcome is the capture's
+  # alone: a delivery that fails or crashes is logged, never a capture failure.
+  defp deliver({:ok, result}, %{} = delivery) do
+    case Delivery.deliver(result, delivery) do
+      {:ok, summary} ->
+        Logger.info(
+          "ScreenshotGate #{delivery.task_id}: delivered #{inspect(Map.drop(summary, [:rejected]))}"
+        )
+
+      {:error, reason} ->
+        Logger.warning(
+          "ScreenshotGate #{delivery.task_id}: nothing delivered: #{inspect(reason)}"
+        )
+    end
+  rescue
+    e ->
+      Logger.warning(
+        "ScreenshotGate #{delivery.task_id}: delivery crashed: #{Exception.message(e)}"
+      )
+  catch
+    :exit, reason ->
+      Logger.warning("ScreenshotGate #{delivery.task_id}: delivery exited: #{inspect(reason)}")
+  end
+
+  defp deliver(_outcome, _delivery), do: :ok
 
   @doc """
   Whose a capture failure is (bd-ur1zty): `:worker` (it wrote the plan), `:change` (the change
