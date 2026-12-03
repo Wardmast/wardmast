@@ -2642,6 +2642,36 @@ defmodule Wardmast.Worker.ClaudeSession do
     {open_port(ProcessGroup.wrap(wrapped)), scope}
   end
 
+  @doc """
+  Whether opening `port_args` would place a run on a node from the calling process: a
+  remote spawn with no handle already placed for it (a re-open, e.g. a resume).
+  """
+  @spec needs_placement?(map() | nil) :: boolean()
+  def needs_placement?(%{remote: %{} = remote}), do: not match?(%{prepared: {:remote, _}}, remote)
+  def needs_placement?(_), do: false
+
+  @doc """
+  Place a re-open's run on its node WITHOUT opening it, returning `port_args` carrying the
+  placed handle (`open_scoped_port/2` then takes it as it takes a first open's). Slow (a
+  cluster node's image pull and checkout take tens of seconds), so a `Wardmast.Worker`
+  runs it in a helper process, never in a callback; `owner` is the worker, which receives
+  the handle's messages. `:resume_placement_fun` is the test seam.
+  """
+  @spec place_reopen(map(), pid()) :: {:ok, map()} | {:error, term()}
+  def place_reopen(%{remote: remote} = port_args, owner) when is_pid(owner) do
+    result =
+      case Application.get_env(:wardmast, :resume_placement_fun) do
+        fun when is_function(fun, 3) -> fun.(remote, port_args, owner)
+        _ -> place_remote(remote, port_args, owner)
+      end
+
+    case result do
+      {:ok, %{} = placed} -> {:ok, placed}
+      {:ok, handle} -> {:ok, %{port_args | remote: Map.put(remote, :prepared, handle)}}
+      {:error, _} = err -> err
+    end
+  end
+
   defp replace_remote(remote, port_args) do
     # Anything the previous container of this run left on the node is gone before
     # its exit was reported, so the same container name is free again.
