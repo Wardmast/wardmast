@@ -83,6 +83,9 @@ defmodule Wardmast.Worker.CiSync do
 
         nil
 
+      {:untested, _names} ->
+        nil
+
       _ ->
         nil
     end
@@ -106,6 +109,9 @@ defmodule Wardmast.Worker.CiSync do
   def judge_failure(pipeline, workspace, repo) do
     case judge(pipeline, workspace, repo) do
       {:red, culprits} -> {:red, culprits |> Enum.map(& &1.name) |> Enum.uniq()}
+      # A car whose failed pipeline shows no failed job tested nothing: stay red
+      # (never green-light a merge on an untested tree).
+      {:untested, _names} -> {:red, []}
       other -> other
     end
   end
@@ -128,8 +134,9 @@ defmodule Wardmast.Worker.CiSync do
       culprits != [] -> {:red, culprits}
       skipped != [] -> {:ignored, Enum.map(skipped, & &1.name)}
       # Job detail but no failed job (cancelled, skipped, runner never acquired):
-      # nothing tested the code and failed, so it is not red.
-      jobs != [] -> {:ignored, Enum.map(jobs, &to_string(Map.get(&1, :name)))}
+      # nothing tested the code and failed, so it is not target red. Only
+      # `target_hold/5` reads this; `judge_failure/3` keeps it red for the train.
+      jobs != [] -> {:untested, Enum.map(jobs, &to_string(Map.get(&1, :name)))}
       true -> {:red, []}
     end
   end

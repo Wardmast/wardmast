@@ -133,5 +133,12 @@ defmodule Wardmast.Worker.CiSyncTargetHoldTest do
       {:ok, bare} = failed(nil)
       assert {:red, []} = CiSync.judge_failure(bare, workspace(%{}), "vstim")
     end
+
+    test "a failed car whose jobs are all cancelled/skipped stays red (nothing tested the tree)" do
+      {:ok, pipeline} =
+        failed([job("compile", "test", "canceled"), job("test (1)", "test", "skipped")])
+
+      assert {:red, []} = CiSync.judge_failure(pipeline, workspace(%{}), "vstim")
+    end
   end
 end
