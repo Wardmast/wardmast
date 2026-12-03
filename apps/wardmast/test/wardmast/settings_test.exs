@@ -188,4 +188,31 @@ defmodule Wardmast.SettingsTest do
       assert {:ok, [_single_row]} = Ash.read(Wardmast.Settings.Installation)
     end
   end
+
+  describe "crash_reporting settings" do
+    test "off by default (nil/false) and install_id is nil until generated" do
+      assert Settings.crash_reporting_enabled() == nil
+      refute Settings.crash_reporting_enabled?()
+      assert Settings.crash_reporting_install_id() == nil
+    end
+
+    test "round-trips enabled flag and install_id" do
+      assert {:ok, true} = Settings.set_crash_reporting_enabled(true)
+      assert Settings.crash_reporting_enabled?()
+
+      assert {:ok, "11111111-2222-4333-8444-555555555555"} =
+               Settings.set_crash_reporting_install_id("11111111-2222-4333-8444-555555555555")
+
+      assert Settings.crash_reporting_install_id() == "11111111-2222-4333-8444-555555555555"
+
+      assert {:ok, false} = Settings.set_crash_reporting_enabled(false)
+      refute Settings.crash_reporting_enabled?()
+    end
+
+    test "rejects invalid values" do
+      assert {:error, :invalid_value} = Settings.set_crash_reporting_enabled("yes")
+      assert {:error, :invalid_value} = Settings.set_crash_reporting_install_id("")
+      assert {:error, :invalid_value} = Settings.set_crash_reporting_install_id(123)
+    end
+  end
 end
