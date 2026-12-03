@@ -2494,7 +2494,8 @@ defmodule Wardmast.Worker.ReviewGate do
         if wait.queued_polls > 0 do
           Map.merge(extra, %{
             "queued_minutes" => div(wait.queued_polls * state.ci_ctx.budget.interval_ms, 60_000),
-            "pipeline_id" => Map.get(wait, :pipeline_id)
+            "pipeline_id" => Map.get(wait, :pipeline_id),
+            "queued_state" => Map.get(wait, :queued_state)
           })
         else
           extra

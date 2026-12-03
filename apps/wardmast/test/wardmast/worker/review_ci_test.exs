@@ -449,6 +449,26 @@ defmodule Wardmast.Worker.ReviewCiTest do
       assert reason =~ "pipeline 78 (running)"
     end
 
+    test "a canceling pipeline is waited out as queued, and the label names canceling" do
+      assert ReviewCi.classify(%{head_sha: @sha, pipeline: :canceling}, @sha) == :canceling
+
+      {:wait, wait} = ReviewCi.advance(new_wait(), :canceling, nil)
+      assert wait.queued_polls == 1
+      assert wait.queued_state == "canceling"
+
+      label =
+        ReviewCi.progress_label(%{
+          sha: @sha,
+          polls: 0,
+          max_polls: 30,
+          queued_minutes: 55,
+          pipeline_id: 42,
+          queued_state: "canceling"
+        })
+
+      assert label == "waiting in the CI queue (pipeline 42, canceling 55m)"
+    end
+
     test "progress_label says the ticket is waiting in the CI queue" do
       label =
         ReviewCi.progress_label(%{
