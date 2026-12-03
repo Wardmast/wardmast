@@ -56,7 +56,7 @@ defmodule Wardmast.CrashReporting.Sanitizer do
   """
   @spec sanitize_error(term(), list(), keyword()) :: map()
   def sanitize_error(reason, stacktrace, opts \\ []) do
-    name = extract_error_name(reason)
+    name = extract_error_name(reason, collect_sensitive_strings(opts))
     backtrace = sanitize_stacktrace(stacktrace, opts)
 
     base = %{"name" => name, "backtrace" => backtrace}
@@ -136,14 +136,20 @@ defmodule Wardmast.CrashReporting.Sanitizer do
   def sanitize_frame_path(path, sensitive) when is_binary(path) do
     normalized = String.replace(path, "\\", "/")
 
+    # Greedy `.*/` cuts at the LAST known prefix, so a parent folder named
+    # `lib` or `src` never leaves its own parents in the frame. An umbrella
+    # `apps/<app>/lib/` prefix wins over a bare `lib/` inside it.
     rel =
-      case Regex.run(
-             ~r{(?:^|/)(apps/[^/]+/lib/.+|lib/.+|deps/[^/]+/.+|src/.+|test/.+)$},
-             normalized
-           ) do
-        [_, suffix] -> suffix
-        _ -> Path.basename(normalized)
-      end
+      [
+        ~r{^(?:.*/)?(apps/[^/]+/lib/.+)$},
+        ~r{^(?:.*/)?(lib/.+|deps/[^/]+/.+|src/.+|test/.+)$}
+      ]
+      |> Enum.find_value(fn re ->
+        case Regex.run(re, normalized) do
+          [_, suffix] -> suffix
+          _ -> nil
+        end
+      end) || Path.basename(normalized)
 
     if rel == "" or rel == "." or rel == ".." or contains_any?(rel, sensitive) or
          String.contains?(rel, ["~", "/Users/", "/home/"]) do
@@ -157,19 +163,40 @@ defmodule Wardmast.CrashReporting.Sanitizer do
 
   # ---- Error extraction ----------------------------------------------------
 
-  defp extract_error_name(%mod{}), do: inspect(mod)
-  defp extract_error_name({:EXIT, reason}), do: "exit:" <> safe_atom_or_kind(reason)
+  defp extract_error_name(%mod{}, sens), do: safe_module_name(mod, sens)
+  defp extract_error_name({:EXIT, reason}, sens), do: "exit:" <> safe_atom_or_kind(reason, sens)
 
-  defp extract_error_name({reason, _stack}) when is_atom(reason),
-    do: "exit:" <> Atom.to_string(reason)
+  defp extract_error_name({reason, _stack}, sens) when is_atom(reason),
+    do: "exit:" <> safe_identifier(reason, sens)
 
-  defp extract_error_name(atom) when is_atom(atom), do: "exit:" <> Atom.to_string(atom)
-  defp extract_error_name(_), do: "ErlangError"
+  defp extract_error_name(atom, sens) when is_atom(atom),
+    do: "exit:" <> safe_identifier(atom, sens)
 
-  defp safe_atom_or_kind(%mod{}), do: inspect(mod)
-  defp safe_atom_or_kind(atom) when is_atom(atom), do: Atom.to_string(atom)
-  defp safe_atom_or_kind({atom, _}) when is_atom(atom), do: Atom.to_string(atom)
-  defp safe_atom_or_kind(_), do: "error"
+  defp extract_error_name(_, _), do: "ErlangError"
+
+  defp safe_atom_or_kind(%mod{}, sens), do: safe_module_name(mod, sens)
+  defp safe_atom_or_kind(atom, sens) when is_atom(atom), do: safe_identifier(atom, sens)
+  defp safe_atom_or_kind({atom, _}, sens) when is_atom(atom), do: safe_identifier(atom, sens)
+  defp safe_atom_or_kind(_, _), do: "error"
+
+  # A runtime-built atom can carry arbitrary text: only plain identifiers
+  # (without sensitive strings) are sent; anything else becomes a generic name.
+  defp safe_identifier(atom, sens) do
+    str = Atom.to_string(atom)
+
+    if Regex.match?(~r/\A[a-z_][a-zA-Z0-9_]{0,63}[?!]?\z/, str) and not contains_any?(str, sens),
+      do: str,
+      else: "error"
+  end
+
+  defp safe_module_name(mod, sens) do
+    str = inspect(mod)
+
+    if Regex.match?(~r/\A[A-Z][A-Za-z0-9_]*(\.[A-Z][A-Za-z0-9_]*)*\z/, str) and
+         byte_size(str) <= 128 and not contains_any?(str, sens),
+       do: str,
+       else: "Exception"
+  end
 
   # Message allowlist: only exception types whose text is a fixed template built
   # from identifiers (module/function/arity/atom key). Exception.message/1 is
