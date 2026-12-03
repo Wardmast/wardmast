@@ -138,8 +138,13 @@ defmodule WardmastCli.Cmd.Tracker do
     |> Map.new()
   end
 
+  # One request runs the whole migration synchronously (a dozen-plus sequential
+  # Shortcut calls per candidate), so it must outlive the client's 10s default —
+  # a timeout after the server already migrated would discard the manifest.
+  @request_timeout_ms :timer.minutes(10)
+
   defp post(body) do
-    case Client.post("/api/tracker/migrate_epics", body) do
+    case Client.post("/api/tracker/migrate_epics", body, receive_timeout: @request_timeout_ms) do
       {:ok, doc} -> {:ok, doc}
       {:error, err} -> Output.die(err)
     end
@@ -147,7 +152,7 @@ defmodule WardmastCli.Cmd.Tracker do
 
   # A 207 (some entry failed) still carries the manifest; surface it as `:partial`.
   defp post_any(body) do
-    case Client.post("/api/tracker/migrate_epics", body) do
+    case Client.post("/api/tracker/migrate_epics", body, receive_timeout: @request_timeout_ms) do
       {:ok, %{"entries" => entries} = doc} ->
         failed? = Enum.any?(entries, &(&1["status"] in ["failed", "rollback_failed"]))
         {if(failed?, do: :partial, else: :ok), doc}

@@ -118,7 +118,6 @@
     },
     %{
       id: "tickets/update_ticket_fields",
-
       title: "Update ticket fields",
       mcp: ["ticket_update", "task_update"],
       cli: ["arb ticket update", "arb update"],

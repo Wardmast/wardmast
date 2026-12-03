@@ -104,4 +104,27 @@ defmodule WardmastCli.Cmd.TrackerTest do
     assert code != 0
     assert err =~ "exclusive"
   end
+
+  test "migrate-epics requests use a receive timeout well past the 10s default", %{tmp_dir: dir} do
+    test_pid = self()
+
+    adapter = fn request ->
+      send(test_pid, {:receive_timeout, request.options[:receive_timeout]})
+      {request, Req.Response.new(status: 200, body: @plan)}
+    end
+
+    Process.put(:bd2_req_options, adapter: adapter, retry: false)
+
+    path = Path.join(dir, "m.json")
+
+    {_out, _err, 0} =
+      capture(fn -> Tracker.run(["migrate-epics", "--apply", "--manifest", path]) end)
+
+    assert_received {:receive_timeout, apply_timeout}
+    assert apply_timeout > 60_000
+
+    {_out, _err, 0} = capture(fn -> Tracker.run(["migrate-epics"]) end)
+    assert_received {:receive_timeout, plan_timeout}
+    assert plan_timeout > 60_000
+  end
 end
