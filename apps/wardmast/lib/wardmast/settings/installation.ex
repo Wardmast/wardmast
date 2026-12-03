@@ -112,7 +112,9 @@ defmodule Wardmast.Settings.Installation do
     :worker_image_local_published,
     :dashboard_dismissed_update_version,
     :dashboard_dismissed_deploy,
-    :first_run_wizard
+    :first_run_wizard,
+    :crash_reporting_enabled,
+    :crash_reporting_install_id
   ]
 
   actions do
@@ -438,6 +440,20 @@ defmodule Wardmast.Settings.Installation do
       allow_nil? true
 
       description "worker.image.local_published: local runs take the published image (SI-L); nil/true = on, false = off (local build and CLI bind mounts, local image GC idle)."
+    end
+
+    attribute :crash_reporting_enabled, :boolean do
+      public? true
+      allow_nil? true
+
+      description "Opt-in crash reporting (PKG 17, bd-8j363w); nil/false = off by default, true = opted in."
+    end
+
+    attribute :crash_reporting_install_id, :string do
+      public? true
+      allow_nil? true
+
+      description "Random per-install UUID attached to opt-in crash reports; resettable by the operator."
     end
 
     create_timestamp :created_at
