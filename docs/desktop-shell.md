@@ -394,6 +394,59 @@ server tarball. Both packages embed the `redhat/ubi8` x86_64 release under
     Service handling are verified via `shell-core` unit/integration tests with
     shimmed `systemctl` / `secret-tool` / `fake_release`.
 
+## In-app updates
+
+PKG 14 (bd-4sx1tl). The full runbook is in
+[self-update.md](self-update.md#the-desktop-apps-updater-arb-server-deploy---app-update);
+this is how the shell takes part.
+
+* **What updates.** The *server release* inside the app, not the shell binary.
+  The updater (`arb server deploy --app-update`, the bundled `bin/ward`) installs a
+  signed release under `<data home>/releases/<tag>` and points
+  `<data home>/current` at it, reusing the SelfDeploy backup, swap, health-check
+  and rollback (database included). Updates come from the public GitHub Releases
+  of `Wardmast/wardmast` unless `WARDMAST_UPDATE_FEED` says otherwise, and only
+  after an Ed25519 signature (a key pinned in the app), the checksum, the platform
+  and the version all verify.
+* **The user starts it.** The dashboard (the app's window) shows *Update to vX.Y.Z*
+  when a newer stable release exists; live workers are listed first (the button
+  becomes *Update anyway*) and the existing confirmation applies. Nothing installs
+  without that click. `WARDMAST_UPDATE_CHECK=0` turns the check off.
+* **`active_release.rs`: which release runs.** At every spawn the supervisor runs
+  `<data home>/current/bin/wardmast` when that release is at least as new as the
+  bundled one, else the bundle; a dangling `current` (an AppImage mount that is
+  gone) falls back to the bundle. `expected_version` (adopt-or-replace, see
+  [Orphaned release](#orphaned-release-shell-crash)) follows the same choice. So an
+  update's restart, and a rollback's, take effect when the updater stops the
+  release and the shell relaunches it under the usual backoff, with no shell
+  restart. This is the "stop-and-relaunch path" item 6 below left open.
+* **`install_kind.rs`: how the app was installed.** At every launch the shell
+  writes `<data home>/desktop-install.json` (`kind` = `macos-app`, `appimage`,
+  `deb` or `portable`; the executable; the bundle's `release_dir`). `appimage` and
+  `macos-app` are updated in place. A **`.deb` is never overwritten by the
+  updater**: the banner and the CLI say `sudo apt install ./Arbiter-<tag>-linux-x86_64.deb`.
+  A server managed by `wardmast.service` (or a launchd job) is refused too, with
+  `arb server deploy`.
+* **`update_hold.rs`: no relaunch while the database is restored.** A rollback that
+  restores the pre-update database writes `<data home>/desktop-update.hold`
+  (`{"pid","at"}`); `claim` waits while its writer is alive and it is under 15
+  minutes old (a Stop stays answerable), so the shell can never reopen a
+  half-restored database.
+* **Secrets for the backup.** The backup runs the release's own `eval`, which needs
+  the secret references the shell hands the release (`SECRET_KEY_BASE_REF`,
+  `WARDMAST_CLOAK_KEY_REF`, keychain refs, never values). The server passes those
+  references (and `WARDMAST_UPDATE_FEED`) on to the detached updater.
+* **Release workflow.** The `update-manifest` job signs the release tarballs with
+  the `UPDATE_SIGNING_KEY` secret and attaches `arbiter-<tag>-update.json`. It
+  never blocks the release: with the secret absent it warns and publishes nothing.
+  Creating the key and the secret, and rotation, are in self-update.md.
+* **Not exercised.** The Rust here (`active_release`, `install_kind`,
+  `update_hold` and their call sites) has unit tests but was written where no
+  Rust toolchain was available: CI's `cargo test` / `cargo fmt --check` are its
+  first run. No end-to-end update has been run in a built app; the Elixir flow is
+  tested against a fake release (signature, checksum, platform, version refusals;
+  backup, swap, rollback with and without a database restore).
+
 ## What is left for a production shell
 
 1. ~~Build and run the `src-tauri` layer; OS quit through `request_quit`;
@@ -413,8 +466,9 @@ server tarball. Both packages embed the `redhat/ubi8` x86_64 release under
    `CTRL_BREAK`/`bin/wardmast stop`. Not attempted.
 6. **Shell crash/upgrade story:** done for the orphaned release (pidfile + launch
    lock, adopt-or-refuse, see [Orphaned release](#orphaned-release-shell-crash)).
-   Still open: calling the same stop-and-relaunch path from the in-app updater
-   (PKG 14), and running it against a real release (item 2).
+   The in-app updater uses the same stop-and-relaunch path (PKG 14, see
+   [In-app updates](#in-app-updates)); still open: running it end to end in a
+   built app.
 7. ~~macOS login item, signing/notarisation, tray icon, `.app`/`.dmg`; Linux
    XDG autostart, `.deb`/`AppImage`~~ Done in code (bd-5oa113, bd-a8ygv2).
    Still open: notifications, and a real error UI (retry with details, "copy
