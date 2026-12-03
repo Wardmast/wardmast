@@ -371,6 +371,41 @@ defmodule Wardmast.NodeAgent.K8s.ControllerRunLifecycleTest do
       assert_receive {:run_push, ^run, "exit", %{"checkout" => "ok"}}, 5_000
     end
 
+    # bd-1gtdk3: the last checkpoint result lives only in the controller's memory. A restart
+    # between the final upload and the `exit` loses it, so the exit derives `checkout` from
+    # what the pod keeps: the snapshotter container's exit code.
+    test "a restarted controller says checkout ok for an adopted run whose snapshotter exited 0",
+         env do
+      first = start_controller(env, 1)
+      run = running!(env, first, 1)
+      stop_controller(1)
+      set_status(env, 1, exited_status(:complete))
+
+      second = start_controller(env, 2)
+      observed(run, :exit)
+      Controller.resume(second, %{})
+      :ok = Controller.attach_all(second, [])
+
+      assert_receive {:run_push, ^run, "exit", %{"checkout" => "ok", "snapshot" => "complete"}},
+                     5_000
+    end
+
+    test "a restarted controller says checkout failed for an adopted run whose snapshotter did not exit 0",
+         env do
+      first = start_controller(env, 1)
+      run = running!(env, first, 1)
+      stop_controller(1)
+      set_status(env, 1, exited_status(:killed))
+
+      second = start_controller(env, 2)
+      observed(run, :exit)
+      Controller.resume(second, %{})
+      :ok = Controller.attach_all(second, [])
+
+      assert_receive {:run_push, ^run, "exit", %{"checkout" => "failed: " <> reason}}, 5_000
+      assert reason =~ "snapshotter"
+    end
+
     test "a pod that failed before the worker ran is not waited for", env do
       controller = start_controller(env)
       run = assign!(controller, 1)

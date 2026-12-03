@@ -70,7 +70,9 @@ defmodule Wardmast.NodeAgent.K8s.Controller do
       pod-channel leaves (the snapshotter uploads with the `control` leaf). The exit then
       carries the stream's end, `cursor` (`size: 0` for a run with no output), and
       `checkout` (`"ok"` or `"failed: …"`, from the last checkpoint upload the pod channel
-      announced as `{:pod_channel_upload, run, :checkpoint, result}`). A pod that is gone
+      announced as `{:pod_channel_upload, run, :checkpoint, result}`; after a controller
+      restart that memory is gone, so it is the `snapshotter` container's exit code: 0 is
+      `"ok"`, non-zero `"failed: …"`, bd-1gtdk3). A pod that is gone
       (deleted from outside, or by a cancel that gave no grace) or whose worker never ran
       is not waited for.
     * **Adoption restores the pod channel.** The pod channel's run table is in memory, so a
@@ -907,7 +909,9 @@ defmodule Wardmast.NodeAgent.K8s.Controller do
 
   defp finish_exit(entry, payload, state) do
     payload =
-      payload |> Map.merge(stdout_end(state, entry)) |> put_checkout(state.uploads[entry.run])
+      payload
+      |> Map.merge(stdout_end(state, entry))
+      |> put_checkout(state.uploads[entry.run] || durable_checkout(payload))
 
     push(state, entry.run, "exit", payload)
     release(state, entry.run)
@@ -1109,6 +1113,14 @@ defmodule Wardmast.NodeAgent.K8s.Controller do
   catch
     :exit, _ -> fallback
   end
+
+  # bd-1gtdk3: `state.uploads` is in memory only, so a run adopted after a controller restart
+  # has no result. What the pod keeps is the snapshotter container's exit code (the same
+  # `snapshot` word the exit carries): 0 means its final upload landed (it exits 0 only then),
+  # non-zero means it did not. Still running or no status says nothing.
+  defp durable_checkout(%{"snapshot" => "complete"}), do: {:ok, :snapshotter}
+  defp durable_checkout(%{"snapshot" => "killed"}), do: {:error, :snapshotter_exited_nonzero}
+  defp durable_checkout(_payload), do: nil
 
   defp put_checkout(payload, nil), do: payload
   defp put_checkout(payload, {:ok, _}), do: Map.put(payload, "checkout", "ok")

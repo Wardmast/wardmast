@@ -10,6 +10,15 @@
 # that is the "main is done" signal, and the handler takes the final snapshot,
 # uploads it and exits (0 when the upload landed, 1 when it did not).
 #
+# The final upload is retried with backoff (1, 2, 4, then every 8 s) until the pod's
+# termination grace is spent, not a couple of times a second apart: a controller restart
+# (container restart, BEAM boot, informer sync, the pod channel adopting the run again)
+# takes far longer than that, and giving up lost the round's work (bd-1gtdk3). The window
+# is ARB_TERMINATION_GRACE_S (the pod's `terminationGracePeriodSeconds`, from `grace_s`,
+# counted from the SIGTERM) minus ARB_FINAL_MARGIN_S (15 s, so the script ends and says so
+# before the kubelet SIGKILLs it). The periodic checkpoints keep their 3 tries: the next
+# one is the retry. docs/design/remote-workers.md K§10.3.
+#
 # The tree is untrusted and its `.git` is writable by the worker, so git is
 # never run *in* it (`core.fsmonitor`, filters and hooks planted there would
 # run as this uid). A fresh bare repo of ours borrows the tree's objects through
@@ -38,6 +47,8 @@ work_limit=${ARB_WORK_LIMIT_BYTES:-0}
 untracked_cap=${ARB_MAX_UNTRACKED_BYTES:-50000000}
 upload_timeout=${ARB_UPLOAD_TIMEOUT_S:-90}
 poll_s=${ARB_COMMAND_POLL_S:-10}
+grace_s=${ARB_TERMINATION_GRACE_S:-120}
+final_margin_s=${ARB_FINAL_MARGIN_S:-15}
 
 addr=${ARB_BRIDGE_ADDR:?ARB_BRIDGE_ADDR is required}
 case $addr in
@@ -68,7 +79,15 @@ poll_pid=
 trap 'rm -rf "$work"' EXIT
 
 term=0
-trap 'term=1' TERM INT
+term_at=0
+trap 'term=1; term_at=$(date +%s)' TERM INT
+
+# Seconds of the final upload's window left (never below 0), from the SIGTERM.
+final_left() {
+  left=$((term_at + grace_s - final_margin_s - $(date +%s)))
+  [ "$left" -gt 0 ] || left=0
+  echo "$left"
+}
 
 # -- the tree's refs, read as files ---------------------------------------------
 ref_sha() {
@@ -89,9 +108,16 @@ ref_sha() {
 # PUT a file with a Content-Length (the controller refuses chunked bodies).
 put() {
   [ -f "$1" ] || return 1
+  max_time=$upload_timeout
+  if [ "$term" = 1 ]; then
+    # No attempt outlives the window (but each gets a few seconds at least).
+    left=$(final_left)
+    [ "$left" -ge 5 ] || left=5
+    [ "$left" -ge "$max_time" ] || max_time=$left
+  fi
   http=$(curl -sS --cacert "$ca_file" \
     --cert "$run_dir/tls/control.crt" --key "$run_dir/tls/control.key" \
-    --max-time "$upload_timeout" -X PUT -H "content-type: $3" -T "$1" \
+    --max-time "$max_time" -X PUT -H "content-type: $3" -T "$1" \
     -o "$work/put.out" -w '%{http_code}' "$channel/$2") || http=000
   if [ "$http" = 200 ]; then
     return 0
@@ -100,15 +126,27 @@ put() {
   return 1
 }
 
+# Periodic uploads: 3 tries a second apart (the next checkpoint is the retry). After SIGTERM:
+# keep going, backing off, until the window `final_left` measures is spent.
 put_retry() {
   n=0
-  while [ "$n" -lt 3 ]; do
+  delay=1
+  while :; do
     put "$@" && return 0
     n=$((n + 1))
-    [ "$term" = 1 ] && [ "$n" -ge 2 ] && break
-    sleep 1
+    if [ "$term" = 1 ]; then
+      left=$(final_left)
+      [ "$left" -gt 0 ] || return 1
+      [ "$delay" -le "$left" ] || delay=$left
+    else
+      [ "$n" -lt 3 ] || return 1
+    fi
+    sleep "$delay"
+    if [ "$term" = 1 ]; then
+      delay=$((delay * 2))
+      [ "$delay" -le 8 ] || delay=8
+    fi
   done
-  return 1
 }
 
 # -- one snapshot ------------------------------------------------------------------
