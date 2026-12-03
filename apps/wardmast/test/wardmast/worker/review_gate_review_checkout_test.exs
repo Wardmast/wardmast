@@ -1093,6 +1093,43 @@ defmodule Wardmast.Worker.ReviewGateReviewCheckoutTest do
       refute podman?(policy)
     end
 
+    # bd-9bnw16: why a local ticket's fix round chose a container. `review_backend:
+    # podman` (a Claude reviewer in a container, bd-7ays3v) is what a fix round on a
+    # linked worktree runs under (`SecurityPolicy.for_review_spawn/1`). That is a
+    # deliberate move to the container (`ContainerSpawn.prepare/1` converts a clean,
+    # pushed tree first), so the layout and prompts must say so rather than "not a
+    # container".
+    test "a linked worktree on a podman review_backend is a container round, and says so",
+         %{repo: repo, tmp: tmp} do
+      branch = "feature/fix-linked-podman"
+      wt = pushed_branch(repo, tmp, branch)
+      state = fix_state(container_ws(%{}), wt, branch)
+
+      for provider <- [:claude, :gemini] do
+        ws = container_ws(%{"backend" => "bwrap", "review_backend" => "podman"})
+        state = %{state | workspace_id: ws.id}
+
+        assert podman?(ReviewGate.session_security_policy(ws, state, :implementer, provider))
+        assert ReviewGate.container_fix_round?(state)
+        assert ReviewGate.fix_round_layout(state, ws, provider) == :private_clone
+      end
+    end
+
+    test "a linked worktree on a bwrap review_backend stays a linked-worktree round",
+         %{repo: repo, tmp: tmp} do
+      branch = "feature/fix-linked-bwrap"
+      wt = pushed_branch(repo, tmp, branch)
+
+      for sandbox <- [%{"backend" => "podman", "review_backend" => "bwrap"}, %{}] do
+        ws = container_ws(sandbox)
+        state = fix_state(ws, wt, branch)
+
+        refute podman?(ReviewGate.session_security_policy(ws, state, :implementer, :gemini))
+        refute ReviewGate.container_fix_round?(state)
+        assert ReviewGate.fix_round_layout(state, ws, :gemini) == :linked_worktree
+      end
+    end
+
     test "bwrap and default workspaces are unchanged", %{repo: repo} do
       impl = implementer_clone(repo, "feature/fix-4")
 
