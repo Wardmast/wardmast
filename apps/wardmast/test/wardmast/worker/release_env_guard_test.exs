@@ -156,6 +156,10 @@ defmodule Wardmast.Worker.ReleaseEnvGuardTest do
     "apps/wardmast/lib/wardmast/release/deploy_status.ex" => :pure_tool,
     "apps/wardmast/lib/wardmast/worker/test_services.ex" => :pure_tool,
     "apps/wardmast_cli/lib/wardmast_cli/cmd/release_deploy/status.ex" => :pure_tool,
+    # bd-4sx1tl: in-app updater liveness probe of the desktop shell (`kill -0`,
+    # `ps -o lstart=`); neither reads ROOTDIR/BINDIR nor boots a BEAM.
+    "apps/wardmast_cli/lib/wardmast_cli/cmd/release_deploy/app_update/install_guard.ex" =>
+      :pure_tool,
     "apps/wardmast/lib/wardmast/worker/private_clone.ex" => :pure_tool,
     "apps/wardmast/lib/wardmast/worker/prepush_check/touched.ex" => :pure_tool,
     # bd-9obzu9: visual-baseline refresh: git only (clone / log / diff / commit / push)
