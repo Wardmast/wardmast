@@ -1170,4 +1170,91 @@ defmodule WardmastWeb.SessionIndexLiveTest do
       assert html =~ "ended"
     end
   end
+
+  describe "relaunching an ended session (bd-avph78)" do
+    setup do
+      root =
+        Path.join(System.tmp_dir!(), "session-relaunch-ui-#{System.unique_integer([:positive])}")
+
+      put_env(:output_log_root, root)
+      on_exit(fn -> File.rm_rf(root) end)
+      :ok
+    end
+
+    # An ended coordinator session, with (or without) its provider transcript on disk.
+    defp ended_session!(transcript?) do
+      session = launch!(provision: false)
+      sid = Ash.UUID.generate()
+
+      if transcript? do
+        dir =
+          Path.join([
+            session.config_dir,
+            "projects",
+            Wardmast.Usage.ClaudeSessionFile.project_slug(session.cwd)
+          ])
+
+        File.mkdir_p!(dir)
+        File.write!(Path.join(dir, sid <> ".jsonl"), ~s({"type":"user"}\n))
+      end
+
+      {:ok, session} = Sessions.record_provider_session(session, sid)
+      {:ok, ended} = Sessions.kill(session.id, runner: NoopRunner, reason: "host reboot")
+      {ended, sid}
+    end
+
+    defp child_of!(old_id) do
+      [child] =
+        Sessions.list(status: :running) |> Enum.filter(&(&1.resumed_from_id == old_id))
+
+      child
+    end
+
+    test "an ended session offers Resume when its provider session is on disk, a running one nothing",
+         %{conn: conn} do
+      {ended, _sid} = ended_session!(true)
+      running = launch!()
+
+      {:ok, view, _html} = live_sessions!(conn)
+
+      assert has_element?(view, "#relaunch-session-#{ended.id}", "Resume")
+      refute has_element?(view, "#relaunch-session-#{running.id}")
+    end
+
+    test "Resume relaunches with the previous provider session and records the lineage",
+         %{conn: conn} do
+      {ended, sid} = ended_session!(true)
+
+      {:ok, view, _html} = live_sessions!(conn)
+      view |> element("#relaunch-session-#{ended.id}") |> render_click()
+      _ = render_async(view, WardmastWeb.Test.Timing.scale(2_000))
+
+      child = child_of!(ended.id)
+      assert child.resume_mode == :resumed
+      assert child.provider_session_id == sid
+
+      assert File.read!(Wardmast.Sessions.Layout.launch_script_path(child.id)) =~
+               "--resume #{sid}"
+
+      assert has_element?(view, "#session-#{child.id}-resume-note[data-resume-mode=resumed]")
+    end
+
+    test "a missing provider session relaunches cold and says why", %{conn: conn} do
+      {ended, sid} = ended_session!(false)
+
+      {:ok, view, _html} = live_sessions!(conn)
+      assert has_element?(view, "#relaunch-session-#{ended.id}", "Relaunch")
+
+      view |> element("#relaunch-session-#{ended.id}") |> render_click()
+      html = render_async(view, WardmastWeb.Test.Timing.scale(2_000))
+
+      child = child_of!(ended.id)
+      assert child.resume_mode == :cold
+      assert child.provider_session_id == nil
+      refute File.read!(Wardmast.Sessions.Layout.launch_script_path(child.id)) =~ "--resume"
+      assert has_element?(view, "#session-#{child.id}-resume-note[data-resume-mode=cold]")
+      assert html =~ "Relaunched cold"
+      assert html =~ sid
+    end
+  end
 end

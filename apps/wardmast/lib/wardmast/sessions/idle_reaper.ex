@@ -18,6 +18,14 @@ defmodule Wardmast.Sessions.IdleReaper do
   Wardmast's own model of the host does not recognise (`OrphanReaper`), and
   Wardmast never coming back at all (the wrapper).
 
+  ## Reaped is relaunchable (bd-avph78, HC T12)
+
+  A reaped session is ended through `Wardmast.Sessions.kill/2` like any other, so
+  its transcript is archived and its `provider_session_id` kept.
+  `Wardmast.Sessions.relaunch/2` then resumes that provider session
+  (`Wardmast.Sessions.Resume`) — the reaper needs no resume-specific code, and a
+  `keep_alive` pin is unrelated to it.
+
   ## Configuration
 
   Via `config :wardmast, :sessions_idle_reaper`:
