@@ -38,6 +38,24 @@ defmodule Wardmast.Worker.ReviewGate.NoVerdictCauseTest do
       assert text =~ "exit 0"
     end
 
+    test "a mid-tool-call exit names who ended the CLI when the gate knows" do
+      assert %{text: text} =
+               classify(
+                 lines: ["⏵ Bash(mix test)"],
+                 ended_by: "arbiter entry: command exited 0 after SIGTERM"
+               )
+
+      assert text =~ "Ended by: arbiter entry: command exited 0 after SIGTERM"
+      refute text =~ "not known"
+    end
+
+    test "with no ended_by the report says so, and a nil status is not shown as exit 0" do
+      assert %{text: text} = classify(lines: ["⏵ Bash(mix test)"], status: nil)
+      assert text =~ "not known"
+      assert text =~ "exit status unknown"
+      refute text =~ "exit 0"
+    end
+
     test "the session footer after an unanswered tool call does not hide it" do
       lines = [
         "reading the diff",

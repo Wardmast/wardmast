@@ -133,6 +133,19 @@ where
     F: Fn() + Send + 'static,
     Q: Fn() + Send + 'static,
 {
+    acquire_waiting(socket, on_focus, on_quit, HOW_LONG_TO_WAIT_FOR_PRIMARY)
+}
+
+fn acquire_waiting<F, Q>(
+    socket: &Path,
+    on_focus: F,
+    on_quit: Q,
+    wait: Duration,
+) -> io::Result<Acquired>
+where
+    F: Fn() + Send + 'static,
+    Q: Fn() + Send + 'static,
+{
     // `sockaddr_un.sun_path` is ~104 bytes on macOS and 108 on Linux; fail with
     // a message instead of an opaque EINVAL from bind.
     if socket.as_os_str().len() > MAX_SOCKET_PATH {
@@ -154,26 +167,36 @@ where
         .write(true)
         .open(lock_path(socket))?;
 
-    match lock.try_lock() {
-        Ok(()) => {
-            // We are primary. Anything at `socket` is a dead predecessor's.
-            let _ = fs::remove_file(socket);
-            let listener = UnixListener::bind(socket)?;
-            listener.set_nonblocking(true)?;
-            let stop = Arc::new(AtomicBool::new(false));
-            let accept = spawn_accept_loop(listener, Arc::clone(&stop), on_focus, on_quit);
-            Ok(Acquired::Primary(Guard {
-                socket: socket.to_path_buf(),
-                stop,
-                accept: Some(accept),
-                _lock: lock,
-            }))
+    // The lock and the socket are both retried until the deadline. A held lock
+    // with no socket answering is not proof of a live primary: a predecessor
+    // that just quit may have its fd inherited by a forked child that has not
+    // exec'd yet, so the lock outlives the socket. Keep trying the lock so the
+    // launch becomes primary once it frees, instead of failing on a socket
+    // that is never coming back.
+    let deadline = Instant::now() + wait;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => {
+                // We are primary. Anything at `socket` is a dead predecessor's.
+                let _ = fs::remove_file(socket);
+                let listener = UnixListener::bind(socket)?;
+                listener.set_nonblocking(true)?;
+                let stop = Arc::new(AtomicBool::new(false));
+                let accept = spawn_accept_loop(listener, Arc::clone(&stop), on_focus, on_quit);
+                return Ok(Acquired::Primary(Guard {
+                    socket: socket.to_path_buf(),
+                    stop,
+                    accept: Some(accept),
+                    _lock: lock,
+                }));
+            }
+            Err(fs::TryLockError::WouldBlock) => match try_command_once(socket, FOCUS) {
+                Ok(()) => return Ok(Acquired::Secondary),
+                Err(e) if Instant::now() >= deadline => return Err(e),
+                Err(_) => thread::sleep(Duration::from_millis(50)),
+            },
+            Err(fs::TryLockError::Error(e)) => return Err(e),
         }
-        Err(fs::TryLockError::WouldBlock) => {
-            request_focus(socket)?;
-            Ok(Acquired::Secondary)
-        }
-        Err(fs::TryLockError::Error(e)) => Err(e),
     }
 }
 
@@ -211,12 +234,6 @@ where
             }
         }
     })
-}
-
-/// The primary holds the lock before it binds, so for a moment the socket may
-/// not exist yet; retry until it does.
-fn request_focus(socket: &Path) -> io::Result<()> {
-    send_command(socket, FOCUS)
 }
 
 /// Ask the running instance to run its Quit path. The reply only says the
@@ -309,6 +326,55 @@ mod tests {
             acquire(&path, || {}).unwrap(),
             Acquired::Primary(_)
         ));
+    }
+
+    fn hold_lock_from_second_fd(path: &Path) -> File {
+        let other = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path(path))
+            .unwrap();
+        other.lock().unwrap();
+        other
+    }
+
+    #[test]
+    fn a_lock_briefly_held_with_no_socket_still_ends_up_primary() {
+        let path = sock("briefly-held");
+        let other = hold_lock_from_second_fd(&path);
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(400));
+            drop(other);
+        });
+        let started = Instant::now();
+        let got = acquire_waiting(&path, || {}, || {}, Duration::from_secs(10)).unwrap();
+        assert!(matches!(got, Acquired::Primary(_)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        releaser.join().unwrap();
+    }
+
+    #[test]
+    fn a_lock_held_with_no_primary_answering_errors_at_the_deadline() {
+        let path = sock("never-freed");
+        let other = hold_lock_from_second_fd(&path);
+        let res = acquire_waiting(&path, || {}, || {}, Duration::from_millis(200));
+        assert!(res.is_err());
+        drop(other);
+    }
+
+    #[test]
+    fn a_live_primary_still_yields_secondary_and_is_asked_to_focus() {
+        let path = sock("live-primary");
+        let (tx, rx) = mpsc::channel();
+        let guard = match acquire(&path, move || tx.send(()).unwrap()).unwrap() {
+            Acquired::Primary(g) => g,
+            Acquired::Secondary => panic!("first launch must be primary"),
+        };
+        let second = acquire_waiting(&path, || {}, || {}, Duration::from_secs(2)).unwrap();
+        assert!(matches!(second, Acquired::Secondary));
+        rx.recv_timeout(Duration::from_secs(2)).expect("focused");
+        drop(guard);
     }
 
     #[test]

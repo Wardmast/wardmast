@@ -259,7 +259,18 @@ defmodule WardmastWeb.RemoteResearchReadTest do
     [ctx.stub, ctx.home, ctx.rt]
     |> Enum.flat_map(&files_under/1)
     |> Enum.reject(&(Path.basename(&1) == "podman"))
-    |> Enum.map_join("\n", &File.read!/1)
+    |> read_listed()
+  end
+
+  # The node may still be deleting its files after stop_worker/1, so a listed file can
+  # vanish before it is read; a vanished file holds nothing to leak.
+  defp read_listed(paths) do
+    Enum.map_join(paths, "\n", fn path ->
+      case File.read(path) do
+        {:ok, body} -> body
+        {:error, :enoent} -> ""
+      end
+    end)
   end
 
   defp files_under(dir),
@@ -417,5 +428,19 @@ defmodule WardmastWeb.RemoteResearchReadTest do
     refute log.resp_body =~ @marker
 
     stop_worker(pid)
+  end
+
+  @tag :tmp_dir
+  test "node_side reading tolerates a listed file the node deleted before the read", %{
+    tmp_dir: tmp_dir
+  } do
+    kept = Path.join(tmp_dir, "kept.env")
+    File.write!(kept, "kept #{@marker}")
+    gone = Path.join(tmp_dir, "secrets.env")
+    # Listed, then deleted before the read: File.read!/1 raised File.Error here.
+    assert_raise File.Error, fn -> File.read!(gone) end
+
+    assert read_listed([kept, gone]) =~ @marker
+    assert read_listed([gone]) == ""
   end
 end

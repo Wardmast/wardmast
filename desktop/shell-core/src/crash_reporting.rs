@@ -641,9 +641,18 @@ fn has_opaque_token(msg: &str) -> bool {
 
 pub fn sanitize_frame_path(path: &str, sensitive: &[String]) -> Option<String> {
     let normalized = path.replace('\\', "/");
-    let rel = if let Some(ix) = normalized.find("desktop/") {
+    // Cut at the LAST segment-aligned prefix so a parent folder named
+    // `desktop` or `src` never leaves its own parents in the frame.
+    let last_prefix = |name: &str| -> Option<usize> {
+        let needle = format!("{name}/");
+        normalized
+            .rmatch_indices(&needle)
+            .map(|(ix, _)| ix)
+            .find(|&ix| ix == 0 || normalized.as_bytes()[ix - 1] == b'/')
+    };
+    let rel = if let Some(ix) = last_prefix("desktop") {
         normalized[ix..].to_string()
-    } else if let Some(ix) = normalized.find("src/") {
+    } else if let Some(ix) = last_prefix("src") {
         normalized[ix..].to_string()
     } else {
         Path::new(&normalized)
@@ -1351,6 +1360,20 @@ mod tests {
 
         assert_eq!(transport.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn frame_path_cuts_at_last_source_prefix() {
+        let p = |s: &str| sanitize_frame_path(s, &[]);
+        assert_eq!(
+            p("/Users/a/desktop/secret-repo/desktop/shell-core/src/x.rs").as_deref(),
+            Some("desktop/shell-core/src/x.rs")
+        );
+        assert_eq!(
+            p("/Users/a/src/secret-repo/src/lib.rs").as_deref(),
+            Some("src/lib.rs")
+        );
+        assert_eq!(p("/Users/a/mydesktop/x/y.rs").as_deref(), Some("y.rs"));
     }
 
     #[test]

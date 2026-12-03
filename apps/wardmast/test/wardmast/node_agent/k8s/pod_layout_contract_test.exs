@@ -76,7 +76,12 @@ defmodule Wardmast.NodeAgent.K8s.PodLayoutContractTest do
       {"HOME", tmp}
     ]
 
-    {_, 0} = System.cmd(H.shell(), [H.script("seed")], env: env, stderr_to_stdout: true)
+    {_, 0} =
+      System.cmd(H.shell(), [H.script("seed")],
+        env: H.scrub_pod_env() ++ env,
+        stderr_to_stdout: true
+      )
+
     %{host: host, pod: Path.join(work, "wt")}
   end
 
