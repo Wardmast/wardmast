@@ -127,7 +127,15 @@ defmodule WardmastCli.Cmd.Restart do
 
         :unmanaged ->
           port = api_port()
-          [stop_phoenix(port), Start.start_phoenix(root)]
+
+          if desktop_supervised?() do
+            # The desktop shell owns the release process and relaunches it from
+            # `<data-home>/current` when it exits, so starting a second one here
+            # would race it for the port. Stopping is all that is needed.
+            [stop_phoenix(port)]
+          else
+            [stop_phoenix(port), Start.start_phoenix(root)]
+          end
       end
 
     if Enum.any?(actions, &match?({:systemd_restart, :down, _}, &1)) do
@@ -226,6 +234,11 @@ defmodule WardmastCli.Cmd.Restart do
   end
 
   defp probe_systemd, do: Supervisor.impl().service_state()
+
+  # A desktop app records how it is installed (`desktop-install.json`, written by
+  # the shell at launch); only then is the release supervised by the shell.
+  defp desktop_supervised?,
+    do: WardmastCli.Cmd.ReleaseDeploy.AppUpdate.InstallGuard.install_kind() != nil
 
   defp refuse_if_unit_file_on_disk! do
     unit_file = Supervisor.impl().unit_file_name()

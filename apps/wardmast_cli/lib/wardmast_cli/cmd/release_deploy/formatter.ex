@@ -412,6 +412,7 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Formatter do
     %{
       release_repo: extras[:release_repo],
       release_repo_source: extras[:release_repo_source],
+      update_feed: extras[:update_feed],
       backup: extras[:backup] && Map.take(extras[:backup], [:path, :bytes]),
       cli_update: extras[:cli_update],
       outdated_nodes: extras[:outdated_nodes]
@@ -431,6 +432,8 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Formatter do
     if repo = extras[:release_repo] do
       IO.puts("Release source: #{repo} (#{extras[:release_repo_source_text]})")
     end
+
+    if feed = extras[:update_feed], do: IO.puts("Update feed: #{feed}")
 
     case extras[:backup] do
       %{path: path, bytes: bytes} -> IO.puts("Database backup: #{path} (#{bytes} bytes)")

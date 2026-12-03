@@ -1,7 +1,7 @@
 defmodule WardmastCli.Cmd.ReleaseDeploy do
   @moduledoc """
   `arb server deploy [--version vX.Y.Z] [--timeout SECONDS] [--json] [--force]
-  [--allow-active-workers] [--this-host] [--no-self-update]` — deploy the Wardmast server from a **GitHub Release** (the OTP release tarball
+  [--allow-active-workers] [--this-host] [--no-self-update] [--app-update]` — deploy the Wardmast server from a **GitHub Release** (the OTP release tarball
   published by `.github/workflows/release.yml`), rather than a `git pull` + Mix
   rebuild of a working checkout.
 
@@ -25,6 +25,14 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
   `--allow-cross-migration-rollback` all work the same with `--local`;
   `--version` is a GitHub-flow-only option and is ignored when `--local` is
   given.
+
+  `arb server deploy --app-update` is the **desktop app's updater**: the same
+  pipeline fed from a signed update manifest (`WARDMAST_UPDATE_FEED`, default the
+  public GitHub Releases of `Wardmast/wardmast`) instead of an unauthenticated
+  tarball. Nothing is unpacked until the manifest's Ed25519 signature (a key
+  pinned in this build), the artifact's checksum, platform and version all verify;
+  a `.deb`, a service-managed or a non-desktop install is refused with the
+  command that updates it (`AppUpdate.InstallGuard`). See `docs/self-update.md`.
 
   `--allow-active-workers` lifts only the live-worker refusal (the dashboard's
   "Update anyway"; live workers are interrupted and auto-resumed on boot). Unlike
@@ -190,6 +198,7 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
   alias WardmastCli.{Cmd.Doctor, Cmd.InstallService, Cmd.Restart, Cmd.Start}
 
   alias WardmastCli.Cmd.ReleaseDeploy.{
+    AppUpdate,
     Backup,
     Formatter,
     Github,
@@ -199,6 +208,7 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
     Status
   }
 
+  alias WardmastCli.Cmd.ReleaseDeploy.AppUpdate.{Bundle, Feed, Hold, InstallGuard}
   alias WardmastCli.{Cmd.SelfUpdate, Output, ReleaseRepo, Supervisor}
 
   @default_timeout_s 60
@@ -212,7 +222,8 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
     local: :string,
     this_host: :boolean,
     allow_cross_migration_rollback: :boolean,
-    no_self_update: :boolean
+    no_self_update: :boolean,
+    app_update: :boolean
   ]
 
   @doc "Entry point for `arb server deploy` (release-based path)."
@@ -236,6 +247,10 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
     # A worker must never bounce the orchestrating server, and an in-flight
     # deploy must not abandon active workers. Same guards as `arb restart`.
     Restart.guard_worker_session!()
+
+    if opts[:app_update] && opts[:local] do
+      Output.die("--app-update and --local are mutually exclusive")
+    end
 
     if opts[:local] && opts[:version] do
       Output.die(
@@ -265,9 +280,10 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
     early_tag = opts[:version] || if(opts[:local], do: "local", else: "latest")
     Output.on_halt(fn _code, message -> Status.fail_early(early_tag, message) end)
 
-    case opts[:local] do
-      nil -> deploy_from_github(run)
-      path -> deploy_from_local(path, run)
+    cond do
+      opts[:local] -> deploy_from_local(opts[:local], run)
+      opts[:app_update] -> deploy_from_feed(run)
+      true -> deploy_from_github(run)
     end
   end
 
@@ -304,6 +320,65 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
 
     self_update = if opts[:no_self_update], do: nil, else: {repo, release}
     deploy(tag, populate, Map.merge(run, %{extras: extras, self_update: self_update}))
+  end
+
+  # ---- source: the in-app updater's signed feed (bd-4sx1tl) -------------------
+
+  # The desktop app's update path. Same pipeline as the GitHub source from the
+  # swap on (backup, atomic swap, restart, health check, rollback incl. the
+  # database, prune) — only the way the release tree arrives differs, and it is
+  # stricter: nothing is unpacked until the manifest's signature (a key pinned in
+  # this build), checksum, platform and version have all verified. Every refusal
+  # happens before any disk state changes.
+  defp deploy_from_feed(%{opts: opts, allow_workers: allow_workers} = run) do
+    case InstallGuard.check(opts[:version]) do
+      :ok -> :ok
+      {:refused, _kind, message} -> Output.die(message)
+    end
+
+    source =
+      case Feed.source() do
+        {:ok, source} -> source
+        {:error, message} -> Output.die(message)
+      end
+
+    Restart.guard_active_workers!(allow_workers)
+
+    log("Update feed: #{Feed.describe(source)}")
+    {manifest, url_for} = Feed.fetch!(source, opts[:version])
+
+    {tag, artifact} =
+      case AppUpdate.plan(manifest, HostCheck.platform(), Bundle.installed_version()) do
+        {:ok, %{tag: tag, artifact: artifact}} -> {tag, artifact}
+        {:error, _code, message} -> Output.die(message)
+      end
+
+    url = url_for.(artifact) || Output.die("#{tag} has no download address for #{artifact.asset}")
+
+    populate = fn target_dir ->
+      log("Downloading #{artifact.asset} (#{tag})…")
+      bytes = Feed.download!(url)
+
+      case AppUpdate.verify_download(artifact, bytes) do
+        :ok ->
+          log(
+            "Signature and checksum verified (sha256 #{String.slice(artifact.sha256, 0, 12)}…)."
+          )
+
+        {:error, _code, message} ->
+          Output.die(message)
+      end
+
+      ReleaseFiles.unpack!(bytes, target_dir)
+      ReleaseFiles.retain_tarball!(target_dir, bytes, artifact.sha256)
+
+      # The release that is running (the app's bundle, on a first update) becomes
+      # `current`, so the rollback has a prior to return to.
+      Bundle.seed_current!()
+    end
+
+    extras = %{update_feed: Feed.describe(source)}
+    deploy(tag, populate, Map.merge(run, %{extras: extras, self_update: nil}))
   end
 
   # ---- source: locally-built release (bd-bbgw7k) ----------------------------
@@ -460,7 +535,12 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
   # record rather than a `running` one that never ends.
   defp begin_status(tag, run) do
     Status.start(tag, %{
-      "source" => if(run.opts[:local], do: "local", else: "github"),
+      "source" =>
+        cond do
+          run.opts[:local] -> "local"
+          run.opts[:app_update] -> "feed"
+          true -> "github"
+        end,
       "release_repo" => run.extras[:release_repo]
     })
 
@@ -925,18 +1005,25 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
         "the server and restoring the pre-deploy database backup #{backup.path}…"
     )
 
-    case Restart.stop(ReleaseFiles.restart_root(ctx.current_link)) do
-      :ok ->
-        {:ok, %{failed_db: failed_db}} = Backup.restore!(backup.path, backup.db, ctx.tag)
-        perform_rollback(ctx.current_link, ctx.rollback_plan.prior_target, ctx.timeout_ms)
+    # A desktop shell relaunches a stopped release; hold it off until the
+    # database is back (a no-op for a service-managed install).
+    Hold.around(fn ->
+      case Restart.stop(ReleaseFiles.restart_root(ctx.current_link)) do
+        :ok ->
+          {:ok, %{failed_db: failed_db}} = Backup.restore!(backup.path, backup.db, ctx.tag)
 
-        {:restored, prior_tag, crossed,
-         %{backup_path: backup.path, failed_database_path: failed_db}}
+          # The prior release is pointed at while the hold is still in place, so
+          # the shell's relaunch (and ours) can only ever see the restored data.
+          perform_rollback(ctx.current_link, ctx.rollback_plan.prior_target, ctx.timeout_ms)
 
-      {:error, reason} ->
-        log("Could not stop the server to restore the backup: #{reason}")
-        {:restore_failed, prior_tag, crossed, reason}
-    end
+          {:restored, prior_tag, crossed,
+           %{backup_path: backup.path, failed_database_path: failed_db}}
+
+        {:error, reason} ->
+          log("Could not stop the server to restore the backup: #{reason}")
+          {:restore_failed, prior_tag, crossed, reason}
+      end
+    end)
   end
 
   # What the automatic rollback is allowed to do, from the plan alone:
