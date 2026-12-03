@@ -30,7 +30,20 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.SignUpdateManifestScriptTest do
 
   defp run_script(dir, tag, env) do
     out = Path.join(dir, "update.json")
-    {text, code} = System.cmd(@script, [tag, dir, out], env: env, stderr_to_stdout: true)
+    # The script's `mktemp -d` honours $TMPDIR; the inherited one may be a
+    # directory this process cannot write to (a sandboxed run), so give it its own.
+    scratch =
+      Path.join(System.tmp_dir!(), "arb-sign-scratch-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(scratch)
+    on_exit(fn -> File.rm_rf(scratch) end)
+
+    {text, code} =
+      System.cmd(@script, [tag, dir, out],
+        env: [{"TMPDIR", scratch} | env],
+        stderr_to_stdout: true
+      )
+
     {text, code, out}
   end
 
