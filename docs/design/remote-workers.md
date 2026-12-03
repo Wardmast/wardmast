@@ -809,7 +809,7 @@ spec:
         - {name: ARB_PRIMARY_URL, value: https://<primary>.<tailnet>.ts.net}
         - {name: ARB_NODE_NAME, value: my-cluster-k3s}
         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-        resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
+        resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "1", memory: 1Gi}}   # bd-alr3zr: see "Controller memory" below
         volumeMounts: [{name: join, mountPath: /etc/arb/join, readOnly: true},
                        {name: config, mountPath: /etc/arb/config, readOnly: true},
                        {name: tmp, mountPath: /tmp}]

@@ -44,11 +44,11 @@ spec:
   hard:
     limits.cpu: 6300m
     limits.ephemeral-storage: 24Gi
-    limits.memory: 11008Mi
+    limits.memory: 11520Mi
     pods: '4'
     requests.cpu: 2675m
     requests.ephemeral-storage: 12544Mi
-    requests.memory: 5Gi
+    requests.memory: 5376Mi
 
 ---
 apiVersion: v1
@@ -415,10 +415,10 @@ spec:
           resources:
             limits:
               cpu: '1'
-              memory: 512Mi
+              memory: 1Gi
             requests:
               cpu: 250m
-              memory: 256Mi
+              memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
