@@ -401,6 +401,28 @@ defmodule Wardmast.Worker.DispatchAutoBackendTest do
       stop(issue, pid)
     end
 
+    # bd-9bnjt2: the ReviewGate fix round, the auto-resume and a manual resume all re-enter
+    # `Dispatch` as a resume, so they share this placement decision with the first run.
+    test "an agy resume of a linked worktree (a fix round) is placed on local bwrap, as the first run was",
+         %{sandbox: sandbox} do
+      issue = active!(workspace!("prefer_remote"), "resume linked agy")
+      branch = BranchNamer.derive(issue)
+      {:ok, path} = Worktree.create(sandbox.repo, branch, "main", layout: :linked_worktree)
+
+      opts =
+        [
+          agent_type: :gemini,
+          start_claude: false,
+          resume_origin: :automatic,
+          routing_role: :review_gate_fix_round
+        ] ++ resume_opts()
+
+      assert {:ok, %{worker_pid: pid}} = dispatch(issue, [node_row()], opts)
+      assert GitLayout.existing(path) == :linked_worktree
+      assert decision(issue)["placement"]["sandbox_backend"] =~ "local bwrap"
+      stop(issue, pid)
+    end
+
     test "an agy run on a ticket whose checkout is a private clone is held, not mixed in",
          %{sandbox: sandbox} do
       issue = active!(workspace!("prefer_remote"), "resume clone agy")

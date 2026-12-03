@@ -149,6 +149,7 @@ defmodule Wardmast.Agents.ProviderRouting do
   alias Wardmast.Guardrails.Eligibility
   alias Wardmast.Guardrails.Rules
   alias Wardmast.Loop.Canary
+  alias Wardmast.Nodes.Placement
   alias Wardmast.Quota.Gate
   alias Wardmast.Quota.Headroom
   alias Wardmast.Quota.SpendCap
@@ -747,9 +748,15 @@ defmodule Wardmast.Agents.ProviderRouting do
   @spec ensure_sandbox_backend(atom(), term(), term()) ::
           :ok | {:error, {:sandbox_backend, atom(), String.t()}}
   def ensure_sandbox_backend(provider, task, workspace) do
-    case backend_refusal(legacy_policy(task, workspace, []), provider) do
-      nil -> :ok
-      detail -> {:error, {:sandbox_backend, provider, "held — " <> detail}}
+    policy = legacy_policy(task, workspace, [])
+
+    # bd-9bnjt2: under `auto` a run that cannot go in a container is the local-bwrap run
+    # `Placement` made of the main run; its conflict and fix passes are no different.
+    with false <- auto_local_bwrap?(policy, provider, workspace),
+         detail when is_binary(detail) <- backend_refusal(policy, provider) do
+      {:error, {:sandbox_backend, provider, "held — " <> detail}}
+    else
+      _ -> :ok
     end
   end
 
@@ -852,6 +859,33 @@ defmodule Wardmast.Agents.ProviderRouting do
   end
 
   def backend_refusal(_policy, _provider, _workspace), do: nil
+
+  @doc """
+  Under `sandbox.backend: auto`, does a run of `provider` stay on the primary's local bwrap
+  because it cannot go in a container (bd-9bnjt2)? A provider with no podman wrap point, or
+  agy when `workspace` holds no service-account key, is placed local bwrap by
+  `Wardmast.Nodes.Placement`; this is that decision for every follow-up spawn of the same
+  run (ReviewGate revise, fix round, resume), so none of them re-decides it on a podman
+  `review_backend` or a checkout converted since. `policy` is the **unconcretized** policy
+  (`SecurityPolicy.auto?/1`); a non-auto policy, or no provider, is `false`.
+  """
+  @spec auto_local_bwrap?(
+          SecurityPolicy.t() | nil,
+          atom() | String.t() | nil,
+          Workspace.t() | String.t() | nil
+        ) :: boolean()
+  def auto_local_bwrap?(%SecurityPolicy{} = policy, provider, workspace)
+      when not is_nil(provider) do
+    SecurityPolicy.auto?(policy) and
+      not Placement.container_capable?(%{
+        provider: provider,
+        agy_credential?:
+          agy_provider?(provider) and
+            Credentials.workspace_service_account?(workspace_id(workspace))
+      })
+  end
+
+  def auto_local_bwrap?(_policy, _provider, _workspace), do: false
 
   defp agy_container_refusal(policy, provider, workspace) do
     cond do

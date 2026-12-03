@@ -147,6 +147,42 @@ defmodule Wardmast.Workflows.ReviewGateFixRoundDispatcherTest do
     end
   end
 
+  # bd-9bnjt2: the page states the dispatch's own error, and guesses `:no_outpost` only
+  # when that is the error.
+  describe "escalate_exhausted/4 with {:dispatch_failed, reason}" do
+    test "states the actual error and does not blame :no_outpost", %{ws: ws, task: task} do
+      reason =
+        {:sandbox_backend, :gemini,
+         "held — gemini: not supported by sandbox.backend podman without a service-account key"}
+
+      assert :ok =
+               ReviewGateFixRoundDispatcher.escalate_exhausted(
+                 task.id,
+                 ws.id,
+                 0,
+                 {:dispatch_failed, reason}
+               )
+
+      msg = escalation_for(task.id, ws.id)
+      assert msg.body =~ "without a service-account key"
+      refute msg.body =~ "no_outpost"
+      refute msg.body =~ "worktree was cleaned up"
+    end
+
+    test "still explains :no_outpost when that is the error", %{ws: ws, task: task} do
+      assert :ok =
+               ReviewGateFixRoundDispatcher.escalate_exhausted(
+                 task.id,
+                 ws.id,
+                 0,
+                 {:dispatch_failed, :no_outpost}
+               )
+
+      msg = escalation_for(task.id, ws.id)
+      assert msg.body =~ "worktree was cleaned up"
+    end
+  end
+
   describe "escalate_exhausted/4 with other reasons" do
     test ":not_converging does not claim a review count it wasn't asked to explain",
          %{ws: ws, task: task} do

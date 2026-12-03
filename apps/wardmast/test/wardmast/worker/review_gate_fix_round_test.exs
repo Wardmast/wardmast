@@ -237,6 +237,29 @@ defmodule Wardmast.Worker.ReviewGateFixRoundTest do
                StubFixRoundDispatcher.escalations()
     end
 
+    # bd-9bnjt2: a ticket with no fix round and no worker read active/implementing with
+    # attention nil; only the inbox said so. It now carries a coordinator-owned entry.
+    test "a dispatch that cannot run leaves the ticket with coordinator attention", %{repo: repo} do
+      ws = new_workspace()
+      task = new_task(ws)
+      pid = start_parked_author(task, repo)
+
+      StubFixRoundDispatcher.arm_dispatch_error(
+        {:sandbox_backend, :gemini, "held — gemini: not supported by sandbox.backend podman"}
+      )
+
+      reject(pid)
+
+      wait_until(fn ->
+        Ash.get!(Issue, task.id).attention_cause != nil
+      end)
+
+      issue = Ash.get!(Issue, task.id)
+      assert issue.attention_cause == :run_crashed
+      assert issue.attention_detail =~ "sandbox.backend podman"
+      assert %{owner: :coordinator} = Wardmast.Tasks.Attention.current(issue, workers: [])
+    end
+
     # bd-6omte4: `{:quota_held, _}` means the round was queued behind the
     # quota gate, not dropped. bd-aro53b paged "FAILED to dispatch" for it.
     test "a round the quota gate holds is reported held, with provider and reason, not failed",

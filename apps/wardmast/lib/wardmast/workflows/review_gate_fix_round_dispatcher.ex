@@ -599,16 +599,32 @@ defmodule Wardmast.Workflows.ReviewGateFixRoundDispatcher do
   defp body(task_id, attempts, {:dispatch_failed, reason}, _total_reviews) do
     """
     Task #{task_id} was rejected by the ReviewGate (REQUEST_CHANGES) and the
-    automatic implementer fix round could not start: #{inspect(reason)}.
+    automatic implementer fix round could not start: #{describe_dispatch_error(reason)}.
 
     The fix round was still within budget (#{attempts} round(s) used), so this is
-    not a review that refuses to converge — the dispatch itself could not run. The
-    usual cause is `:no_outpost`: the task's worktree was cleaned up, so there is
-    nothing to re-attach to and a fresh dispatch is needed rather than a resume.
+    not a review that refuses to converge — the dispatch itself could not run.
+    #{dispatch_error_hint(reason)}
+    The ticket carries a coordinator attention entry until a resume or a fresh
+    dispatch starts a worker.
 
     #{attempts_note(attempts)}
     """
   end
+
+  defp describe_dispatch_error({:sandbox_backend, provider, detail}) when is_binary(detail),
+    do: "#{provider} was refused by the sandbox backend (#{detail})"
+
+  defp describe_dispatch_error(reason), do: inspect(reason)
+
+  # `:no_outpost` is one cause of a failed dispatch; name it only when it is the error.
+  defp dispatch_error_hint(:no_outpost) do
+    """
+    The task's worktree was cleaned up, so there is nothing to re-attach to and a
+    fresh dispatch is needed rather than a resume.
+    """
+  end
+
+  defp dispatch_error_hint(_reason), do: ""
 
   defp provider_name(%{provider: provider}) when is_atom(provider) and not is_nil(provider),
     do: DispatchQueue.provider_label(provider)

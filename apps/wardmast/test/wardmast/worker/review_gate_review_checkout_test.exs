@@ -1046,6 +1046,36 @@ defmodule Wardmast.Worker.ReviewGateReviewCheckoutTest do
 
     defp podman?(policy), do: SecurityPolicy.sandbox_backend(policy) == :podman
 
+    defp agy_service_account_key!(ws) do
+      account =
+        Ash.create!(Wardmast.Accounts.ProviderAccount, %{
+          provider: :antigravity,
+          slug: "rg-agy-#{System.unique_integer([:positive])}"
+        })
+
+      Ash.create!(Wardmast.Accounts.WorkspaceProviderAccount, %{
+        workspace_id: ws.id,
+        provider: :antigravity,
+        provider_account_id: account.id
+      })
+
+      key =
+        Jason.encode!(%{
+          "type" => "service_account",
+          "project_id" => "arb-rg",
+          "private_key" => "-----BEGIN PRIVATE KEY-----\nMIIEvRG\n-----END PRIVATE KEY-----\n",
+          "client_email" => "arb@arb-rg.iam.gserviceaccount.com"
+        })
+
+      {:ok, _} =
+        Wardmast.Accounts.rotate_credential(account.id, %{
+          "kind" => "service_account",
+          "secret" => key
+        })
+
+      ws
+    end
+
     # Stands in for the round's `Worker`: answers the `Worker.report/3` calls.
     defp report_sink, do: spawn_link(&report_loop/0)
 
@@ -1128,6 +1158,54 @@ defmodule Wardmast.Worker.ReviewGateReviewCheckoutTest do
         refute ReviewGate.container_fix_round?(state)
         assert ReviewGate.fix_round_layout(state, ws, :gemini) == :linked_worktree
       end
+    end
+
+    # bd-9bnjt2: under `sandbox.backend: auto` an agy run with no service-account key is
+    # placed on local bwrap (`Placement`, bd-b2t0kw); its revise must be too, whatever
+    # `review_backend` says, or the revise converts the linked worktree to a private clone
+    # and agy is then refused in the container.
+    test "an agy revise under auto with no service-account key runs on bwrap in the linked worktree",
+         %{repo: repo, tmp: tmp} do
+      branch = "feature/fix-auto-agy"
+      wt = pushed_branch(repo, tmp, branch)
+      ws = container_ws(%{"backend" => "auto", "review_backend" => "podman"})
+      state = fix_state(ws, wt, branch)
+
+      for provider <- [:gemini, "gemini", :antigravity, :agy] do
+        policy = ReviewGate.session_security_policy(ws, state, :implementer, provider)
+        assert SecurityPolicy.sandbox_backend(policy) == :bwrap, inspect(provider)
+        assert ReviewGate.fix_round_layout(state, ws, provider) == :linked_worktree
+        assert ReviewGate.fix_round_refusal(state, ws, provider) == nil
+      end
+
+      # Claude keeps the review backend's container round, as before.
+      assert podman?(ReviewGate.session_security_policy(ws, state, :implementer, :claude))
+    end
+
+    test "an agy revise under auto with a service-account key keeps the review backend",
+         %{repo: repo, tmp: tmp} do
+      branch = "feature/fix-auto-agy-key"
+      wt = pushed_branch(repo, tmp, branch)
+      ws = container_ws(%{"backend" => "auto", "review_backend" => "podman"})
+      agy_service_account_key!(ws)
+      state = fix_state(ws, wt, branch)
+
+      assert podman?(ReviewGate.session_security_policy(ws, state, :implementer, :gemini))
+    end
+
+    # The refusal is decided before placement, so before `ContainerSpawn.prepare/1` turns the
+    # linked worktree into a private clone that agy then cannot run in.
+    test "an agy revise that no backend can run is refused before the worktree is converted",
+         %{repo: repo, tmp: tmp} do
+      branch = "feature/fix-agy-refused"
+      wt = pushed_branch(repo, tmp, branch)
+      ws = container_ws(%{"backend" => "bwrap", "review_backend" => "podman"})
+      state = fix_state(ws, wt, branch)
+
+      assert detail = ReviewGate.fix_round_refusal(state, ws, :gemini)
+      assert detail =~ "service-account key"
+      assert ReviewGate.fix_round_refusal(state, ws, :claude) == nil
+      assert Worker.GitLayout.existing(wt) == :linked_worktree
     end
 
     test "bwrap and default workspaces are unchanged", %{repo: repo} do

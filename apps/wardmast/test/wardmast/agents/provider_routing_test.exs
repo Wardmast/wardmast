@@ -1311,4 +1311,34 @@ defmodule Wardmast.Agents.ProviderRoutingTest do
              )
     end
   end
+
+  # bd-9bnjt2: the merge queue's conflict and fix passes gate on this; under
+  # `sandbox.backend: auto` an agy pass with no service-account key is the local-bwrap run
+  # `Placement` makes of the main run, whatever `local_backend` is.
+  describe "ensure_sandbox_backend/3 under sandbox.backend: auto (bd-9bnjt2)" do
+    defp sandbox_ws!(sandbox),
+      do: workspace!(%{"agent" => %{"security" => %{"sandbox" => sandbox}}})
+
+    test "agy with no service-account key stays on local bwrap, however local_backend reads" do
+      for sandbox <- [
+            %{"backend" => "auto"},
+            %{"backend" => "auto", "local_backend" => "podman"}
+          ] do
+        ws = sandbox_ws!(sandbox)
+        assert :ok = ProviderRouting.ensure_sandbox_backend(:gemini, task!(ws), ws)
+        policy = Wardmast.Agents.SecurityPolicy.resolve(ws, %{}, nil)
+        assert ProviderRouting.auto_local_bwrap?(policy, :gemini, ws)
+        refute ProviderRouting.auto_local_bwrap?(policy, :claude, ws)
+      end
+    end
+
+    test "an explicit podman backend still refuses agy without a key, and says why" do
+      ws = sandbox_ws!(%{"backend" => "podman"})
+
+      assert {:error, {:sandbox_backend, :gemini, detail}} =
+               ProviderRouting.ensure_sandbox_backend(:gemini, task!(ws), ws)
+
+      assert detail =~ "not supported by sandbox.backend podman"
+    end
+  end
 end
