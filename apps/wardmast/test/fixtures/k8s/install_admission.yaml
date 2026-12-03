@@ -452,6 +452,10 @@ spec:
               value: mesaana-k3s
             - name: ARB_K8S_SELF_UPGRADE
               value: 'false'
+            - name: RELEASE_MODE
+              value: interactive
+            - name: ERL_AFLAGS
+              value: +S 2:2
             - name: ARB_POD_IP
               valueFrom:
                 fieldRef:

@@ -121,6 +121,12 @@ defmodule Wardmast.NodeAgent.K8s.ControllerManifest do
         %{"name" => "ARB_PRIMARY_URL", "value" => primary_url},
         %{"name" => "ARB_NODE_NAME", "value" => node_name},
         %{"name" => "ARB_K8S_SELF_UPGRADE", "value" => to_string(self_upgrade)},
+        # bd-alr3zr: the controller's baseline memory. `RELEASE_MODE=interactive` loads a module when it is first
+        # used instead of all ~5.5k of the release at boot (~200-300 MiB of code and JIT mappings, almost none of
+        # it an agent-role controller's), and `+S 2:2` caps the schedulers (each has its own allocators) at what a
+        # 1-CPU limit can use, instead of one per CPU of the node. Measured in `docs/design/remote-workers.md`.
+        %{"name" => "RELEASE_MODE", "value" => "interactive"},
+        %{"name" => "ERL_AFLAGS", "value" => "+S 2:2"},
         # K13: the addresses the readiness canary probes (`K8s.Canary.targets_from_env/1`).
         field_ref("ARB_POD_IP", "status.podIP"),
         field_ref("ARB_NODE_IP", "status.hostIP")
