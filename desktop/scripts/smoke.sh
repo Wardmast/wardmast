@@ -34,6 +34,17 @@ set -euo pipefail
 bin="${1:?usage: smoke.sh <arbiter-desktop-binary> [release-dir]}"
 release="${2:-}"
 bin="$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")"
+[ -x "$bin" ] || { echo "SMOKE FAIL: $bin is not executable" >&2; exit 1; }
+
+# AppImages normally mount via FUSE; fall back to extract-and-run in
+# environments (like minimal containers) without /dev/fuse access.
+case "$bin" in
+  *.AppImage)
+    if [ ! -e /dev/fuse ] || [ ! -r /dev/fuse ] || [ ! -w /dev/fuse ]; then
+      export APPIMAGE_EXTRACT_AND_RUN=1
+    fi
+    ;;
+esac
 
 # Short on purpose: unix socket paths are limited to ~100 bytes.
 work="$(mktemp -d "${TMPDIR:-/tmp}/arbsmoke.XXXXXX")"

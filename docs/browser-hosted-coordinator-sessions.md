@@ -569,6 +569,42 @@ which checks the preconditions, runs the test from `apps/wardmast` (an umbrella
    side (`Wardmast.Sessions.Naming.runtime_dir/0`) could never itself have
    produced.
 
+
+### 4.11 Status — HC T12 shipped: resume-on-relaunch (bd-avph78)
+
+A host reboot or an idle reap ends a session, not the conversation. Relaunching
+used to start cold; `Wardmast.Sessions.relaunch/2` (`Wardmast.Sessions.Resume`)
+now picks the provider session back up.
+
+* **A relaunch is a new row**, linked to the ended one by `resumed_from_id`
+  (sessions are scaffolded per id, so the old config dir and cwd are not reused).
+  It carries the old row's launch shape (provider, workspace, name, auth mode,
+  dispatch / Remote Control flags). `resume_mode` (`:resumed` | `:cold`) and
+  `resume_note` record what happened and why; the sessions list shows the note.
+* **What is resumed is the old row's *current* provider session id** — the one
+  `Sessions.Stream` keeps current across `--resume`/compaction rollover (§7.5).
+  If the reader never persisted a newer rollover, the newest `*.jsonl` in the old
+  config dir wins when it is newer than the recorded one. The new row is seeded
+  with that id, so the reader follows any later rollover as usual and a relaunched
+  row is itself relaunchable (`Resume.lineage/1` walks the rows).
+* **The transcript is seeded, then `--resume` is emitted.** The JSONL is copied
+  from the old config dir (else the `SessionArchive` copy `mark_ended/2` took)
+  into `<new config dir>/projects/<slug of new cwd>/<id>.jsonl`, and only then
+  does `launch.sh` get `claude --resume <id>`. Nothing found, or a copy that
+  fails, means a **cold start with the reason on the row** — never a launch that
+  dies on "No conversation found", and never a silent downgrade.
+* **Idle reaper.** The reaper ends a row exactly as Kill does (`mark_ended/2`
+  archives the transcript and keeps `provider_session_id`), so a reaped session
+  is relaunchable without the reaper knowing about it. A relaunch of a row whose
+  earlier relaunch is still live is refused (`{:already_relaunched, id}`): two
+  coordinators must not resume one conversation.
+* **Scope.** Coordinator sessions only (pair, refine and login rows are bound to
+  a ticket or a login flow); Claude Code only (agy has no resumable session and
+  relaunches cold, saying so). A mode-A (`:oauth_token`) row resolves its token
+  from the workspace again; a row launched with a per-launch `:account` that the
+  workspace does not also carry fails visibly at provisioning rather than
+  silently changing auth.
+
 ## 5. Transport and protocol (research task 2)
 
 ### 5.1 Channel, not LiveView hook-only
