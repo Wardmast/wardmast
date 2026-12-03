@@ -2243,22 +2243,22 @@ defmodule Wardmast.Mergers.Gitlab do
   # `:canceling`, and the next poll retries.
   defp resolve_canceling(cfg, %{"id" => id} = pipeline, :canceling) do
     if canceling_grace_over?(pipeline) do
-      case pipeline_jobs(cfg, id) do
-        {:ok, jobs} ->
-          case for(job <- jobs, genuinely_failed_job?(job), do: Map.get(job, "name")) do
-            [] -> {:canceled, []}
-            names -> {:failed, Enum.uniq(names)}
-          end
-
-        {:error, _} ->
-          {:canceling, []}
-      end
+      cfg |> pipeline_jobs(id) |> settle_canceling()
     else
       {:canceling, []}
     end
   end
 
   defp resolve_canceling(_cfg, _pipeline, status), do: {status, []}
+
+  defp settle_canceling({:ok, jobs}) do
+    case for(job <- jobs, genuinely_failed_job?(job), do: Map.get(job, "name")) do
+      [] -> {:canceled, []}
+      names -> {:failed, Enum.uniq(names)}
+    end
+  end
+
+  defp settle_canceling(_error), do: {:canceling, []}
 
   defp canceling_grace_over?(pipeline) do
     stamp = Map.get(pipeline, "updated_at") || Map.get(pipeline, "created_at")
