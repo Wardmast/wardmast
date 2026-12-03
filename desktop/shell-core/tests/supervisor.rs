@@ -140,6 +140,53 @@ fn retry_after_a_boot_failure_launches_again() {
 }
 
 #[test]
+fn an_update_rollback_marker_relaunches_a_boot_failed_app_without_a_click() {
+    // The new release crashes at boot until the shell gives up; the updater then
+    // rolls back, re-points `current` and drops the retry marker.
+    let mut fake = Fake::new("rollback-retry", &[("FAKE_MODE", "exit")]);
+    fake.config.max_boot_failures = 1;
+    fake.enable_data_home();
+    let sup = Supervisor::start(fake.config.clone());
+    sup.wait_for(WAIT, |s| matches!(s, State::BootFailed { .. }))
+        .unwrap();
+    assert_eq!(fake.starts(), 1);
+    let events = sup.subscribe();
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        arbiter_shell_core::update_hold::retry_path(&fake.data_home),
+        format!(r#"{{"at":{at}}}"#),
+    )
+    .unwrap();
+    // No `sup.retry()`: the marker alone relaunches it.
+    let seen: Vec<State> = std::iter::from_fn(|| events.recv_timeout(WAIT).ok())
+        .take_while(|s| !matches!(s, State::BootFailed { .. }))
+        .collect();
+    assert!(
+        seen.iter().any(|s| matches!(s, State::Starting { .. })),
+        "{seen:?}"
+    );
+    assert_eq!(fake.starts(), 2);
+    assert!(!arbiter_shell_core::update_hold::retry_path(&fake.data_home).exists());
+    sup.stop();
+}
+
+#[test]
+fn a_boot_failed_app_stays_down_without_a_retry_marker() {
+    let mut fake = Fake::new("no-marker", &[("FAKE_MODE", "exit")]);
+    fake.config.max_boot_failures = 1;
+    fake.enable_data_home();
+    let sup = Supervisor::start(fake.config.clone());
+    sup.wait_for(WAIT, |s| matches!(s, State::BootFailed { .. }))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(fake.starts(), 1);
+    sup.stop();
+}
+
+#[test]
 fn a_release_that_never_becomes_ready_is_a_boot_failure() {
     let mut fake = Fake::new("hang", &[("FAKE_MODE", "hang")]);
     fake.config.ready_timeout = Duration::from_millis(300);

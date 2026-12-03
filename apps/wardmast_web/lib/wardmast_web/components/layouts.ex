@@ -280,6 +280,7 @@ defmodule WardmastWeb.Layouts do
         update={@update}
         deploy={@deploy}
         live_workers={@update_live_workers}
+        install_instructions={install_instructions(@update)}
         dismissed={dismissed_update(@update, @current_path)}
       />
       {render_slot(@inner_block)}
@@ -627,6 +628,9 @@ defmodule WardmastWeb.Layouts do
   attr :deploy, :map, default: nil
   attr :dismissed, :string, default: nil
   attr :live_workers, :integer, default: 0
+  # How to update an install the in-app updater will not touch (a .deb); when
+  # set, it replaces the Update button.
+  attr :install_instructions, :string, default: nil
 
   def update_notice(assigns) do
     assigns =
@@ -660,7 +664,12 @@ defmodule WardmastWeb.Layouts do
           >
             Release notes
           </a>
-          · deploy with <code id="update-deploy-command">arb server deploy</code>
+          <span :if={is_nil(@install_instructions)}>
+            · deploy with <code id="update-deploy-command">arb server deploy</code>
+          </span>
+        </p>
+        <p :if={@install_instructions} id="update-managed-instructions" class="mt-1">
+          {@install_instructions}
         </p>
       </div>
       <.form
@@ -683,7 +692,7 @@ defmodule WardmastWeb.Layouts do
         </button>
       </.form>
       <.form
-        :if={@deploy_state != "running"}
+        :if={@deploy_state != "running" and is_nil(@install_instructions)}
         for={%{}}
         as={:update}
         id="update-deploy-form"
@@ -895,6 +904,13 @@ defmodule WardmastWeb.Layouts do
   defp live_workers_sentence(_) do
     "The update will not start while workers are actively working — it stops and says so here."
   end
+
+  # The how-to-update text for a desktop install managed another way (.deb), nil
+  # otherwise — and only read when an update is on offer.
+  defp install_instructions(%{update_available?: true, latest: latest}),
+    do: Wardmast.Release.InstallKind.update_instructions(latest)
+
+  defp install_instructions(_), do: nil
 
   defp live_worker_count(true), do: Wardmast.Release.SelfDeploy.live_worker_count()
   defp live_worker_count(_), do: 0
