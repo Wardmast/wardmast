@@ -283,6 +283,62 @@ defmodule Wardmast.NodeAgent.K8s.CanaryTest do
       assert [%{method: "POST"} | _] = FakeK8sApi.requests(api)
     end
 
+    test "a bridge closed on the first run but open on a retry is reported open", %{
+      client: client,
+      api: api
+    } do
+      closed = String.replace(@all_closed, "probe bridge open", "probe bridge closed")
+      runs = start_supervised!({Agent, fn -> 0 end})
+
+      FakeK8sApi.on_create(api, fn pod ->
+        n = Agent.get_and_update(runs, &{&1, &1 + 1})
+        finished("Succeeded", if(n == 0, do: closed, else: @all_closed)).(pod)
+      end)
+
+      assert %{outcome: :enforced, bridge: :open} =
+               Canary.run(client, Fx.config(), opts(bridge_retries: 2, bridge_retry_ms: 1))
+
+      assert Agent.get(runs, & &1) == 2
+      assert {:ok, %{items: []}} = Wardmast.NodeAgent.K8s.Client.list_pods(client)
+    end
+
+    test "a bridge that stays closed is retried a bounded number of times, then reported", %{
+      client: client,
+      api: api
+    } do
+      closed = String.replace(@all_closed, "probe bridge open", "probe bridge closed")
+      runs = start_supervised!({Agent, fn -> 0 end})
+
+      FakeK8sApi.on_create(api, fn pod ->
+        Agent.update(runs, &(&1 + 1))
+        finished("Succeeded", closed).(pod)
+      end)
+
+      assert %{outcome: :enforced, bridge: :closed} =
+               Canary.run(client, Fx.config(), opts(bridge_retries: 2, bridge_retry_ms: 1))
+
+      assert Agent.get(runs, & &1) == 3
+    end
+
+    test "an unenforced verdict is never retried", %{client: client, api: api} do
+      log =
+        @all_closed
+        |> String.replace("probe internet closed", "probe internet open")
+        |> String.replace("probe bridge open", "probe bridge closed")
+
+      runs = start_supervised!({Agent, fn -> 0 end})
+
+      FakeK8sApi.on_create(api, fn pod ->
+        Agent.update(runs, &(&1 + 1))
+        finished("Succeeded", log).(pod)
+      end)
+
+      assert %{outcome: :unenforced} =
+               Canary.run(client, Fx.config(), opts(bridge_retries: 2, bridge_retry_ms: 1))
+
+      assert Agent.get(runs, & &1) == 1
+    end
+
     test "a probe that connected is unenforced", %{client: client, api: api} do
       log = String.replace(@all_closed, "probe internet closed", "probe internet open")
       FakeK8sApi.on_create(api, finished("Succeeded", log))

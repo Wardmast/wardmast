@@ -90,6 +90,8 @@ defmodule Wardmast.NodeAgent.K8s.Canary do
   @default_timeout_ms 120_000
   @default_poll_ms 1_000
   @deadline_s 240
+  @bridge_retries 3
+  @bridge_retry_ms 10_000
 
   @script ~S"""
   set -u
@@ -329,11 +331,49 @@ defmodule Wardmast.NodeAgent.K8s.Canary do
 
   @doc """
   Create the canary, wait for it, judge it, delete it. Options as `pod/2` plus
-  `:timeout_ms` (default 120 s) and `:poll_ms` (default 1 s). Never raises on an API
+  `:timeout_ms` (default 120 s), `:poll_ms` (default 1 s), `:bridge_retries` (default 3) and
+  `:bridge_retry_ms` (default 10 s): how often, and after what pause, an enforced run whose
+  bridge probe was closed is re-run before `bridge: :closed` is reported. Never raises on an API
   failure; the pod is deleted whatever happens.
   """
   @spec run(Client.t(), map() | keyword(), keyword()) :: result()
   def run(client, config, opts) do
+    run_once(client, config, opts)
+    |> retry_closed_bridge(
+      client,
+      config,
+      opts,
+      Keyword.get(opts, :bridge_retries, @bridge_retries)
+    )
+  end
+
+  # A bridge probe that did not connect while every policy probe held is, right after a
+  # helm upgrade, usually timing: the Service still routed to the terminating controller
+  # pod, or the new one had no listener yet. Re-run the whole canary (a fresh pod, so the
+  # CNI state is fresh too) a bounded number of times before reporting `bridge: :closed`.
+  # Only that verdict is retried: an `:unenforced` or inconclusive run is never hidden by
+  # a retry, and a bridge that is really blocked stays closed on every attempt and is
+  # reported after the last one.
+  defp retry_closed_bridge(%{outcome: :enforced, bridge: :closed} = last, client, config, opts, n)
+       when n > 0 do
+    Process.sleep(Keyword.get(opts, :bridge_retry_ms, @bridge_retry_ms))
+
+    case run_once(client, config, opts) do
+      %{outcome: :enforced, bridge: :closed} = again ->
+        retry_closed_bridge(again, client, config, opts, n - 1)
+
+      %{outcome: :enforced} = better ->
+        better
+
+      # The retry could not conclude (an API blip): keep the earlier conclusive result.
+      _inconclusive ->
+        last
+    end
+  end
+
+  defp retry_closed_bridge(result, _client, _config, _opts, _n), do: result
+
+  defp run_once(client, config, opts) do
     case pod(config, opts) do
       {:ok, pod} -> create_and_judge(client, pod, opts)
       {:error, reason} -> result(:inconclusive, reason: {:bad_canary, reason})
