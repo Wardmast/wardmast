@@ -28,7 +28,9 @@ defmodule WardmastWeb.Api.IssueBulkReadTest do
     :telemetry.attach(
       id,
       [:wardmast, :repo, :query],
-      fn _, _, _, _ -> send(me, {:q, ref}) end,
+      # Count only queries issued by this (the request's) process: a query from
+      # another test's or the app's background process must not leak into the count.
+      fn _, _, _, _ -> if self() == me, do: send(me, {:q, ref}) end,
       nil
     )
 
@@ -103,6 +105,7 @@ defmodule WardmastWeb.Api.IssueBulkReadTest do
 
     grow(ws, 10)
     large = count_queries(fn -> get(conn, url) end)
+    assert small > 0
     assert small == large
   end
 
