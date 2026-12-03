@@ -809,7 +809,7 @@ spec:
         - {name: ARB_PRIMARY_URL, value: https://<primary>.<tailnet>.ts.net}
         - {name: ARB_NODE_NAME, value: my-cluster-k3s}
         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-        resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
+        resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "1", memory: 1Gi}}   # bd-alr3zr: see "Controller memory" below
         volumeMounts: [{name: join, mountPath: /etc/arb/join, readOnly: true},
                        {name: config, mountPath: /etc/arb/config, readOnly: true},
                        {name: tmp, mountPath: /tmp}]
@@ -820,6 +820,15 @@ spec:
 ```
 
 The controller runs under the same hardening as a worker; it has a service-account token (it needs the API) and it does not run untrusted code.
+
+**Controller memory (bd-alr3zr, GitHub #1717).** The controller container ran at ~460-495Mi from boot under a 512Mi limit (a fresh instance: cgroup `memory.current` 486 MB, `memory.peak` 519 MB; anon 383M, shmem 91M, file 91M) and was OOMKilled twice on 2026-12-03. Growth over time is *not* established, the baseline is the problem. What makes the baseline (measured in a dev VM, OTP 29 JIT, 8 CPUs, `ARB_ROLE=agent`; not the release image, so the absolute numbers differ, the proportions are what carries over):
+
+| | RSS at start | of which anon / shmem | after loading all 5584 modules (what a release's embedded mode does at boot) |
+|---|---|---|---|
+| default (8 schedulers) | 306 MiB | 244 / 48 | 498 MiB (anon 307, shmem 177; BEAM `code` 31 -> 116 MiB) |
+| `+S 2:2` | 149 MiB | 105 / 31 | 450 MiB (anon 261, shmem 176) |
+
+So two things the controller does not need: **every module of the release loaded at boot** (an agent-role VM starts one supervisor, `NodeAgent.Supervisor`, and uses a few hundred of the ~5.5k modules; the rest are the primary's, and the JIT maps code for each of them, hence the shmem), and **one scheduler per CPU of the node** (each scheduler has its own allocator instances; the container is limited to 1 CPU). The Deployment therefore sets `RELEASE_MODE=interactive` (modules load when first used) and `ERL_AFLAGS=+S 2:2` (`ControllerManifest` and the chart, same two variables). On the 8-CPU dev VM that is 498 -> 149 MiB at start; modules load lazily as the controller works, so it grows from there, by an amount `MemoryReport` (below) will show. The limit default also goes to 512Mi request / 1Gi limit (`Quota.controller_resources/0`, the chart's `controller.resources`, and the derived quota: `requests.memory` +256Mi, `limits.memory` +512Mi); the limit stays within the `LimitRange`'s `maxLimitRequestRatio` (memory 2) of the request, and is about twice the 519 MB peak. What the tests rule out as growth: bridge connections (200+ open/close cycles through the real `:9443` listener leave no process, monitor, stream or binary behind: `bridge_leak_test.exs`) and the seed / checkout transfers (streamed: 256 MiB moved with a VM peak growth of about 40 MiB down and 7 MiB up, a few buffers per hop and not the transfer's size: `transfer_memory_test.exs`). `Wardmast.NodeAgent.MemoryReport` logs one `controller memory:` line a minute (the container's cgroup `memory.current` / `memory.max`, the VM's memory classes, the biggest processes and ETS tables), at `warning` past 70% of the limit, so growth, if there is any, names its holder.
 
 #### 2.3 Reaching the primary (the part a machine does not have)
 

@@ -10,6 +10,7 @@ defmodule WardmastWeb.SettingsLiveTest do
   use WardmastWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
+  import Wardmast.DataCase, only: [put_app_env: 3]
 
   alias Wardmast.Board.Autopilot
   alias Wardmast.Settings
@@ -292,6 +293,101 @@ defmodule WardmastWeb.SettingsLiveTest do
     test "carries no secret fields", %{conn: conn} do
       view = live_settings(conn)
       refute has_element?(view, ~s(input[type="password"]))
+    end
+  end
+
+  describe "crash reporting" do
+    setup do
+      {:ok, _} = Settings.set_crash_reporting_enabled(nil)
+      {:ok, _} = Settings.set_crash_reporting_install_id(nil)
+      :ok
+    end
+
+    test "is hidden when no API key is configured", %{conn: conn} do
+      put_app_env(:wardmast, :crash_reporting,
+        endpoint: "https://appsignal-endpoint.net/errors",
+        api_key: nil
+      )
+
+      view = live_settings(conn)
+      refute has_element?(view, "#settings-crash-reporting")
+    end
+
+    test "shows real example, schema link, opt-in/out and install id reset when key is configured",
+         %{conn: conn} do
+      tmp_dir =
+        Path.join(System.tmp_dir!(), "arb-settings-cr-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(tmp_dir)
+      reports_dir = Path.join(tmp_dir, "crash-reports")
+      state_path = Path.join(tmp_dir, "crash-reporting.json")
+      on_exit(fn -> File.rm_rf!(tmp_dir) end)
+
+      put_app_env(:wardmast, :crash_reporting,
+        endpoint: "https://appsignal-endpoint.net/errors",
+        api_key: "fe-test-key",
+        reports_dir: reports_dir,
+        state_path: state_path
+      )
+
+      view = live_settings(conn)
+      assert has_element?(view, "#settings-crash-reporting")
+      assert has_element?(view, "#settings-crash-reporting-state", "off")
+
+      assert has_element?(
+               view,
+               ~s(#settings-crash-reporting-schema-link[href="/settings/crash-reporting/schema"])
+             )
+
+      # Real example payload conforms to published schema
+      example_html =
+        view
+        |> element("#settings-crash-reporting-example")
+        |> render()
+
+      [_, example_json] = Regex.run(~r/<pre[^>]*>(.*?)<\/pre>/s, example_html)
+
+      decoded_example =
+        example_json
+        |> String.replace("&quot;", "\"")
+        |> String.replace("&amp;", "&")
+        |> String.replace("&lt;", "<")
+        |> String.replace("&gt;", ">")
+        |> String.trim()
+        |> Jason.decode!()
+
+      assert :ok = Wardmast.CrashReporting.Schema.validate_payload(decoded_example)
+
+      # Opt in
+      view |> element("#settings-crash-reporting-enable") |> render_click()
+      assert Wardmast.CrashReporting.enabled?()
+      assert has_element?(view, "#settings-crash-reporting-state", "on")
+
+      first_id = Wardmast.CrashReporting.install_id()
+      assert is_binary(first_id) and byte_size(first_id) > 10
+      assert has_element?(view, "#settings-crash-reporting-install-id", first_id)
+
+      # Reset install ID
+      view |> element("#settings-crash-reporting-reset-id") |> render_click()
+      second_id = Wardmast.CrashReporting.install_id()
+      assert second_id != first_id
+      assert has_element?(view, "#settings-crash-reporting-install-id", second_id)
+
+      # Seed an unsent report and opt out -> deletes unsent reports
+      File.mkdir_p!(reports_dir)
+      unsent = Path.join(reports_dir, "shell-panic-1.json")
+      File.write!(unsent, ~s({"error":{"name":"RustPanic"}}))
+
+      view |> element("#settings-crash-reporting-disable") |> render_click()
+      refute Wardmast.CrashReporting.enabled?()
+      assert has_element?(view, "#settings-crash-reporting-state", "off")
+      refute File.exists?(unsent)
+
+      # Published schema route works
+      schema_conn = get(conn, ~p"/settings/crash-reporting/schema")
+      body = response(schema_conn, 200)
+      assert body =~ "Crash Reporting Schema"
+      assert body =~ "appsignal-endpoint.net"
     end
   end
 end

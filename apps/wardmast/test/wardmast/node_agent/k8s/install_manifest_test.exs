@@ -596,6 +596,9 @@ defmodule Wardmast.NodeAgent.K8s.InstallManifestTest do
       env = Map.new(controller["env"], &{&1["name"], &1["value"]})
       assert env["ARB_PRIMARY_URL"] == "https://arbiter.tail1234.ts.net"
       assert env["ARB_NODE_NAME"] == "mesaana-k3s"
+      # bd-alr3zr: lazy code loading and 2 schedulers keep the controller's baseline low
+      assert env["RELEASE_MODE"] == "interactive"
+      assert env["ERL_AFLAGS"] == "+S 2:2"
 
       join = Enum.find(spec["volumes"], &(&1["name"] == "join"))
       assert join["secret"] == %{"secretName" => "wardmast-join", "optional" => true}

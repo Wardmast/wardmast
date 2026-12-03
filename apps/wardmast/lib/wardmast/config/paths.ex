@@ -97,6 +97,28 @@ defmodule Wardmast.Config.Paths do
   end
 
   @doc """
+  Directory holding queued opt-in crash reports (server reports and desktop
+  shell panics) under `<data home>/crash-reports`.
+  """
+  @spec crash_reports_dir() :: String.t()
+  def crash_reports_dir do
+    resolve("WARDMAST_CRASH_REPORTS_DIR", :crash_reports_dir, fn ->
+      data_home_path("crash-reports")
+    end)
+  end
+
+  @doc """
+  Path to `<data home>/crash-reporting.json`, the shared opt-in state and
+  install_id file read by the desktop shell on startup and panic.
+  """
+  @spec crash_reporting_state_path() :: String.t()
+  def crash_reporting_state_path do
+    resolve("WARDMAST_CRASH_REPORTING_STATE_PATH", :crash_reporting_state_path, fn ->
+      data_home_path("crash-reporting.json")
+    end)
+  end
+
+  @doc """
   Root for **disposable sandbox scaffolding** whose lifetime is owned by a
   run, not by a cleaner (bd-b6noq9, #1930).
 

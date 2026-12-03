@@ -26,6 +26,7 @@ defmodule WardmastWeb.SettingsLive do
   use WardmastWeb, :live_view
 
   alias Wardmast.Board.Autopilot
+  alias Wardmast.CrashReporting
   alias Wardmast.Settings
   alias Wardmast.Settings.Registry
   alias WardmastWeb.CoreComponents.Core
@@ -122,6 +123,45 @@ defmodule WardmastWeb.SettingsLive do
     end
   end
 
+  def handle_event("crash_reporting_enable", _params, socket) do
+    case CrashReporting.opt_in() do
+      {:ok, _install_id} ->
+        {:noreply,
+         socket
+         |> load()
+         |> put_flash(:info, "Opt-in crash reporting enabled.")}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Crash reporting is not configured.")}
+    end
+  end
+
+  def handle_event("crash_reporting_disable", _params, socket) do
+    case CrashReporting.opt_out() do
+      :ok ->
+        {:noreply,
+         socket
+         |> load()
+         |> put_flash(:info, "Crash reporting disabled and unsent reports deleted.")}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Could not disable crash reporting.")}
+    end
+  end
+
+  def handle_event("crash_reporting_reset_id", _params, socket) do
+    case CrashReporting.reset_install_id() do
+      {:ok, _install_id} ->
+        {:noreply,
+         socket
+         |> load()
+         |> put_flash(:info, "Install ID reset to a new random value.")}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Could not reset install ID.")}
+    end
+  end
+
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
   # ---- state ----------------------------------------------------------------
@@ -133,6 +173,24 @@ defmodule WardmastWeb.SettingsLive do
     |> assign(:settings, settings)
     |> assign(:autopilot, load_autopilot())
     |> assign(:agent_types, Wardmast.Agents.valid_agent_types())
+    |> assign(:crash_reporting, load_crash_reporting())
+  end
+
+  defp load_crash_reporting do
+    if CrashReporting.configured?() do
+      install_id = CrashReporting.install_id()
+
+      %{
+        configured?: true,
+        enabled?: CrashReporting.enabled?(),
+        install_id: install_id,
+        schema_version: CrashReporting.schema_version(),
+        example_json:
+          Jason.encode!(CrashReporting.example_report(install_id: install_id), pretty: true)
+      }
+    else
+      %{configured?: false}
+    end
   end
 
   # The scheduler's live answer, with the persisted row as the source of "who
@@ -252,6 +310,8 @@ defmodule WardmastWeb.SettingsLive do
             error={@errors["output_offload"]}
           />
         </Core.panel>
+
+        <.crash_reporting_panel :if={@crash_reporting.configured?} cr={@crash_reporting} />
 
         <Core.panel id="settings-appearance" title="Appearance">
           <div class="flex items-center justify-between gap-4">
@@ -601,4 +661,95 @@ defmodule WardmastWeb.SettingsLive do
       "border-[color-mix(in_oklch,var(--arb-attention)_45%,transparent)] text-[var(--arb-attention)]"
 
   defp autopilot_class(nil), do: "border-[var(--border-default)] text-[var(--text-label)]"
+
+  attr :cr, :map, required: true
+
+  defp crash_reporting_panel(assigns) do
+    ~H"""
+    <Core.panel id="settings-crash-reporting" title="Crash reporting" meta="opt-in">
+      <div class="flex flex-col gap-4">
+        <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] sm:gap-6">
+          <div class="min-w-0">
+            <div class="text-[12.5px] font-medium text-[var(--text-title)]">
+              Send anonymized crash reports
+            </div>
+            <p class="m-0 mt-0.5 text-[12px] text-[var(--text-label)]">
+              Off by default. When enabled, Arbiter sends only allowlisted crash metadata (error kind,
+              a fixed-template message for a few built-in error types only (never free text), stripped stack frames, app version, OS/arch, and a random install ID)
+              to the operator-configured AppSignal endpoint. Transcripts, prompts, code, repo names/paths,
+              ticket text, usernames, hostnames, env values, and secrets are never sent. Opting out stops
+              sending immediately and deletes unsent reports.
+            </p>
+            <p class="m-0 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-label)] font-[family-name:var(--font-mono)]">
+              <span>
+                status:
+                <span id="settings-crash-reporting-state" class="text-[var(--text-primary)]">
+                  {if @cr.enabled?, do: "on", else: "off"}
+                </span>
+              </span>
+              <span>
+                schema:
+                <.link
+                  id="settings-crash-reporting-schema-link"
+                  href={~p"/settings/crash-reporting/schema"}
+                  class="text-[var(--accent-primary)] hover:underline"
+                >
+                  v{@cr.schema_version} (docs/crash-reporting-schema.md)
+                </.link>
+              </span>
+            </p>
+            <p
+              :if={@cr.install_id}
+              class="m-0 mt-1 text-[11px] text-[var(--text-label)] font-[family-name:var(--font-mono)] break-all"
+            >
+              install id:
+              <span id="settings-crash-reporting-install-id" class="text-[var(--text-primary)]">
+                {@cr.install_id}
+              </span>
+            </p>
+          </div>
+          <div class="flex flex-wrap items-start gap-2 sm:justify-end">
+            <Core.button
+              id="settings-crash-reporting-enable"
+              type="button"
+              size="sm"
+              variant="primary"
+              phx-click="crash_reporting_enable"
+            >
+              Opt in
+            </Core.button>
+            <Core.button
+              id="settings-crash-reporting-disable"
+              type="button"
+              size="sm"
+              variant="secondary"
+              phx-click="crash_reporting_disable"
+            >
+              Opt out
+            </Core.button>
+            <Core.button
+              id="settings-crash-reporting-reset-id"
+              type="button"
+              size="sm"
+              variant="secondary"
+              phx-click="crash_reporting_reset_id"
+            >
+              Reset install ID
+            </Core.button>
+          </div>
+        </div>
+
+        <div
+          id="settings-crash-reporting-example"
+          class="rounded border border-[var(--border-default)] bg-[var(--surface-panel)] p-3"
+        >
+          <div class="text-[11px] font-medium text-[var(--text-label)] mb-1.5">
+            Example payload that would be sent
+          </div>
+          <pre class="m-0 overflow-x-auto text-[11px] leading-relaxed font-[family-name:var(--font-mono)] text-[var(--text-primary)]">{@cr.example_json}</pre>
+        </div>
+      </div>
+    </Core.panel>
+    """
+  end
 end
