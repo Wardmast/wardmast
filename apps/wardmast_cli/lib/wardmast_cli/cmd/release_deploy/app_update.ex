@@ -126,7 +126,7 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.AppUpdate do
         {:ok, art}
 
       :error ->
-        have = manifest.artifacts |> Enum.map(& &1.platform) |> Enum.join(", ")
+        have = Enum.map_join(manifest.artifacts, ", ", & &1.platform)
 
         {:error, :wrong_platform,
          "#{manifest.tag} has no update for this machine (#{platform}); " <>

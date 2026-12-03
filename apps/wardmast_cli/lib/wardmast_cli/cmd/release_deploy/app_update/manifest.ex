@@ -101,20 +101,26 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.AppUpdate.Manifest do
         {:error, "artifact #{asset} has no valid sha256"}
 
       true ->
-        {:ok,
-         %{
-           platform: platform,
-           asset: asset,
-           url: if(is_binary(art["url"]), do: art["url"]),
-           sha256: sha,
-           size: size,
-           key_id: if(is_binary(art["key_id"]), do: art["key_id"]),
-           signature: if(is_binary(art["signature"]), do: art["signature"])
-         }}
+        {:ok, build_artifact(art, platform, asset, sha, size)}
     end
   end
 
   defp parse_artifact(_), do: {:error, "an artifact is missing platform, asset, sha256 or size"}
+
+  defp build_artifact(art, platform, asset, sha, size) do
+    %{
+      platform: platform,
+      asset: asset,
+      url: string_or_nil(art["url"]),
+      sha256: sha,
+      size: size,
+      key_id: string_or_nil(art["key_id"]),
+      signature: string_or_nil(art["signature"])
+    }
+  end
+
+  defp string_or_nil(v) when is_binary(v), do: v
+  defp string_or_nil(_), do: nil
 
   @doc "A tag with a pre-release suffix (`-rc1`) or no plain `vX.Y.Z` shape is not stable."
   @spec prerelease_tag?(String.t()) :: boolean()
@@ -129,7 +135,7 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.AppUpdate.Manifest do
     end
   end
 
-  @doc "`\"linux-x86_64\"` / `\"darwin-arm64\"` for an `{os, arch}` pair."
+  @doc "The platform id (`linux-x86_64`, `darwin-arm64`) for an `{os, arch}` pair."
   @spec platform_id({atom(), String.t()}) :: String.t()
   def platform_id({:darwin, "aarch64"}), do: "darwin-arm64"
   def platform_id({os, arch}), do: "#{os}-#{arch}"

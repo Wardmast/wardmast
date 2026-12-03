@@ -345,7 +345,17 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
     Restart.guard_active_workers!(allow_workers)
 
     log("Update feed: #{Feed.describe(source)}")
-    {manifest, url_for} = Feed.fetch!(source, opts[:version])
+    {tag, artifact, url} = resolve_feed_update(source, opts[:version])
+
+    extras = %{update_feed: Feed.describe(source)}
+    populate = &populate_from_feed(&1, tag, artifact, url)
+    deploy(tag, populate, Map.merge(run, %{extras: extras, self_update: nil}))
+  end
+
+  # Fetch the manifest and run every pre-download refusal (signature, platform,
+  # version, stability). Dies on the first; returns what to download otherwise.
+  defp resolve_feed_update(source, version) do
+    {manifest, url_for} = Feed.fetch!(source, version)
 
     {tag, artifact} =
       case AppUpdate.plan(manifest, HostCheck.platform(), Bundle.installed_version()) do
@@ -354,31 +364,25 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
       end
 
     url = url_for.(artifact) || Output.die("#{tag} has no download address for #{artifact.asset}")
+    {tag, artifact, url}
+  end
 
-    populate = fn target_dir ->
-      log("Downloading #{artifact.asset} (#{tag})…")
-      bytes = Feed.download!(url)
+  # Download, verify against the *signed* checksum, only then unpack.
+  defp populate_from_feed(target_dir, tag, artifact, url) do
+    log("Downloading #{artifact.asset} (#{tag})…")
+    bytes = Feed.download!(url)
 
-      case AppUpdate.verify_download(artifact, bytes) do
-        :ok ->
-          log(
-            "Signature and checksum verified (sha256 #{String.slice(artifact.sha256, 0, 12)}…)."
-          )
-
-        {:error, _code, message} ->
-          Output.die(message)
-      end
-
-      ReleaseFiles.unpack!(bytes, target_dir)
-      ReleaseFiles.retain_tarball!(target_dir, bytes, artifact.sha256)
-
-      # The release that is running (the app's bundle, on a first update) becomes
-      # `current`, so the rollback has a prior to return to.
-      Bundle.seed_current!()
+    case AppUpdate.verify_download(artifact, bytes) do
+      :ok -> log("Checksum verified (sha256 #{String.slice(artifact.sha256, 0, 12)}…).")
+      {:error, _code, message} -> Output.die(message)
     end
 
-    extras = %{update_feed: Feed.describe(source)}
-    deploy(tag, populate, Map.merge(run, %{extras: extras, self_update: nil}))
+    ReleaseFiles.unpack!(bytes, target_dir)
+    ReleaseFiles.retain_tarball!(target_dir, bytes, artifact.sha256)
+
+    # The release that is running (the app's bundle, on a first update) becomes
+    # `current`, so the rollback has a prior to return to.
+    Bundle.seed_current!()
   end
 
   # ---- source: locally-built release (bd-bbgw7k) ----------------------------

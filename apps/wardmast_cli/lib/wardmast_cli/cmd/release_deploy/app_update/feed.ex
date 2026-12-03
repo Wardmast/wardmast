@@ -69,16 +69,8 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.AppUpdate.Feed do
   def fetch!({:github, repo}, tag) do
     path = if tag, do: "releases/tags/#{tag}", else: "releases/latest"
     release = get_json!(api() <> "/repos/#{repo}/" <> path, "the release list of #{repo}")
-    rtag = release["tag_name"]
-
+    rtag = release_tag!(release, repo)
     assets = if is_list(release["assets"]), do: release["assets"], else: []
-
-    unless is_binary(rtag) do
-      Output.die("the release feed of #{repo} returned no release tag")
-    end
-
-    if release["draft"] == true,
-      do: Output.die("#{rtag} is a draft release — refusing to install.")
 
     manifest_url =
       asset_url(assets, "arbiter-#{rtag}-update.json") ||
@@ -88,13 +80,8 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.AppUpdate.Feed do
             "new package from the release page instead."
         )
 
-    manifest =
-      case get_json!(manifest_url, "the update manifest of #{rtag}") do
-        %{} = m -> if release["prerelease"] == true, do: Map.put(m, "prerelease", true), else: m
-        other -> other
-      end
-
-    {manifest, fn art -> art.url || asset_url(assets, art.asset) end}
+    manifest = get_json!(manifest_url, "the update manifest of #{rtag}")
+    {flag_prerelease(manifest, release), fn art -> art.url || asset_url(assets, art.asset) end}
   end
 
   def fetch!({:url, url}, _tag) do
@@ -106,7 +93,24 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.AppUpdate.Feed do
      end}
   end
 
+  defp release_tag!(release, repo) do
+    tag = release["tag_name"]
+    unless is_binary(tag), do: Output.die("the release feed of #{repo} returned no release tag")
+
+    if release["draft"] == true,
+      do: Output.die("#{tag} is a draft release — refusing to install.")
+
+    tag
+  end
+
+  # GitHub's own prerelease flag can only tighten what the signed manifest says.
+  defp flag_prerelease(%{} = manifest, %{"prerelease" => true}),
+    do: Map.put(manifest, "prerelease", true)
+
+  defp flag_prerelease(manifest, _release), do: manifest
+
   @doc "Download an artifact's bytes. Dies on any HTTP error."
+
   @spec download!(String.t()) :: binary()
   def download!(url) do
     unless allowed_url?(url), do: Output.die("refusing to download from #{url}: not an https URL")
