@@ -150,7 +150,7 @@ defmodule Wardmast.Worker.RemoteResumePushTest do
         }
       )
 
-    on_exit(fn -> if Process.alive?(author), do: GenServer.stop(author, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(author, :normal) end)
     :ok = Worker.advance(author, :claude)
     put_session(author, %{exit_status: nil})
 

@@ -68,7 +68,7 @@ defmodule Wardmast.Tasks.PullFromMergeQueueTest do
   defp stop(nil), do: :ok
 
   defp stop(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     :ok
   catch
     :exit, _ -> :ok

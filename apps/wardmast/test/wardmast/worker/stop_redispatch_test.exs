@@ -84,7 +84,7 @@ defmodule Wardmast.Worker.StopRedispatchTest do
 
       # The re-dispatch's start_worker attaches a fresh, live worker (18:47:44).
       {:ok, pid} = Worker.start(task_id: task.id, repo: "r", workspace_id: ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid) end)
 
       assert {:ok, aligned} = Dispatch.realign_task_if_orphaned(task.id, pid)
       assert aligned.state == :active
@@ -105,7 +105,7 @@ defmodule Wardmast.Worker.StopRedispatchTest do
       {:ok, _} = Ash.update(task, %{}, action: :close)
 
       {:ok, pid} = Worker.start(task_id: task.id, repo: "r", workspace_id: ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid) end)
       :sys.replace_state(pid, fn st -> %{st | state: :finished, outcome: :succeeded} end)
 
       assert {:ok, still_closed} = Dispatch.realign_task_if_orphaned(task.id, pid)
@@ -117,7 +117,7 @@ defmodule Wardmast.Worker.StopRedispatchTest do
       put_state!(task, :active)
 
       {:ok, pid} = Worker.start(task_id: task.id, repo: "r", workspace_id: ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid) end)
 
       assert {:ok, aligned} = Dispatch.realign_task_if_orphaned(task.id, pid)
       assert aligned.state == :active

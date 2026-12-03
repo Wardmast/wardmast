@@ -63,7 +63,7 @@ defmodule WardmastWeb.Api.IssueReadParityTest do
       other = queued(ws, %{priority: 1})
 
       {:ok, pid} = Worker.start(task_id: early.id, repo: "arbiter", workspace_id: ws.id)
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(pid, :normal) end)
 
       assert {:ok, %{state: :queued}} = Ash.get(Issue, early.id)
 

@@ -19,7 +19,7 @@ defmodule WardmastCli.Cmd.Init do
                                  install's domain and host. Contains NO
                                  persona — that is the operator's private
                                  layer.
-    * `ARBITER_OPERATOR.md`    — the operator field guide: hard-won operating
+    * `OPERATOR_FIELD_GUIDE.md` — the coordinator field guide: hard-won operating
                                  knowledge (concurrency discipline, config
                                  safety, deploy protocol, trust-but-verify
                                  patterns). Generic and transferable; edit
@@ -259,7 +259,7 @@ defmodule WardmastCli.Cmd.Init do
   defp templated_files(assigns) do
     [
       {"AGENTS.md", render_agents_md(assigns)},
-      {"ARBITER_OPERATOR.md", render_operator_guide(assigns)},
+      {"OPERATOR_FIELD_GUIDE.md", render_operator_guide(assigns)},
       {"AGENTS.local.md", render_agents_local(assigns)},
       {".gitignore", render_gitignore(assigns)},
       {".mcp.json", render_mcp_json(assigns)},

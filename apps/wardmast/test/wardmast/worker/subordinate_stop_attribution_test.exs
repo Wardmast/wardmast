@@ -46,7 +46,7 @@ defmodule Wardmast.Worker.SubordinateStopAttributionTest do
       )
 
     {:ok, pid} = Worker.start(opts)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     pid
   end
 
@@ -295,7 +295,7 @@ defmodule Wardmast.Worker.SubordinateStopAttributionTest do
                  meta: %{role: :fix_pass}
                )
 
-      on_exit(fn -> if Process.alive?(fresh), do: GenServer.stop(fresh, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(fresh, :normal) end)
 
       assert fresh != dead_pid
       refute Process.alive?(dead_pid)
@@ -331,7 +331,7 @@ defmodule Wardmast.Worker.SubordinateStopAttributionTest do
         end)
 
       assert_received {:fresh, fresh}
-      on_exit(fn -> if Process.alive?(fresh), do: GenServer.stop(fresh, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(fresh, :normal) end)
 
       refute Process.alive?(dead_pid)
       starts = Regex.scan(~r/Worker\.start: task=/, log)

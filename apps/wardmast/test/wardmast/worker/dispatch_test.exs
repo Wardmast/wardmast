@@ -4587,7 +4587,7 @@ defmodule Wardmast.Worker.DispatchTest do
         )
 
       :ok = Worker.advance(fixpass, :implement)
-      on_exit(fn -> if Process.alive?(fixpass), do: GenServer.stop(fixpass, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(fixpass, :normal) end)
 
       assert {:error,
               {:worker_start_failed,

@@ -56,7 +56,7 @@ defmodule Wardmast.MCP.ScreenshotsPlanCheckTest do
         meta: %{worktree_path: dir, target_branch: "main", review_spawn: false}
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     %{
       dir: dir,

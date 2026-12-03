@@ -48,7 +48,7 @@ defmodule Wardmast.Tasks.ReadyParityTest do
 
   test "a queued ticket with an early-registered run is Ready on no surface", ctx do
     {:ok, pid} = Worker.start(task_id: ctx.a.id, repo: "arbiter", workspace_id: ctx.ws.id)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     # The stored state is still `queued`: the run beat the `start` transition.
     assert {:ok, %{state: :queued}} = Ash.get(Issue, ctx.a.id)

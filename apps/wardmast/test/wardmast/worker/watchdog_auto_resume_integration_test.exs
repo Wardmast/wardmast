@@ -155,7 +155,7 @@ defmodule Wardmast.Worker.WatchdogAutoResumeIntegrationTest do
     {:ok, first} = Dispatch.dispatch(task.id, force: true, repo: "ar/repo", start_driver: false)
     assert is_binary(first.worktree_path)
 
-    on_exit(fn -> if Process.alive?(first.worker_pid), do: Worker.stop(first.worker_pid) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(first.worker_pid) end)
 
     {task, first}
   end
@@ -197,7 +197,7 @@ defmodule Wardmast.Worker.WatchdogAutoResumeIntegrationTest do
   end
 
   defp stop_quietly(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     :ok
   catch
     :exit, _reason -> :ok
@@ -228,7 +228,7 @@ defmodule Wardmast.Worker.WatchdogAutoResumeIntegrationTest do
                  claude_command: @fake_agent
                })
 
-      on_exit(fn -> if Process.alive?(result.worker_pid), do: Worker.stop(result.worker_pid) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(result.worker_pid) end)
 
       # A resume, not a fresh dispatch: same worktree, new worker.
       assert result.worktree_path == first.worktree_path

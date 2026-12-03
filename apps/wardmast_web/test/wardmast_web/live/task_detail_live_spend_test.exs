@@ -81,7 +81,7 @@ defmodule WardmastWeb.TaskDetailLiveSpendTest do
   # A worker whose agent is a live port, spawned the way Dispatch spawns one.
   defp live_worker!(ctx, task_id) do
     {:ok, pid} = Worker.start(task_id: task_id, repo: "test/repo", workspace_id: ctx.ws.id)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(task_id, :normal) end)
+    on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(Worker.whereis(task_id)) end)
     :ok = Worker.advance(pid, :implement)
 
     {:ok, _port} =
@@ -258,7 +258,7 @@ defmodule WardmastWeb.TaskDetailLiveSpendTest do
       settle!(ws, task.id, %{cost_usd: nil, provider: "agy"})
 
       {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ws.id)
-      on_exit(fn -> if Process.alive?(pid), do: Worker.stop(task.id, :normal) end)
+      on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       {:ok, view, _html} = live_task(conn, ~p"/tasks/#{task.id}")
       figure = view |> element("#task-spend-figure") |> render()

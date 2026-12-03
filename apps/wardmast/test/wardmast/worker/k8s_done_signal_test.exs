@@ -33,7 +33,7 @@ defmodule Wardmast.Worker.K8sDoneSignalTest do
     :ok = Phoenix.PubSub.subscribe(Wardmast.PubSub, "workers")
     task_id = "bd-k8sdone-#{System.unique_integer([:positive])}"
     {:ok, pid} = Worker.start(task_id: task_id, repo: "r")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     %{pid: pid, task_id: task_id}
   end
 

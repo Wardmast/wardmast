@@ -66,7 +66,7 @@ defmodule Wardmast.Worker.AwaitingOperatorTest do
           meta: %{issue_type: :bug, review_spawn: false}
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
 
       {:ok, _port} =

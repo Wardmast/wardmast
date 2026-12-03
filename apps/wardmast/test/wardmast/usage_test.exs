@@ -618,7 +618,7 @@ defmodule Wardmast.UsageTest do
       {:ok, pid} =
         Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-usage")
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       cwd = tmp_dir!("usage-result")
 
@@ -687,7 +687,7 @@ defmodule Wardmast.UsageTest do
       {:ok, pid} =
         Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-usage")
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       cwd = tmp_dir!("usage-nores")
 
@@ -724,7 +724,7 @@ defmodule Wardmast.UsageTest do
       {:ok, pid} =
         Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-usage")
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       cwd = tmp_dir!("usage-disk-cwd")
       config_dir = tmp_dir!("usage-disk-cfg")
@@ -827,7 +827,7 @@ defmodule Wardmast.UsageTest do
       session_id = "twosess-#{System.unique_integer([:positive])}"
 
       {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-usage")
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       cwd = tmp_dir!("usage-2sess-cwd")
       config_dir = tmp_dir!("usage-2sess-cfg")
@@ -921,7 +921,7 @@ defmodule Wardmast.UsageTest do
       {:ok, task} = Ash.create(Issue, %{title: "config dir ordering", workspace_id: ws.id})
 
       {:ok, pid} = Worker.start(task_id: task.id, repo: "arbiter", workspace_id: ws.id)
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       cwd = tmp_dir!("usage-cfgdir-cwd")
 
@@ -966,7 +966,7 @@ defmodule Wardmast.UsageTest do
           meta: %{role: :reviewer, reviews: "bd-author"}
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       cwd = tmp_dir!("usage-review")
 
@@ -1029,7 +1029,7 @@ defmodule Wardmast.UsageTest do
           meta: %{role: :reviewer, reviews: author.id}
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       # The nil workspace_id on the worker's own state is exactly what suppresses
       # Admiral notifications and merge-queue pickup for this synthetic id — that
@@ -1108,7 +1108,7 @@ defmodule Wardmast.UsageTest do
           meta: %{role: :implementer, revises: author.id}
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       cwd = tmp_dir!("usage-impl")
 
@@ -1174,7 +1174,7 @@ defmodule Wardmast.UsageTest do
 
       # :work — normal dispatch, real workspace_id from the start.
       {:ok, work_pid} = Worker.start(task_id: author.id, repo: "arbiter", workspace_id: ws.id)
-      on_exit(fn -> if Process.alive?(work_pid), do: GenServer.stop(work_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(work_pid, :normal) end)
 
       {:ok, _} =
         Wardmast.Worker.ClaudeSession.start(
@@ -1194,7 +1194,7 @@ defmodule Wardmast.UsageTest do
           meta: %{role: :reviewer, reviews: author.id}
         )
 
-      on_exit(fn -> if Process.alive?(review_pid), do: GenServer.stop(review_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(review_pid, :normal) end)
 
       {:ok, _} =
         Wardmast.Worker.ClaudeSession.start(
@@ -1213,7 +1213,7 @@ defmodule Wardmast.UsageTest do
           meta: %{role: :implementer, revises: author.id}
         )
 
-      on_exit(fn -> if Process.alive?(impl_pid), do: GenServer.stop(impl_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(impl_pid, :normal) end)
 
       {:ok, _} =
         Wardmast.Worker.ClaudeSession.start(
@@ -1251,7 +1251,7 @@ defmodule Wardmast.UsageTest do
       {:ok, pid} =
         Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-usage")
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       cwd = tmp_dir!("usage-gemini")
 
@@ -1293,7 +1293,7 @@ defmodule Wardmast.UsageTest do
       {:ok, pid} =
         Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-usage")
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       cwd = tmp_dir!("usage-gemini-sj")
 
@@ -1370,7 +1370,7 @@ defmodule Wardmast.UsageTest do
           meta: %{role: :reviewer, reviews: "bd-author"}
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       cwd = tmp_dir!("usage-gemini-review")
 
