@@ -70,7 +70,10 @@ defmodule Wardmast.NodeAgent.K8s.SnapshotterTest do
     """)
 
     {log, status} =
-      System.cmd(H.shell(), [script], stderr_to_stdout: true, env: [{"TMPDIR", tmp}])
+      System.cmd(H.shell(), [script],
+        stderr_to_stdout: true,
+        env: H.scrub_pod_env() ++ [{"TMPDIR", tmp}]
+      )
 
     assert status == 0, log
 

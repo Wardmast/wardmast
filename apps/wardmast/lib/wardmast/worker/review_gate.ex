@@ -6824,7 +6824,8 @@ defmodule Wardmast.Worker.ReviewGate do
         lines: Enum.reverse(lines),
         stop_reason: stop_reason,
         elapsed_ms: elapsed_ms,
-        timeout_ms: Map.get(state, :timeout_ms)
+        timeout_ms: Map.get(state, :timeout_ms),
+        ended_by: entry_end_note(lines)
       })
 
     Logger.warning(
@@ -6833,6 +6834,19 @@ defmodule Wardmast.Worker.ReviewGate do
     )
 
     Map.update(state, :no_verdict_causes, [cause], &(&1 ++ [cause]))
+  end
+
+  # bd-1wb8k1: on a k8s run the pod's entry wrapper logs `arbiter entry: ...` lines
+  # (the command's end status, forwarded signals). `lines` is newest-first, so the
+  # first hit is the latest one; nil when the capture carries none.
+  defp entry_end_note(lines) do
+    Enum.find_value(lines, fn
+      line when is_binary(line) ->
+        if String.contains?(line, "arbiter entry:"), do: String.trim(line)
+
+      _ ->
+        nil
+    end)
   end
 
   # `classify_stop/2` keeps only the clean-exit reasons that change routing; the
