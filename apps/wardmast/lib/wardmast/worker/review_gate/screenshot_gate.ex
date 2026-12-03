@@ -50,7 +50,13 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
           config: Config.t(),
           opts: keyword(),
           plan_hash: String.t() | nil,
-          config_hash: String.t()
+          config_hash: String.t(),
+          optional(:delivery) => %{
+            task_id: term(),
+            config: Config.t(),
+            adapter: module() | nil,
+            mr_ref: term()
+          }
         }
   @type outcome :: Capture.run_outcome()
   @type routed ::
