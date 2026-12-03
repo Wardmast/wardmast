@@ -466,6 +466,31 @@ defmodule WardmastWeb.UpdateAvailableTest do
       assert Enum.count(LazyHTML.query(doc, "#update-managed-instructions")) == 0
     end
 
+    test "a live shell on a server wardmast.service manages shows the Update button, not instructions",
+         %{conn: conn, home: home} do
+      unit = Path.join(home, "wardmast.service")
+      File.write!(unit, "[Service]\n")
+      previous = Application.fetch_env(:wardmast, Wardmast.Release.InstallKind)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, v} -> Application.put_env(:wardmast, Wardmast.Release.InstallKind, v)
+          :error -> Application.delete_env(:wardmast, Wardmast.Release.InstallKind)
+        end
+      end)
+
+      Application.put_env(:wardmast, Wardmast.Release.InstallKind, service_files: [unit])
+      start_checker(%{"tag_name" => "v99.0.0", "html_url" => "https://example.test/r"}, "0.2.0")
+
+      for kind <- ["deb", "appimage"] do
+        install_record(home, kind)
+        doc = conn |> get(~p"/about") |> html_response(200) |> LazyHTML.from_fragment()
+
+        assert Enum.count(LazyHTML.query(doc, "#update-deploy-form")) == 1
+        assert Enum.count(LazyHTML.query(doc, "#update-managed-instructions")) == 0
+      end
+    end
+
     test "a stale desktop record (its shell is gone) shows the Update button, not instructions",
          %{conn: conn, home: home} do
       start_checker(%{"tag_name" => "v99.0.0", "html_url" => "https://example.test/r"}, "0.2.0")

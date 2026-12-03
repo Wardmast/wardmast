@@ -53,6 +53,34 @@ defmodule Wardmast.Release.InstallKindTest do
     assert text =~ "sudo apt install ./Arbiter-v2.0.0-linux-x86_64.deb"
   end
 
+  test "a live shell does not make it a desktop install when a service manager owns the server",
+       %{home: home} do
+    unit = Path.join(home, "wardmast.service")
+    previous = Application.fetch_env(:wardmast, InstallKind)
+    on_exit(fn -> restore_env(previous) end)
+    Application.put_env(:wardmast, InstallKind, service_files: [unit])
+
+    for kind <- ["appimage", "macos-app", "deb"] do
+      record(home, %{kind: kind})
+      refute InstallKind.service_managed?()
+      assert InstallKind.kind() == kind
+    end
+
+    File.write!(unit, "[Service]\n")
+    assert InstallKind.service_managed?()
+
+    for kind <- ["appimage", "macos-app", "deb"] do
+      record(home, %{kind: kind})
+      assert InstallKind.kind() == nil
+      refute InstallKind.desktop?()
+      refute InstallKind.in_app_updatable?()
+      assert InstallKind.update_instructions("v2.0.0") == nil
+    end
+  end
+
+  defp restore_env({:ok, v}), do: Application.put_env(:wardmast, InstallKind, v)
+  defp restore_env(:error), do: Application.delete_env(:wardmast, InstallKind)
+
   test "an unrecognised kind is not updated in place", %{home: home} do
     record(home, %{kind: "flatpak"})
     refute InstallKind.in_app_updatable?()

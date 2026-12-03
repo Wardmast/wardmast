@@ -560,3 +560,9 @@ config :wardmast, :log_rotation, enabled: false
 # to exercise listing, kill and streaming, so the cap is lifted here; the
 # tests that assert it (`CoordinatorDefaultsTest`) set it explicitly.
 config :wardmast, :sessions_coordinator_defaults, max_per_workspace: nil
+
+# The in-app updater's install-kind check treats an installed wardmast.service /
+# launchd job as "a service manager owns this server". Never look at the real
+# host's unit files in tests (the coordinator's own host has one); tests that
+# exercise it set `service_files` themselves.
+config :wardmast, Wardmast.Release.InstallKind, service_files: []

@@ -22,6 +22,13 @@ defmodule Wardmast.Release.InstallKind do
   dead shell reads as "not a desktop install", which keeps the server-install
   behaviour (`arb server deploy`, the Update button).
 
+  Nor does a live shell make it a desktop install when a service manager owns the
+  server: if `wardmast.service` (systemd) or the `com.wardmast.server` launchd job
+  is installed, `service_managed?/0` is true and `kind/0` is nil, the same way
+  `InstallGuard.check/1` refuses on `service_state == :managed`. The dashboard then
+  keeps the server-install Update button (`arb server deploy`, which restarts the
+  service) instead of sending the click down a path the CLI would refuse.
+
   The CLI keeps the same table (`WardmastCli.Cmd.ReleaseDeploy.AppUpdate.InstallGuard`)
   because the CLI refuses on its own as well; this is the dashboard's view of it.
   """
@@ -29,18 +36,57 @@ defmodule Wardmast.Release.InstallKind do
   @updatable ["appimage", "macos-app"]
 
   @doc """
-  The recorded install kind, or nil when there is no readable desktop record or
-  the shell that wrote it is no longer running.
+  The recorded install kind, or nil when there is no readable desktop record, the
+  shell that wrote it is no longer running, or a service manager owns the server.
   """
   @spec kind() :: String.t() | nil
   def kind do
     case record() do
       %{"kind" => kind} = rec when is_binary(kind) and kind != "" ->
-        if shell_running?(rec), do: kind, else: nil
+        if shell_running?(rec) and not service_managed?(), do: kind, else: nil
 
       _ ->
         nil
     end
+  end
+
+  @doc """
+  Whether a service manager owns the server: the `wardmast.service` systemd unit
+  or the `com.wardmast.server` launchd plist is installed. Mirrors the CLI's
+  `service_state() == :managed` by file presence (the server cannot shell out to
+  `systemctl`/`launchctl` on every page render). The files checked come from
+  `config :wardmast, Wardmast.Release.InstallKind, service_files: [...]` when set
+  (tests), else the standard unit and plist locations.
+  """
+  @spec service_managed?() :: boolean()
+  def service_managed? do
+    Enum.any?(service_files(), &File.exists?/1)
+  end
+
+  defp service_files do
+    case Application.get_env(:wardmast, __MODULE__, [])[:service_files] do
+      files when is_list(files) -> files
+      _ -> default_service_files()
+    end
+  end
+
+  defp default_service_files do
+    home = System.user_home!()
+    config_home = System.get_env("XDG_CONFIG_HOME") || Path.join(home, ".config")
+
+    unit_dirs = [
+      Path.join(config_home, "systemd/user"),
+      "/etc/systemd/user",
+      "/etc/systemd/system",
+      "/usr/lib/systemd/user",
+      "/usr/lib/systemd/system"
+    ]
+
+    Enum.map(unit_dirs, &Path.join(&1, "wardmast.service")) ++
+      [
+        Path.join(home, "Library/LaunchAgents/com.wardmast.server.plist"),
+        "/Library/LaunchDaemons/com.wardmast.server.plist"
+      ]
   end
 
   @doc "Whether the server was started by the desktop app."

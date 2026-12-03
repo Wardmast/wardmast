@@ -443,6 +443,31 @@ defmodule Wardmast.Release.SelfDeployTest do
       end
     end
 
+    test "a live shell on a server wardmast.service manages keeps the server-install behaviour",
+         %{home: home, bundle: bundle, arb: arb} do
+      unit = Path.join(home, "wardmast.service")
+      File.write!(unit, "[Service]\n")
+      previous = Application.fetch_env(:wardmast, Wardmast.Release.InstallKind)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, v} -> Application.put_env(:wardmast, Wardmast.Release.InstallKind, v)
+          :error -> Application.delete_env(:wardmast, Wardmast.Release.InstallKind)
+        end
+      end)
+
+      Application.put_env(:wardmast, Wardmast.Release.InstallKind, service_files: [unit])
+
+      for kind <- ["appimage", "deb"] do
+        desktop_record(home, kind, bundle)
+        stub_cmds(arb)
+        assert {:ok, _} = SelfDeploy.start("v1.2.3")
+        assert_received {:cmd, "systemd-run", args, _}
+        refute "--app-update" in args
+        assert arb in args
+      end
+    end
+
     test "no desktop record keeps the server-install behaviour", %{arb: arb} do
       stub_cmds(arb)
       assert {:ok, _} = SelfDeploy.start("v1.2.3")
