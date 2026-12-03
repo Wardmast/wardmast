@@ -29,7 +29,7 @@ defmodule Wardmast.Worker.ResumePlacementNonblockingTest do
 
     # The placement blocks until the test lets it go.
     put_app_env(:wardmast, :resume_placement_fun, fn _remote, port_args, owner ->
-      send(test, {:placing, self(), owner})
+      send(test, {:placing, self(), owner, port_args})
 
       receive do
         :go -> {:ok, %{port_args | remote: Map.put(port_args.remote, :prepared, @handle)}}
@@ -57,9 +57,9 @@ defmodule Wardmast.Worker.ResumePlacementNonblockingTest do
 
     session = %{exit_status: 0, output_lines: []}
     send(pid, {:__resume_continuation__, "sid-1", "fp-1", session})
-    assert_receive {:placing, placer, ^pid}, 5_000
+    assert_receive {:placing, placer, ^pid, placed_args}, 5_000
 
-    %{pid: pid, placer: placer, task: task}
+    %{pid: pid, placer: placer, task: task, placed_args: placed_args}
   end
 
   defp timed(fun) do
@@ -73,7 +73,10 @@ defmodule Wardmast.Worker.ResumePlacementNonblockingTest do
     task: task
   } do
     snap = timed(fn -> Worker.state(pid) end)
-    assert snap.state in [:starting, :working]
+
+    # the worker holds :working (it advanced to :claude); no agent is up until the placement answers
+    assert snap.state == :working
+    refute snap.session_opened
     refute snap.agent_live
 
     listed = timed(fn -> Worker.list_children() end)
@@ -100,5 +103,12 @@ defmodule Wardmast.Worker.ResumePlacementNonblockingTest do
     assert snap.session_opened
     # a re-open must place afresh: the consumed handle is not stashed
     refute match?(%{remote: %{prepared: {:remote, _}}}, snap.meta.claude_spawn)
+  end
+
+  test "the node run is placed with the resume argv, not the original spawn args", %{
+    placed_args: placed_args
+  } do
+    assert "--resume" in placed_args.argv
+    assert "sid-1" in placed_args.argv
   end
 end
