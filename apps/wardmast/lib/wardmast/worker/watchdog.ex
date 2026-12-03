@@ -2742,7 +2742,7 @@ defmodule Wardmast.Worker.Watchdog do
   # handles `:not_started` itself, ahead of this check, deferring for only
   # `@not_started_grace_polls` polls before falling through to a merge
   # attempt — bounded waiting for the ambiguous case, not permanent blocking.
-  def ci_pending?(result), do: Map.get(result, :pipeline) in [:running, :pending]
+  def ci_pending?(result), do: Map.get(result, :pipeline) in [:running, :pending, :canceling]
 
   @doc """
   CI has *concluded*, and it failed. The strict complement of `ci_pending?/1`

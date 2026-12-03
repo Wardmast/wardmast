@@ -157,7 +157,7 @@ defmodule Wardmast.Mergers.Gitlab do
         {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
           merge_status = Map.get(body, "merge_status", "")
 
-          {pipeline, pipeline_id, pipeline_raw} =
+          {pipeline, pipeline_id, pipeline_raw, failed_jobs} =
             fetch_pipeline_status(cfg, iid, Map.get(body, "sha"))
 
           skipped? = pipeline_raw == "skipped"
@@ -192,6 +192,8 @@ defmodule Wardmast.Mergers.Gitlab do
              latest_review_id: review.latest_review_id,
              pipeline: pipeline,
              pipeline_id: pipeline_id,
+             # The failed (non-allow_failure) jobs behind a resolved `canceling` pipeline.
+             pipeline_failed_jobs: failed_jobs,
              # The head's newest pipeline is GitLab's `skipped` (0 jobs, e.g. a
              # main-merge push the workflow:rules passed over). It maps to
              # `:neutral` for the merge decision but is no CI result: the
@@ -733,7 +735,7 @@ defmodule Wardmast.Mergers.Gitlab do
         # distinctly so callers wait for CI instead of reading a refusal as a
         # real failure (bd-8o35da). Any older failed pipeline on the same SHA is
         # superseded by it.
-        if map_pipeline_status(status) in [:running, :pending] do
+        if map_pipeline_status(status) in [:running, :pending, :canceling] do
           {:error, :ci_in_progress}
         else
           {:error,
@@ -2218,14 +2220,52 @@ defmodule Wardmast.Mergers.Gitlab do
         |> case do
           [latest | _] ->
             raw = Map.get(latest, "status")
-            {map_pipeline_status(raw), Map.get(latest, "id"), raw}
+            {status, failed_jobs} = resolve_canceling(cfg, latest, map_pipeline_status(raw))
+            {status, Map.get(latest, "id"), raw, failed_jobs}
 
           [] ->
             {:pending, nil, nil}
         end
 
       _ ->
-        {nil, nil, nil}
+        {nil, nil, nil, []}
+    end
+  end
+
+  # How long a pipeline may sit in `canceling` before it is read as settled: GitLab
+  # cancels the rest on a failed job but a runner that never confirms leaves the
+  # pipeline there (55 min seen, bd-2tdu8o). Measured from the pipeline's `updated_at`.
+  @canceling_grace_seconds 5 * 60
+
+  # A `canceling` pipeline inside the grace stays `:canceling`. Past it, a failed,
+  # non-allow_failure job makes it `:failed` (the job names are returned); with none it
+  # is `:canceled` (inconclusive, never a failure). A jobs read that fails keeps it
+  # `:canceling`, and the next poll retries.
+  defp resolve_canceling(cfg, %{"id" => id} = pipeline, :canceling) do
+    if canceling_grace_over?(pipeline) do
+      case pipeline_jobs(cfg, id) do
+        {:ok, jobs} ->
+          case for(job <- jobs, genuinely_failed_job?(job), do: Map.get(job, "name")) do
+            [] -> {:canceled, []}
+            names -> {:failed, Enum.uniq(names)}
+          end
+
+        {:error, _} ->
+          {:canceling, []}
+      end
+    else
+      {:canceling, []}
+    end
+  end
+
+  defp resolve_canceling(_cfg, _pipeline, status), do: {status, []}
+
+  defp canceling_grace_over?(pipeline) do
+    stamp = Map.get(pipeline, "updated_at") || Map.get(pipeline, "created_at")
+
+    case DateTime.from_iso8601(to_string(stamp)) do
+      {:ok, at, _} -> DateTime.diff(DateTime.utc_now(), at) >= @canceling_grace_seconds
+      _ -> true
     end
   end
 
@@ -2240,6 +2280,9 @@ defmodule Wardmast.Mergers.Gitlab do
   # code failure (bd-189j66).
   defp map_pipeline_status("canceled"), do: :canceled
   defp map_pipeline_status("running"), do: :running
+  # `canceling`: cancel requested, a runner has not confirmed. Not `pending`; the
+  # caller resolves it (see `resolve_canceling/3`) once a bounded grace passes (bd-2tdu8o).
+  defp map_pipeline_status("canceling"), do: :canceling
   # "skipped" (pipeline explicitly skipped) and "manual" (pipeline is done
   # except for an optional manual job) are both *settled*, mergeable outcomes,
   # not CI-still-running — folding them into the queued/transient bucket below
@@ -2383,7 +2426,7 @@ defmodule Wardmast.Mergers.Gitlab do
 
     pipelines
     |> Enum.find(fn p ->
-      Map.get(p, "status") == "failed" and
+      Map.get(p, "status") in ["failed", "canceling"] and
         (not is_binary(head) or Map.get(p, "sha") in [nil, head])
     end)
     |> case do

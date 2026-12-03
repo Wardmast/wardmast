@@ -78,6 +78,8 @@ defmodule Wardmast.Worker.ReviewCi do
           | :cancelled
           | :pending
           | :queued
+          # GitLab `canceling`: queue-like, but it names itself on the ticket (bd-2tdu8o).
+          | :canceling
           | :not_started
           # A head whose pipeline the forge calls `skipped` (0 jobs): no CI result (#1564).
           | :skipped
@@ -373,6 +375,8 @@ defmodule Wardmast.Worker.ReviewCi do
   defp pipeline_reading(:running), do: :pending
   # Queued in the forge (GitLab pending/created, GitHub all-queued): not a stuck run.
   defp pipeline_reading(:pending), do: :queued
+  # Not `:pending`: a pipeline whose cancel no runner has confirmed (bd-2tdu8o).
+  defp pipeline_reading(:canceling), do: :canceling
   defp pipeline_reading(:not_started), do: :not_started
   defp pipeline_reading(_), do: :unknown
 
@@ -405,6 +409,7 @@ defmodule Wardmast.Worker.ReviewCi do
           optional(:last_info) => String.t() | nil,
           optional(:pipeline_id) => term(),
           optional(:skip_triggers) => non_neg_integer(),
+          optional(:queued_state) => String.t(),
           sha: String.t(),
           max_polls: pos_integer(),
           polls: non_neg_integer(),
@@ -476,7 +481,11 @@ defmodule Wardmast.Worker.ReviewCi do
 
   # A queued pipeline has not started: it spends the queue ceiling, not the poll
   # budget (bd-48kmfe), and a re-run waiting to be seen counts as seen.
-  def advance(wait, :queued, info), do: queued(wait, info)
+  def advance(wait, :queued, info), do: queued(Map.delete(wait, :queued_state), info)
+
+  # A `canceling` pipeline is bounded by the same queue ceiling and says so on the ticket.
+  def advance(wait, :canceling, info),
+    do: queued(Map.put(wait, :queued_state, "canceling"), info)
 
   def advance(wait, reading, info),
     do: step(Map.put(%{wait | polls: wait.polls + 1}, :last_info, info), reading)
@@ -840,6 +849,7 @@ defmodule Wardmast.Worker.ReviewCi do
             polls: non_neg_integer() | nil,
             max_polls: pos_integer() | nil,
             queued_minutes: non_neg_integer() | nil,
+            queued_state: String.t() | nil,
             pipeline_id: term()
           }
           | nil
@@ -857,6 +867,7 @@ defmodule Wardmast.Worker.ReviewCi do
             polls: Map.get(wait, "polls"),
             max_polls: Map.get(wait, "max_polls"),
             queued_minutes: Map.get(wait, "queued_minutes"),
+            queued_state: Map.get(wait, "queued_state"),
             pipeline_id: Map.get(wait, "pipeline_id")
           },
           else: nil
@@ -881,7 +892,8 @@ defmodule Wardmast.Worker.ReviewCi do
           String.t()
   def progress_label(%{queued_minutes: minutes} = wait) when is_integer(minutes) do
     pipeline = if wait[:pipeline_id], do: "pipeline #{wait.pipeline_id}, ", else: ""
-    "waiting in the CI queue (#{pipeline}pending #{minutes}m)"
+    state = Map.get(wait, :queued_state) || "pending"
+    "waiting in the CI queue (#{pipeline}#{state} #{minutes}m)"
   end
 
   def progress_label(%{sha: sha} = wait) do
