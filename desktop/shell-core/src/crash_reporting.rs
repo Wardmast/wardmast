@@ -1362,7 +1362,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-
     #[test]
     fn frame_path_cuts_at_last_source_prefix() {
         let p = |s: &str| sanitize_frame_path(s, &[]);
