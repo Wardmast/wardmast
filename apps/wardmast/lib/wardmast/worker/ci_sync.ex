@@ -67,8 +67,12 @@ defmodule Wardmast.Worker.CiSync do
       why = "target branch red: " <> describe_pipeline(base, pipeline)
 
       case culprits do
-        [] -> why
-        names -> why <> "; failing job(s): " <> Enum.join(names, ", ")
+        [] ->
+          why <> workflow_suffix([Map.get(pipeline, :workflow)])
+
+        jobs ->
+          names = jobs |> Enum.map(& &1.name) |> Enum.uniq() |> Enum.join(", ")
+          why <> workflow_suffix(Enum.map(jobs, & &1.stage)) <> "; failing job(s): " <> names
       end
     else
       {:ignored, names} ->
@@ -77,6 +81,9 @@ defmodule Wardmast.Worker.CiSync do
             "#{Enum.join(names, ", ")}; not holding CI remediation"
         )
 
+        nil
+
+      {:untested, _names} ->
         nil
 
       _ ->
@@ -99,28 +106,49 @@ defmodule Wardmast.Worker.CiSync do
   """
   @spec judge_failure(map(), map() | nil, String.t() | nil) ::
           {:red, [String.t()]} | {:ignored, [String.t()]}
-  def judge_failure(pipeline, workspace, repo), do: judge(pipeline, workspace, repo)
+  def judge_failure(pipeline, workspace, repo) do
+    case judge(pipeline, workspace, repo) do
+      {:red, culprits} -> {:red, culprits |> Enum.map(& &1.name) |> Enum.uniq()}
+      # A car whose failed pipeline shows no failed job tested nothing: stay red
+      # (never green-light a merge on an untested tree).
+      {:untested, _names} -> {:red, []}
+      other -> other
+    end
+  end
+
+  defp workflow_suffix(names) do
+    case names |> Enum.reject(&(&1 in [nil, ""])) |> Enum.uniq() do
+      [] -> ""
+      ws -> " [workflow(s): " <> Enum.join(ws, ", ") <> "]"
+    end
+  end
 
   defp judge(%{jobs: jobs}, workspace, repo) when is_list(jobs) do
     failed = Enum.filter(jobs, &(Map.get(&1, :status) == "failed"))
     {ignore_jobs, ignore_stages, only} = ignored(workspace, repo)
 
     {skipped, culprits} =
-      Enum.split_with(failed, fn j ->
-        stage = String.downcase(to_string(Map.get(j, :stage) || ""))
-
-        Map.get(j, :name) in ignore_jobs or stage in ignore_stages or
-          (only != nil and stage != "" and stage not in only)
-      end)
+      Enum.split_with(failed, &ignored_job?(&1, ignore_jobs, ignore_stages, only))
 
     cond do
-      culprits != [] -> {:red, culprits |> Enum.map(& &1.name) |> Enum.uniq()}
+      culprits != [] -> {:red, culprits}
       skipped != [] -> {:ignored, Enum.map(skipped, & &1.name)}
+      # Job detail but no failed job (cancelled, skipped, runner never acquired):
+      # nothing tested the code and failed, so it is not target red. Only
+      # `target_hold/5` reads this; `judge_failure/3` keeps it red for the train.
+      jobs != [] -> {:untested, Enum.map(jobs, &to_string(Map.get(&1, :name)))}
       true -> {:red, []}
     end
   end
 
   defp judge(_pipeline, _workspace, _repo), do: {:red, []}
+
+  defp ignored_job?(job, ignore_jobs, ignore_stages, only) do
+    stage = String.downcase(to_string(Map.get(job, :stage) || ""))
+
+    Map.get(job, :name) in ignore_jobs or stage in ignore_stages or
+      (only != nil and stage != "" and stage not in only)
+  end
 
   defp ignored(workspace, repo) do
     cfg = Mergers.merge_config(workspace, repo)
