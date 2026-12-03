@@ -43,7 +43,8 @@ defmodule WardmastCli.Scripts.RelTemplatesTest do
     echo "RELEASE_DISTRIBUTION=$RELEASE_DISTRIBUTION"
     echo "RELEASE_NODE=$RELEASE_NODE"
     echo "RELEASE_COOKIE=$RELEASE_COOKIE"
-    env | grep -E '^(ERL_EPMD_ADDRESS|RELEASE_DISTRIBUTION|RELEASE_NODE|RELEASE_COOKIE)=' | sed 's/^/exported:/'
+    echo "RELEASE_TMP=${RELEASE_TMP:-}"
+    env | grep -E '^(ERL_EPMD_ADDRESS|RELEASE_DISTRIBUTION|RELEASE_NODE|RELEASE_COOKIE|RELEASE_TMP)=' | sed 's/^/exported:/'
     """
 
     base = %{"PATH" => System.get_env("PATH")}
@@ -198,6 +199,19 @@ defmodule WardmastCli.Scripts.RelTemplatesTest do
       assert vars["RELEASE_COOKIE"] =~ ~r/\A[0-9a-f]{64}\z/
       assert out =~ "throwaway"
       refute File.exists?(Path.join(data, "release.cookie"))
+    end
+
+    test "a read-only RELEASE_ROOT defaults RELEASE_TMP into the data home", %{tmp_dir: dir} do
+      root = release_root!(dir)
+      home = Path.join(dir, "home")
+      File.chmod!(root, 0o555)
+      on_exit(fn -> File.chmod(root, 0o755) end)
+
+      {vars, _out, 0} = source_env(root, %{"HOME" => home})
+
+      assert vars["RELEASE_TMP"] == Path.join(home, ".wardmast/tmp")
+      assert vars["exported:RELEASE_TMP"] == Path.join(home, ".wardmast/tmp")
+      assert File.dir?(Path.join(home, ".wardmast/tmp"))
     end
   end
 

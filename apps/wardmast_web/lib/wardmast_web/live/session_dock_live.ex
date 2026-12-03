@@ -1177,6 +1177,7 @@ defmodule WardmastWeb.SessionDockLive do
       import {
         finalScreenFor,
         forgetResume,
+        formatContextHud,
         markFrozen,
         rememberFinalScreen,
         rememberResume,
@@ -1446,6 +1447,16 @@ defmodule WardmastWeb.SessionDockLive do
           const marker = payload.estimated ? " (estimated)" : ""
 
           slot.textContent = `${tokens} · ${cost}${marker}`
+
+          // Context pressure and compaction (HC T13): its own slot so the
+          // colour can follow how full the window is.
+          const ctxSlot = this.statusEl.querySelector('[data-role="context"]')
+          if (ctxSlot) {
+            const hud = formatContextHud(payload)
+            ctxSlot.textContent = hud.text
+            ctxSlot.dataset.level = hud.level
+            ctxSlot.hidden = hud.text === ""
+          }
         }
       }
     </script>
@@ -1885,6 +1896,14 @@ defmodule WardmastWeb.SessionDockLive do
                 own rollup and answers a different question (what this session
                 has cost, including after it ended). --%>
           <span data-role="usage" class="text-[var(--text-label)] truncate"></span>
+          <%!-- Context-window pressure and compaction marker (HC T13), fed by
+                the same `usage` event; hidden until the stream reports them. --%>
+          <span
+            data-role="context"
+            hidden
+            class="text-[var(--text-label)] truncate data-[level=warn]:text-amber-500 data-[level=critical]:text-red-500"
+          >
+          </span>
           <span data-role="meta" class="ml-auto shrink-0 text-[var(--text-label)]"></span>
           <%!-- The keyboard rule, said out loud. An expanded terminal takes
                 every key on purpose, so the one way back out has to be

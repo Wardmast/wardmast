@@ -26,9 +26,31 @@ operator needs to turn it on and what it does and does not protect.
    fault* does not park anything (see "Which failures park, which proceed" below). A host that
    cannot sandbox the capture, and a change that edits `mix.lock` while `deps.mix` is on, are
    *skips*: the reviewer is told why there are no screenshots.
-5. Images are hosted per forge (below) and rendered in a `## Screenshots` section of the
+5. After a successful capture (`Screenshots.Delivery`, run by the ReviewGate's screenshot step), images are hosted per forge (below) and rendered in a `## Screenshots` section of the
    PR/MR description, kept between marker comments so a worker's later `pr_body` edit does
    not drop it. Images are also stored as ticket attachments (shown on the dashboard).
+
+What `Screenshots.Delivery` does, in order, for a capture that produced pairs:
+
+* **Scan gate (fails closed).** Every image must carry `scan: clean` (recorded in `capture.json`
+  as `"scan": "clean"`) and still hash to the `sha256` recorded then. A missing, unknown or failed
+  scan result, or a file that changed afterwards, uploads and attaches **nothing** for the whole
+  capture. (The DOM text scan itself is "Data safety" below.)
+* **Image checks.** Magic number (`png`, `webp`, `jpg` only: no SVG, HTML or GIF), at most
+  3840 x 8000 px, at most `limits.max_image_bytes` after the **metadata-dropping re-encode**: the
+  container is rewritten without EXIF/XMP/IPTC/ICC/text chunks and without trailing bytes (the
+  compressed pixels are carried over untouched; there is no lossy shrink ladder, so an over-limit
+  image is refused, not resized). An image that fails shows `image rejected: <why>` in its cell.
+* **Caps.** More than `limits.max_images` (40) images or `limits.max_capture_bytes` (24 MiB) of
+  re-encoded images rejects the capture whole (never truncated): the PR gets a text-only table
+  saying so, the ticket gets nothing.
+* **PR/MR table**, through the forge adapter (public repos: see below), then **ticket
+  attachments** (`arbiter-capture` source, one per image, once per head) with retention keeping the
+  **latest 2 head sets** per ticket (older blobs are deleted, rows stay marked pruned).
+* Two attention causes tell the coordinator when the PR could not get its images:
+  `screenshot_public_repo_blocked` (public or unreadable repo without `hosting.public_repo_ok`) and
+  `screenshot_hosting_blocked` (any other hosting failure). The ticket's attachments are still
+  written. A delivery failure never fails a capture or a merge.
 
 Every outcome is written to `capture.json` in the capture's output directory
 (`$TMPDIR/arbiter-review-screenshots/<task>/<head>/`): `state` (`ok`, `skipped`, `failed`),
@@ -505,7 +527,7 @@ There is no pixel redaction (a chart of real numbers is not caught). Seed fixtur
 and treat every screenshot as readable by everyone who can read the repo.
 
 
-Size limits (`screenshots.limits`): 20 shots, 40 images, 2 MiB per image, 25 MiB per capture,
+Size limits (`screenshots.limits`): 20 shots, 40 images, 2 MiB per image, 24 MiB per capture,
 600 s setup, 120 s seed, 30 s per shot, 1200 s total (max 3600). Ticket attachments are
 capped at 100 MiB per ticket and pruned 90 days after the ticket closes (the row stays,
 marked pruned). Assets-branch history keeps the blobs, so old PR images keep rendering.

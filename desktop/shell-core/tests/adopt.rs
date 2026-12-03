@@ -5,6 +5,7 @@ mod common;
 use arbiter_shell_core::release_lock::{self, Record};
 use arbiter_shell_core::supervisor::{State, StopOutcome, Supervisor};
 use common::{free_port, spawn_fake, spawn_orphan, spawn_silent_holder, spawn_sleeper, Fake, WAIT};
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::Duration;
 
@@ -282,4 +283,145 @@ fn quit_during_a_version_mismatch_replacement_is_answered_at_once() {
     // No second server was started, and the draining one was not SIGKILLed.
     assert_eq!(fake.starts(), 1, "log: {:?}", fake.log_lines());
     drop(old);
+}
+
+#[test]
+fn existing_systemd_user_service_on_same_data_home_is_refused() {
+    let mut fake = Fake::new("systemd-same", &[]);
+    fake.enable_data_home();
+    std::fs::create_dir_all(&fake.data_home).unwrap();
+
+    // Stand-in for a running systemd-user `wardmast.service` on the same data home.
+    let service_log = fake.log.with_file_name("service.log");
+    let _ = std::fs::remove_file(&service_log);
+    let service = spawn_fake(&service_log, &[]);
+    let wardmast_pid = fake.data_home.join("wardmast.pid");
+    std::fs::write(&wardmast_pid, format!("{}\n", service.pid)).unwrap();
+
+    // Real `systemctl` shim script reporting wardmast.service active on fake.data_home.
+    let bin_dir = fake.log.with_file_name("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let systemctl = bin_dir.join("systemctl");
+    let state_file = fake.log.with_file_name("svc_active");
+    std::fs::write(&state_file, "active").unwrap();
+    let script = format!(
+        "#!/bin/sh\n\
+         state=$(cat \"{}\")\n\
+         if [ \"$state\" = \"active\" ]; then\n\
+           echo \"LoadState=loaded\"\n\
+           echo \"ActiveState=active\"\n\
+           echo \"SubState=running\"\n\
+           echo \"MainPID={}\"\n\
+           echo \"Environment=WARDMAST_DATA_HOME={}\"\n\
+           echo \"WorkingDirectory={}\"\n\
+         else\n\
+           echo \"LoadState=loaded\"\n\
+           echo \"ActiveState=inactive\"\n\
+           echo \"SubState=dead\"\n\
+           echo \"MainPID=0\"\n\
+         fi\n",
+        state_file.display(),
+        service.pid,
+        fake.data_home.display(),
+        fake.data_home.display()
+    );
+    std::fs::write(&systemctl, script).unwrap();
+    std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake.config.systemctl = Some(systemctl);
+
+    let sup = Supervisor::start(fake.config.clone());
+    let state = sup
+        .wait_for(WAIT, |s| matches!(s, State::BootFailed { .. }))
+        .expect("refused because wardmast.service is active");
+
+    match state {
+        State::BootFailed { reason, .. } => {
+            assert!(reason.contains("wardmast.service"), "{reason}");
+            assert!(
+                reason.contains(&fake.data_home.display().to_string()),
+                "{reason}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fake.starts(), 0, "no second server was started");
+    assert!(release_lock::pid_alive(service.pid), "service untouched");
+    assert_eq!(
+        std::fs::read_to_string(&service_log).unwrap().trim(),
+        format!("start port={}", service.port)
+    );
+
+    // Stopping wardmast.service lets `retry()` start the bundled release.
+    std::fs::write(&state_file, "inactive").unwrap();
+    let _ = std::fs::remove_file(&wardmast_pid);
+    drop(service);
+    sup.retry();
+    sup.wait_for(WAIT, running)
+        .expect("starts once service stops");
+    assert_eq!(fake.starts(), 1);
+    assert_eq!(sup.stop(), StopOutcome::Graceful);
+}
+
+#[test]
+fn existing_systemd_user_service_on_different_data_home_does_not_block() {
+    let mut fake = Fake::new("systemd-other", &[]);
+    fake.enable_data_home();
+    let other_home = fake.log.with_file_name("other-data-home");
+    std::fs::create_dir_all(&other_home).unwrap();
+
+    let bin_dir = fake.log.with_file_name("bin-other");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let systemctl = bin_dir.join("systemctl");
+    let script = format!(
+        "#!/bin/sh\n\
+         echo \"LoadState=loaded\"\n\
+         echo \"ActiveState=active\"\n\
+         echo \"SubState=running\"\n\
+         echo \"MainPID=999999\"\n\
+         echo \"Environment=WARDMAST_DATA_HOME={}\"\n\
+         echo \"WorkingDirectory={}\"\n",
+        other_home.display(),
+        other_home.display()
+    );
+    std::fs::write(&systemctl, script).unwrap();
+    std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake.config.systemctl = Some(systemctl);
+
+    let sup = Supervisor::start(fake.config.clone());
+    sup.wait_for(WAIT, running)
+        .expect("different data home must not block launch");
+    assert_eq!(fake.starts(), 1);
+    assert_eq!(sup.stop(), StopOutcome::Graceful);
+}
+
+#[test]
+fn live_wardmast_pid_without_systemd_bus_still_refuses_second_server() {
+    let mut fake = Fake::new("wardmast-pid", &[]);
+    fake.enable_data_home();
+    std::fs::create_dir_all(&fake.data_home).unwrap();
+
+    let service_log = fake.log.with_file_name("service.log");
+    let _ = std::fs::remove_file(&service_log);
+    let service = spawn_fake(&service_log, &[]);
+    std::fs::write(
+        fake.data_home.join("wardmast.pid"),
+        format!("{}\n", service.pid),
+    )
+    .unwrap();
+    // Point systemctl at a missing binary so only wardmast.pid can catch it.
+    fake.config.systemctl = Some(fake.log.with_file_name("no-such-systemctl"));
+
+    let sup = Supervisor::start(fake.config.clone());
+    let state = sup
+        .wait_for(WAIT, |s| matches!(s, State::BootFailed { .. }))
+        .expect("refused via wardmast.pid");
+    match state {
+        State::BootFailed { reason, .. } => {
+            assert!(reason.contains(&service.pid.to_string()), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fake.starts(), 0);
+    assert!(release_lock::pid_alive(service.pid));
+    sup.stop();
 }

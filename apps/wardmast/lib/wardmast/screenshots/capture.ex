@@ -87,6 +87,7 @@ defmodule Wardmast.Screenshots.Capture do
             status: :ok,
             file: String.t(),
             name: String.t(),
+            scan: :clean,
             sha256: String.t(),
             bytes: non_neg_integer()
           }
@@ -876,6 +877,7 @@ defmodule Wardmast.Screenshots.Capture do
             status: :ok,
             file: file,
             name: name,
+            scan: :clean,
             sha256: :crypto.hash(:sha256, data) |> Base.encode16(case: :lower),
             bytes: byte_size(data)
           }}}
@@ -1003,12 +1005,18 @@ defmodule Wardmast.Screenshots.Capture do
   defp poster_side(%{status: :ok, name: name, file: file}),
     do: %{name: name, data: File.read!(file)}
 
-  defp poster_side(%{status: :absent, reason: reason}), do: {:text, reason}
+  defp poster_side(side), do: {:text, side_text(side)}
 
-  defp poster_side(%{status: :redirected} = side), do: {:text, redirect_text(side)}
+  @doc """
+  The text a side that has no image shows in the PR table: why it is absent, where it redirected
+  to, or that the data-safety scan withheld it.
+  """
+  @spec side_text(side()) :: String.t()
+  def side_text(%{status: :absent, reason: reason}), do: reason
+  def side_text(%{status: :redirected} = side), do: redirect_text(side)
 
-  defp poster_side(%{status: :withheld, rule: rule}),
-    do: {:text, "withheld by the data-safety scan: #{rule}"}
+  def side_text(%{status: :withheld, rule: rule}),
+    do: "withheld by the data-safety scan: #{rule}"
 
   # ── budget and recording ────────────────────────────────────────────────
 
@@ -1075,6 +1083,7 @@ defmodule Wardmast.Screenshots.Capture do
     do: %{
       "status" => "ok",
       "file" => Path.basename(s.file),
+      "scan" => "clean",
       "sha256" => s.sha256,
       "bytes" => s.bytes
     }

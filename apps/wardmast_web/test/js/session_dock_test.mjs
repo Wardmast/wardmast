@@ -399,3 +399,23 @@ test("a final screen that is not text is not remembered", () => {
 
   assert.equal(finalScreenFor("sess-junk"), null)
 })
+
+// HC T13: context pressure and compaction in the live HUD.
+import { formatContextHud } from "../../assets/js/session_dock.mjs"
+
+test("formatContextHud shows context usage and a compaction marker", () => {
+  const hud = formatContextHud({ context_tokens: 150000, context_window: 200000, compactions: 2 })
+  assert.equal(hud.text, "ctx 75% (150.0k/200.0k) · compacted ×2")
+  assert.equal(hud.level, "warn")
+})
+
+test("formatContextHud levels: ok under 70%, critical at 90%+", () => {
+  assert.equal(formatContextHud({ context_tokens: 1000, context_window: 200000 }).level, "ok")
+  assert.equal(formatContextHud({ context_tokens: 190000, context_window: 200000 }).level, "critical")
+})
+
+test("formatContextHud is empty when the stream reports neither", () => {
+  assert.equal(formatContextHud({}).text, "")
+  assert.equal(formatContextHud(null).text, "")
+  assert.equal(formatContextHud({ compactions: 1 }).text, "compacted ×1")
+})
