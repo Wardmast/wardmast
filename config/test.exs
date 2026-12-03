@@ -70,6 +70,10 @@ config :wardmast_web, WardmastWeb.Endpoint,
 # production trailing debounce (500ms) has its own test that widens the window.
 config :wardmast_web, :board_worker_debounce_ms, 0
 
+# The dashboard leads an empty installation to the first-run wizard; the
+# suite runs on an empty database, so only the wizard tests switch it on.
+config :wardmast, :first_run_redirect, false
+
 # Cloak vault key for the test suite. Wardmast.Vault reads WARDMAST_CLOAK_KEY at
 # runtime and refuses to boot without it; this config fallback injects a fixed
 # (non-secret) 32-byte AES key so the suite encrypts/decrypts workspace secrets
@@ -566,3 +570,19 @@ config :wardmast, :sessions_coordinator_defaults, max_per_workspace: nil
 # host's unit files in tests (the coordinator's own host has one); tests that
 # exercise it set `service_files` themselves.
 config :wardmast, Wardmast.Release.InstallKind, service_files: []
+
+# Crash reporting (PKG 17): never touch the host's ~/.wardmast under test, and
+# keep the global reporter from auto-attaching/querying DB on boot in :test.
+config :wardmast,
+       :crash_reports_dir,
+       Path.join(System.tmp_dir!(), "arbiter-test-crash-reports-#{test_db_partition}")
+
+config :wardmast,
+       :crash_reporting_state_path,
+       Path.join(System.tmp_dir!(), "arbiter-test-crash-reporting-#{test_db_partition}.json")
+
+config :wardmast, :crash_reporting,
+  endpoint: "https://appsignal-endpoint.net/errors",
+  api_key: nil,
+  auto_attach: false,
+  read_persisted_state?: false

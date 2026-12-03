@@ -75,6 +75,7 @@ defmodule Wardmast.Sessions do
   alias Wardmast.Sessions.Provider
   alias Wardmast.Sessions.Provisioning
   alias Wardmast.Sessions.RepoCheckout
+  alias Wardmast.Sessions.Resume
   alias Wardmast.Sessions.Runner
   alias Wardmast.Sessions.Session
   alias Wardmast.Sessions.Terminal
@@ -103,6 +104,7 @@ defmodule Wardmast.Sessions do
           remote_control: boolean(),
           can_dispatch: boolean(),
           provision: boolean(),
+          resume_from: Session.t(),
           command: String.t(),
           cols: pos_integer(),
           rows: pos_integer(),
@@ -165,6 +167,9 @@ defmodule Wardmast.Sessions do
       already has `max_per_workspace` running coordinators.
     * `:can_dispatch` — default `false` (§10.1).
     * `:remote_control` — recorded; phase 8 acts on it.
+    * `:resume_from` — the ended `Wardmast.Sessions.Session` this launch relaunches
+      (bd-avph78; set by `relaunch/2`, which is the supported way in). The new row
+      records it and, when its provider session is still on disk, resumes it.
     * `:provision` — `false` skips provisioning (the phase-1 shape, used by the
       lifecycle tests that assert only the command). Default `true`.
     * `:command` — the pane's shell-command string, in place of the provider's
@@ -200,8 +205,136 @@ defmodule Wardmast.Sessions do
     with {:ok, opts} <- plan_auth(opts),
          {:ok, _socket_dir} <- Naming.ensure_socket_dir(),
          {:ok, session} <- create_capped_row(opts),
+         {:ok, session, opts} <- prepare_resume(session, opts),
          {:ok, session} <- provision(session, opts) do
       start_scope(session, opts)
+    end
+  end
+
+  @doc """
+  Relaunch an ended coordinator session (bd-avph78, HC T12; RFC §7.5/§12.5),
+  **resuming its provider session** where it can.
+
+  A host reboot, an idle reap or a killed scope ends a session without ending the
+  conversation. This launches a new row (a session is scaffolded per id) linked to
+  the old one by `resumed_from_id`, with the old row's launch shape (provider,
+  workspace, name, auth mode, dispatch and Remote Control flags), and:
+
+    * when the old row's **current** provider session (`Session.provider_session_id`,
+      kept current across rollover) still has a transcript — in its config dir or
+      its `Wardmast.Worker.SessionArchive` copy — seeds it into the new config dir
+      and launches `claude --resume <id>`: `resume_mode: :resumed`;
+    * otherwise starts **cold** and says why on the row (`resume_mode: :cold`,
+      `resume_note`) — never a silent downgrade. See `Wardmast.Sessions.Resume`.
+
+  Refused with `{:error, :not_found}`, `{:error, :still_running}` (not ended yet —
+  kill it or let the reaper do so first), `{:error, :not_relaunchable}` (a pair,
+  refine or login session) and `{:error, {:already_relaunched, child_id}}` while an
+  earlier relaunch of the same row is still live (two coordinators would be
+  resuming one conversation).
+
+  Takes `launch/1`'s options, which override the carried-over shape.
+  """
+  @spec relaunch(String.t(), launch_opts()) :: {:ok, Session.t()} | {:error, term()}
+  def relaunch(id, opts \\ []) when is_binary(id) do
+    with {:ok, old} <- get(id),
+         :ok <- check_ended(old),
+         :ok <- check_relaunchable(old),
+         :ok <- check_not_relaunched(old) do
+      old
+      |> relaunch_defaults()
+      |> Keyword.merge(opts)
+      |> Keyword.put(:resume_from, old)
+      |> launch()
+    end
+  end
+
+  defp check_ended(%Session{status: :ended}), do: :ok
+  defp check_ended(%Session{}), do: {:error, :still_running}
+
+  defp check_relaunchable(session),
+    do: if(Resume.relaunchable?(session), do: :ok, else: {:error, :not_relaunchable})
+
+  defp check_not_relaunched(%Session{id: id}) do
+    live =
+      Session
+      |> Ash.Query.filter(resumed_from_id == ^id and status != :ended)
+      |> Ash.Query.limit(1)
+      |> Ash.read!()
+
+    case live do
+      [] -> :ok
+      [child | _] -> {:error, {:already_relaunched, child.id}}
+    end
+  end
+
+  defp relaunch_defaults(%Session{} = old) do
+    [
+      provider: old.provider,
+      workspace_id: old.workspace_id,
+      name: old.name,
+      kind: old.kind,
+      auth_mode: old.auth_mode,
+      remote_control: old.remote_control,
+      can_dispatch: old.can_dispatch
+    ]
+  end
+
+  # A relaunch's resume decision is made *before* provisioning, because
+  # `launch.sh` bakes the argv in: `--resume` is only emitted once the old
+  # transcript is actually seeded where the new row's CLI will look, and a seed
+  # that fails degrades to a cold start instead of a launch that dies on "No
+  # conversation found". The decision and its reason are recorded on the row.
+  defp prepare_resume(session, opts) do
+    case Keyword.get(opts, :resume_from) do
+      %Session{} = old ->
+        record_resume_decision(session, old, resume_decision(session, old), opts)
+
+      _ ->
+        {:ok, session, opts}
+    end
+  end
+
+  defp resume_decision(session, old) do
+    case Resume.plan(old) do
+      {:resume, %{provider_session_id: sid}} = plan ->
+        case Resume.seed(plan, session.config_dir, session.cwd) do
+          :ok ->
+            {:resumed, sid, "Resumed provider session #{sid} from the previous session."}
+
+          {:error, reason} ->
+            {:cold, nil,
+             "Could not seed provider session #{sid} (#{describe(reason)}); starting cold."}
+        end
+
+      {:cold, reason} ->
+        {:cold, nil, cold_note(reason)}
+    end
+  end
+
+  defp cold_note(reason) do
+    note = String.upcase(String.first(reason)) <> String.slice(reason, 1..-1//1)
+    if String.ends_with?(note, "."), do: note, else: note <> "."
+  end
+
+  defp record_resume_decision(session, old, {mode, sid, note}, opts) do
+    attrs = %{
+      resumed_from_id: old.id,
+      resume_mode: mode,
+      resume_note: note,
+      provider_session_id: sid
+    }
+
+    case Ash.update(session, attrs, action: :record_resume) do
+      {:ok, session} ->
+        opts = if sid, do: Keyword.put(opts, :resume_session_id, sid), else: opts
+        {:ok, session, opts}
+
+      {:error, reason} ->
+        message = "recording the relaunch lineage failed: #{describe(reason)}"
+        Logger.error("Wardmast.Sessions.relaunch/2 #{session.id}: #{message}")
+        _ = mark_ended(session, message)
+        {:error, {:resume_record_failed, reason}}
     end
   end
 

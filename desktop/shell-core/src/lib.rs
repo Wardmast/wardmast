@@ -4,6 +4,7 @@
 
 pub mod active_release;
 pub mod backoff;
+pub mod crash_reporting;
 pub mod credentials;
 pub mod data_home;
 pub mod http;

@@ -203,6 +203,8 @@ defmodule Wardmast.Worker.ReleaseEnvGuardTest do
     # bd-3fnqi8: `mise install` and `elixir --version` for the repo-pinned host
     # toolchain, both through `ReleaseEnv.cmd/3`.
     "apps/wardmast/lib/wardmast/worker/toolchain.ex" => :scrubbed,
+    # bd-7p1s9l: first-run wizard repo detection — `git -C <dir> remote/symbolic-ref` only.
+    "apps/wardmast/lib/wardmast/first_run.ex" => :pure_tool,
     "apps/wardmast/lib/wardmast/loop/apply/repo_doc.ex" => :pure_tool,
     "apps/wardmast/lib/wardmast/mcp/agent_config.ex" => :pure_tool,
     "apps/wardmast/lib/wardmast/mergers/gitlab.ex" => :pure_tool,

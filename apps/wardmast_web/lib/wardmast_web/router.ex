@@ -130,6 +130,9 @@ defmodule WardmastWeb.Router do
     post("/settings/key-backup/export", KeyBackupController, :export)
     post("/settings/key-backup/acknowledge", KeyBackupController, :acknowledge)
 
+    # Published crash reporting schema (PKG 17).
+    get("/settings/crash-reporting/schema", CrashReportingSchemaController, :show)
+
     # bd-6umf7z: the update banner's "Update to vX.Y.Z" button. A dashboard
     # login only; deploys the release the update check offered.
     post("/release/deploy", DashboardUpdateController, :create)
@@ -173,6 +176,10 @@ defmodule WardmastWeb.Router do
         {WardmastWeb.LiveHooks, :banner_dismiss}
       ] do
       live("/", BoardLive)
+
+      # The first-run wizard (PKG 11). \`/\` leads an installation with no workspace
+      # here; \`/settings\` reopens it.
+      live("/welcome", FirstRunLive)
       live("/audit", AuditLogLive)
       live("/usage", UsageLive)
       live("/reports", ReportsLive)

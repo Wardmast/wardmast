@@ -129,7 +129,7 @@ defmodule Wardmast.Sessions.SessionTest do
     # migration is hand-written with no committed `resource_snapshots` entry
     # (see its moduledoc for why), so nothing else would notice the two
     # drifting apart. Asserted against the live schema rather than the DSL.
-    test "has exactly the columns RFC §7.4 item 4, phase 3 and phase 10 name, and no others" do
+    test "has exactly the columns RFC §7.4 item 4, phase 3, phase 10 and HC T12 name, and no others" do
       columns =
         Repo.query!("PRAGMA table_info(sessions)").rows
         |> Enum.map(fn [_cid, name, _type, notnull, _default, pk] ->
@@ -158,6 +158,9 @@ defmodule Wardmast.Sessions.SessionTest do
                {"provider", true, false},
                {"provider_session_id", false, false},
                {"remote_control", true, false},
+               {"resume_mode", false, false},
+               {"resume_note", false, false},
+               {"resumed_from_id", false, false},
                {"root_dir", false, false},
                {"scope_unit", true, false},
                {"started_at", true, false},
@@ -176,6 +179,7 @@ defmodule Wardmast.Sessions.SessionTest do
 
       assert {"sessions_provider_session_id_index", false} in indexes
       assert {"sessions_status_index", false} in indexes
+      assert {"sessions_resumed_from_id_index", false} in indexes
       assert {"sessions_scope_unit_index", true} in indexes
       # bd-1lszsc: the refine binding — the lookup index, and the partial
       # unique one that holds "one live refine session per issue".

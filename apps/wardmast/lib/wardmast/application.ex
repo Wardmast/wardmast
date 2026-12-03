@@ -132,6 +132,10 @@ defmodule Wardmast.Application do
         # (RW6, docs/design/remote-workers.md §3, §10.1). Sessions read the Repo,
         # so this follows the migration gate.
         Wardmast.Nodes.Supervisor,
+        # Opt-in crash reporting (PKG 17, bd-8j363w). Reads Settings after the
+        # migration gate; completely inert unless an API key is configured AND
+        # the operator has opted in.
+        Wardmast.CrashReporting.Reporter,
         # bd-6w7usy: the primary senses its own temperature and memory pressure and
         # derates the slots it offers (`Wardmast.Machine.Local`).
         Wardmast.Machine.Local,

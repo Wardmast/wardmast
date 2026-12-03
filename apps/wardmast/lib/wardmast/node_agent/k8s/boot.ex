@@ -10,6 +10,7 @@ defmodule Wardmast.NodeAgent.K8s.Boot do
       Status              <node_home>/status.json (`ARB_NODE_HOME`, default /tmp/arbiter-node:
                           the pod's root filesystem is read-only, /tmp is its emptyDir)
       Bridge              the bridge multiplexer; the pod channel's :9443 feeds it
+      MemoryReport        one log line a minute: the cgroup, the VM's memory classes, the biggest holders
       TreeSupervisor      holds the controller once it is started
       Boot                this process
 
@@ -74,6 +75,7 @@ defmodule Wardmast.NodeAgent.K8s.Boot do
       {Task.Supervisor, name: Wardmast.NodeAgent.TaskSupervisor},
       {Status, path: Path.join(home, "status.json")},
       {Bridge, node_home: home},
+      Wardmast.NodeAgent.MemoryReport,
       {DynamicSupervisor, name: @tree_supervisor, strategy: :one_for_one},
       {__MODULE__, opts}
     ]
