@@ -331,7 +331,31 @@ mod tests {
         let first = try_lock(&home).unwrap().expect("first lock");
         assert!(try_lock(&home).unwrap().is_none(), "second must wait");
         drop(first);
-        assert!(try_lock(&home).unwrap().is_some(), "free again");
+        // A flock belongs to the open file description, so a child that another
+        // test's thread has forked but not yet exec'd still holds it for a few
+        // ms after the drop (exec closes it: the fd is CLOEXEC, see below).
+        // Wait out that window rather than assuming no sibling test spawns.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut freed = false;
+        while !freed && std::time::Instant::now() < deadline {
+            freed = try_lock(&home).unwrap().is_some();
+            if !freed {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        assert!(freed, "free again");
+    }
+
+    #[test]
+    fn the_launch_lock_descriptor_is_not_inherited_across_exec() {
+        // The shell spawns the release while holding the lock; a descriptor
+        // that survived exec would let the release (and anything it starts)
+        // keep the lock after the shell quits and block every relaunch.
+        let home = temp_home("lock-cloexec");
+        let lock = try_lock(&home).unwrap().expect("lock");
+        let flags = unsafe { libc::fcntl(lock._file.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0, "lock fd must be close-on-exec");
     }
 
     #[test]

@@ -135,6 +135,17 @@ defmodule WardmastWeb.BoardLive do
 
   @impl true
   def mount(_params, _session, socket) do
+    # PKG 11: an installation with no workspace (and a wizard neither finished
+    # nor skipped) is led to the first-run wizard. Any workspace at all means an
+    # existing installation, which is never redirected.
+    if Wardmast.FirstRun.redirect?() do
+      {:ok, push_navigate(socket, to: ~p"/welcome")}
+    else
+      mount_board(socket)
+    end
+  end
+
+  defp mount_board(socket) do
     live? = connected?(socket)
 
     if live? do
