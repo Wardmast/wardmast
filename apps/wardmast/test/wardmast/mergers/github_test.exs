@@ -2227,13 +2227,50 @@ defmodule Wardmast.Mergers.GithubTest do
              ]
     end
 
-    test "a commit still running has no verdict: the walk reports the newest settled one" do
+    test "a head still running has no verdict: an older red commit is not the target's state" do
       stub_branch_runs([
         run(12, "newest", "in_progress"),
         run(5, "older", "completed", "failure")
       ])
 
-      assert {:ok, %{status: "failed", sha: "older"}} = Github.branch_pipeline(@ref, "main", %{})
+      assert {:ok, nil} = Github.branch_pipeline(@ref, "main", %{})
+    end
+
+    test "a red older commit with a green successor is not red" do
+      stub_branch_runs([
+        run(12, "newest", "completed", "success"),
+        run(5, "older", "completed", "failure")
+      ])
+
+      assert {:ok, %{status: "success", sha: "newest"}} =
+               Github.branch_pipeline(@ref, "main", %{})
+    end
+
+    test "a failed run whose jobs were cancelled/skipped has no failed job and names its workflow" do
+      stub(fn conn ->
+        case conn.request_path do
+          "/repos/octo/widget/actions/runs" ->
+            Req.Test.json(conn, %{
+              "workflow_runs" => [
+                run(47_113_347_852, "d7b89db9", "completed", "failure")
+                |> Map.put("name", "macOS smoke")
+              ]
+            })
+
+          _jobs ->
+            Req.Test.json(conn, %{
+              "jobs" => [
+                %{"name" => "compile", "status" => "completed", "conclusion" => "cancelled"},
+                %{"name" => "test (1)", "status" => "completed", "conclusion" => "skipped"}
+              ]
+            })
+        end
+      end)
+
+      assert {:ok, %{status: "failed", workflow: "macOS smoke", jobs: jobs}} =
+               Github.branch_pipeline(@ref, "main", %{})
+
+      refute Enum.any?(jobs, &(&1.status == "failed"))
     end
 
     test "an all-green newest commit is success" do

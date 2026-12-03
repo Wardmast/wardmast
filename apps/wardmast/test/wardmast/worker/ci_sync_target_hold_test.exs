@@ -96,6 +96,21 @@ defmodule Wardmast.Worker.CiSyncTargetHoldTest do
     assert hold(workspace(%{"target_red_workflows" => ["CI"]})) == nil
   end
 
+  test "a failed run with no failed job (cancelled / skipped / runner not acquired) is not red" do
+    Wardmast.Test.StubMerger.set_branch_pipeline(
+      failed([job("compile", "Nightly", "canceled"), job("test", "Nightly", "skipped")])
+    )
+
+    assert hold(workspace(%{})) == nil
+  end
+
+  test "the hold names the failing workflow as well as the run" do
+    Wardmast.Test.StubMerger.set_branch_pipeline(failed([job("unit", "CI")]))
+    why = hold(workspace(%{}))
+    assert why =~ "pipeline 3002507446"
+    assert why =~ "workflow(s): CI"
+  end
+
   test "no job detail keeps the pipeline-level verdict" do
     Wardmast.Test.StubMerger.set_branch_pipeline(failed(nil))
     assert hold(workspace(%{})) =~ "target branch red"

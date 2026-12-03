@@ -67,8 +67,12 @@ defmodule Wardmast.Worker.CiSync do
       why = "target branch red: " <> describe_pipeline(base, pipeline)
 
       case culprits do
-        [] -> why
-        names -> why <> "; failing job(s): " <> Enum.join(names, ", ")
+        [] ->
+          why <> workflow_suffix([Map.get(pipeline, :workflow)])
+
+        jobs ->
+          names = jobs |> Enum.map(& &1.name) |> Enum.uniq() |> Enum.join(", ")
+          why <> workflow_suffix(Enum.map(jobs, & &1.stage)) <> "; failing job(s): " <> names
       end
     else
       {:ignored, names} ->
@@ -99,7 +103,19 @@ defmodule Wardmast.Worker.CiSync do
   """
   @spec judge_failure(map(), map() | nil, String.t() | nil) ::
           {:red, [String.t()]} | {:ignored, [String.t()]}
-  def judge_failure(pipeline, workspace, repo), do: judge(pipeline, workspace, repo)
+  def judge_failure(pipeline, workspace, repo) do
+    case judge(pipeline, workspace, repo) do
+      {:red, culprits} -> {:red, culprits |> Enum.map(& &1.name) |> Enum.uniq()}
+      other -> other
+    end
+  end
+
+  defp workflow_suffix(names) do
+    case names |> Enum.reject(&(&1 in [nil, ""])) |> Enum.uniq() do
+      [] -> ""
+      ws -> " [workflow(s): " <> Enum.join(ws, ", ") <> "]"
+    end
+  end
 
   defp judge(%{jobs: jobs}, workspace, repo) when is_list(jobs) do
     failed = Enum.filter(jobs, &(Map.get(&1, :status) == "failed"))
@@ -114,8 +130,11 @@ defmodule Wardmast.Worker.CiSync do
       end)
 
     cond do
-      culprits != [] -> {:red, culprits |> Enum.map(& &1.name) |> Enum.uniq()}
+      culprits != [] -> {:red, culprits}
       skipped != [] -> {:ignored, Enum.map(skipped, & &1.name)}
+      # Job detail but no failed job (cancelled, skipped, runner never acquired):
+      # nothing tested the code and failed, so it is not red.
+      jobs != [] -> {:ignored, Enum.map(jobs, &to_string(Map.get(&1, :name)))}
       true -> {:red, []}
     end
   end
