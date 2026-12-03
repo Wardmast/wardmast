@@ -380,6 +380,21 @@ should not start podman, `socat` bridges or its own `bwrap` (none of them is rea
 * with `deps.npm`: `SCREENSHOT_NODE_MODULES` (and `NODE_PATH`) naming a read-only `node_modules`,
   also linked at `<npm_dir>/node_modules`: no `npm ci` is needed (or possible).
 
+### The server must stay up (readiness is checked twice)
+
+The ready probe (`ready.path` / `expect`) must pass **twice**, about 2 s apart, before the
+capture treats the app as booted; a server that answers once and then goes away keeps the wait
+going until `ready.timeout_seconds`. The probe is repeated right before each side's first page
+load too, and a port that is down then gets the ready timeout again to come back (it does not
+spend the browser's navigation retries).
+
+**Pitfall: a setup or seed step that binds the port.** A `start_cmd` that first runs a seed
+mix task which briefly serves on `$PORT` (a task that starts the endpoint) answers the probe,
+closes, and only then does the real server boot. Keep the port free until the real server
+starts (run the seed with `server: false` or on another port). If every navigation still dies
+with `ERR_EMPTY_RESPONSE` and the host probe finds the socket closed, the capture records
+`boot_failed` ("an unstable server") rather than `shot_failed`.
+
 ## A DB-backed example
 
 A Phoenix app on PostGIS and an S3-compatible store (SILO), with its toolchain under mise:

@@ -690,6 +690,28 @@ defmodule Wardmast.Screenshots.Capture do
     end
   end
 
+  # Every goto died at the connection level and the host probe finds the socket closed: the
+  # server the ready probe saw is gone, so this is an unstable boot, not a browser problem.
+  defp unstable_server(%{server_log: log} = failure, reason, role) when is_binary(log) do
+    if transport_failure?(reason) and
+         log =~ ~r/--- host probe ---.*(socket closed|econnrefused|connection refused)/is do
+      Failure.new(
+        :boot_failed,
+        "the app was reachable at the #{describe_role(role)} during boot but its server was gone " <>
+          "before the first page load (socket closed): an unstable server; a setup or seed step " <>
+          "may be briefly binding the port. Browser: #{failure.message}",
+        role: role,
+        shot: failure.shot,
+        detail: %{phase: :unstable, output: failure.detail},
+        server_log: log
+      )
+    else
+      failure
+    end
+  end
+
+  defp unstable_server(failure, _reason, _role), do: failure
+
   defp host_probe(st, spec, target, probe_path) do
     if Code.ensure_loaded?(st.booter) and function_exported?(st.booter, :diagnose, 3) do
       case safe_call(fn -> st.booter.diagnose(spec, target.handle, probe_path) end, :crashed) do
@@ -801,7 +823,8 @@ defmodule Wardmast.Screenshots.Capture do
 
       reason ->
         failure = shot_failure(reason, role, entry, path)
-        {:error, %{failure | server_log: failure_log(st, spec, target, reason, path)}}
+        log = failure_log(st, spec, target, reason, path)
+        {:error, unstable_server(%{failure | server_log: log}, reason, role)}
     end
   end
 
