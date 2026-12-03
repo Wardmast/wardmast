@@ -22,7 +22,7 @@ defmodule Wardmast.WorkerTest do
     {:ok, pid} = Worker.start(opts)
 
     on_exit(fn ->
-      if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+      Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     end)
 
     {pid, task_id}

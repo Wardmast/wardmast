@@ -13,7 +13,7 @@ defmodule Wardmast.Messages.WorktreeDeliveryTest do
       Worker.start(task_id: task_id, repo: "arbiter", meta: %{worktree_path: worktree_path})
 
     on_exit(fn ->
-      if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+      Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     end)
 
     pid
@@ -84,7 +84,7 @@ defmodule Wardmast.Messages.WorktreeDeliveryTest do
       {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", meta: %{})
 
       on_exit(fn ->
-        if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+        Wardmast.Test.ProcessCleanup.stop(pid, :normal)
       end)
 
       result =

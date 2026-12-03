@@ -17,7 +17,7 @@ defmodule Wardmast.WorkerNotificationTest do
     Phoenix.PubSub.subscribe(Wardmast.PubSub, Message.topic(ws))
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: ws)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :implement)
     :ok = Worker.complete(pid, :done)
@@ -38,7 +38,7 @@ defmodule Wardmast.WorkerNotificationTest do
     task_id = uniq("bd-fail")
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: ws)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :implement)
     :ok = Worker.report(pid, :exit_status, 137)
@@ -55,7 +55,7 @@ defmodule Wardmast.WorkerNotificationTest do
     task_id = uniq("bd-await")
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: ws)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :submit)
     :ok = Worker.report(pid, :mr_ref, "!42")
@@ -77,7 +77,7 @@ defmodule Wardmast.WorkerNotificationTest do
     task_id = uniq("bd-quiet")
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: workspace.id)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :implement)
     :ok = Worker.complete(pid, :done)
@@ -95,7 +95,7 @@ defmodule Wardmast.WorkerNotificationTest do
     task_id = uniq("bd-legacy-quiet")
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: workspace.id)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :implement)
     :ok = Worker.complete(pid, :done)
@@ -113,7 +113,7 @@ defmodule Wardmast.WorkerNotificationTest do
     task_id = uniq("bd-mixed")
 
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: workspace.id)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     :ok = Worker.advance(pid, :implement)
     :ok = Worker.complete(pid, :done)

@@ -299,7 +299,7 @@ defmodule Wardmast.Worker.ReviewGateStallTest do
   end
 
   defp safe_stop(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    Wardmast.Test.ProcessCleanup.stop(pid, :normal)
   catch
     :exit, _ -> :ok
   end

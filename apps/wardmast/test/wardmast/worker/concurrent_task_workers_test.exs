@@ -31,7 +31,7 @@ defmodule Wardmast.Worker.ConcurrentTaskWorkersTest do
   defp start_worker!(ws, task, opts) do
     opts = Keyword.merge([task_id: task.id, repo: "test/repo", workspace_id: ws.id], opts)
     {:ok, pid} = Worker.start(opts)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     pid
   end
 
@@ -40,7 +40,7 @@ defmodule Wardmast.Worker.ConcurrentTaskWorkersTest do
 
     case Worker.start(opts) do
       {:ok, pid} = ok ->
-        on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+        on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
         ok
 
       other ->
@@ -164,7 +164,7 @@ defmodule Wardmast.Worker.ConcurrentTaskWorkersTest do
 
       opts = [task_id: task.id <> "#review", repo: "test/repo", workspace_id: nil]
       assert {:ok, pid} = Worker.start(opts)
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     end
 
     # bd-2y0gd5's trap, re-armed by this guard: `Wardmast.Worker.Registry` also

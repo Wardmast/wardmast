@@ -340,7 +340,7 @@ defmodule Wardmast.Nodes.LocalCapacityTest do
           meta: %{placed_node_id: node_id}
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       assert %{node_id: ^node_id} =
                Enum.find(
@@ -359,7 +359,7 @@ defmodule Wardmast.Nodes.LocalCapacityTest do
       {:ok, pid} =
         Wardmast.Worker.start(task_id: task_id, repo: "arbiter", workspace_id: ws.id)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       # Registered at init with no node: it reads as a primary run.
       assert task_id in LocalCapacity.holders()
@@ -398,7 +398,7 @@ defmodule Wardmast.Nodes.LocalCapacityTest do
           meta: %{placed_node_id: Ecto.UUID.generate()}
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       refute task_id in LocalCapacity.holders()
 
       cat = System.find_executable("cat")

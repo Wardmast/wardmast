@@ -506,7 +506,7 @@ defmodule Wardmast.Worker.DispatchResumePlacementTest do
           escalate: fn _, _, _ -> :ok end
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid) end)
       pid
     end
   end

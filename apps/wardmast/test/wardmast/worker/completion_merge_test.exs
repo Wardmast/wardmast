@@ -65,7 +65,7 @@ defmodule Wardmast.Worker.CompletionMergeTest do
   # process registered under the task are down, so the setup's `rm_rf!` cannot
   # race those writes.
   defp drain(%{worker_pid: worker, driver_pid: driver, task: %{id: task_id}}) do
-    if Process.alive?(worker), do: GenServer.stop(worker, :normal)
+    Wardmast.Test.ProcessCleanup.stop(worker, :normal)
     await_down([worker, driver])
 
     pids = for {_key, pid} <- Wardmast.Worker.Registry.all_for(task_id), do: pid
@@ -209,7 +209,7 @@ defmodule Wardmast.Worker.CompletionMergeTest do
     {:ok, pid} =
       Worker.start(task_id: task.id, repo: "merge/repo", workspace_id: ws.id, meta: meta)
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
 
     send(pid, {:__claude_session_done__, "arb done"})
@@ -258,7 +258,7 @@ defmodule Wardmast.Worker.CompletionMergeTest do
     {:ok, pid} =
       Worker.start(task_id: task.id, repo: "merge/repo", workspace_id: ws.id, meta: meta)
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
     :ok = Worker.report(pid, :claude_spawn, %{sandbox: %{name: name}})
 
@@ -301,7 +301,7 @@ defmodule Wardmast.Worker.CompletionMergeTest do
     {:ok, pid} =
       Worker.start(task_id: task.id, repo: "merge/repo", workspace_id: ws.id, meta: meta)
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
     send(pid, {:__claude_session_done__, "arb done"})
 

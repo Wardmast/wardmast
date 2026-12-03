@@ -47,7 +47,7 @@ defmodule Wardmast.Worker.ContainerCreateRetryTest do
         meta: %{issue_type: :research, review_spawn: false, notes_nudge_cap: 1}
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
 
     # unique_integer repeats across VM restarts, so clear any counter left by an earlier run.

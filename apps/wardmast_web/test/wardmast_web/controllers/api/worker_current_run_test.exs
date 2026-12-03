@@ -53,7 +53,7 @@ defmodule WardmastWeb.Api.WorkerCurrentRunTest do
         meta: %{role: :fix_pass}
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(pid) end)
+    on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(pid) end)
     :ok = Worker.advance(pid, :claude)
     pid
   end
@@ -173,7 +173,7 @@ defmodule WardmastWeb.Api.WorkerCurrentRunTest do
           meta: %{role: :reviewer, reviews: ticket.id}
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: Worker.stop(pid) end)
+      on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(pid) end)
 
       assert [entry] = list_entry(conn, ticket.id, workspace_id: ws.id)
       assert entry["workspace_id"] == ws.id
@@ -193,7 +193,7 @@ defmodule WardmastWeb.Api.WorkerCurrentRunTest do
           meta: %{role: :reviewer, reviews: ticket.id}
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: Worker.stop(pid) end)
+      on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(pid) end)
 
       other =
         Ash.create!(Wardmast.Tasks.Workspace, %{

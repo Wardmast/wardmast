@@ -37,7 +37,7 @@ defmodule Wardmast.Tasks.SlotGateNoDeadlockTest do
     opts = Keyword.merge([repo: "test/repo", workspace_id: ws.id], opts)
     {:ok, pid} = Worker.start(opts)
     task_id = Keyword.fetch!(opts, :task_id)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(task_id, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task_id)) end)
     pid
   end
 

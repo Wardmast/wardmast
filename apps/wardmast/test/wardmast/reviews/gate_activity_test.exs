@@ -43,7 +43,7 @@ defmodule Wardmast.Reviews.GateActivityTest do
     {:ok, pid} =
       Worker.start(task_id: task_id, repo: "owner/repo", workspace_id: ws.id, meta: meta)
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal, 5_000) end)
     pid
   end
 

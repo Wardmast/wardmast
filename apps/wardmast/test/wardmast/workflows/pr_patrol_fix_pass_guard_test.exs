@@ -71,7 +71,7 @@ defmodule Wardmast.Workflows.PRPatrolFixPassGuardTest do
       |> Enum.each(fn issue ->
         case Worker.whereis(issue.id) do
           nil -> :ok
-          pid -> if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000)
+          pid -> Wardmast.Test.ProcessCleanup.stop(pid, :normal, 5_000)
         end
       end)
 
@@ -234,7 +234,7 @@ defmodule Wardmast.Workflows.PRPatrolFixPassGuardTest do
         meta: %{role: :fix_pass, branch: "feature/VR-19006"}
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal, 5_000) end)
     pid
   end
 

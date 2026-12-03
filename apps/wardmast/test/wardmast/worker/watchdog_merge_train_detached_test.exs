@@ -103,7 +103,7 @@ defmodule Wardmast.Worker.WatchdogMergeTrainDetachedTest do
   end
 
   defp stop_quietly(pid) when is_pid(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     :ok
   catch
     :exit, _reason -> :ok

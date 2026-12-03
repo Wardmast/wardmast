@@ -59,7 +59,7 @@ defmodule Wardmast.Workflows.PRPatrolGitlabTriggersTest do
       |> Enum.each(fn issue ->
         case Worker.whereis(issue.id) do
           nil -> :ok
-          pid -> if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000)
+          pid -> Wardmast.Test.ProcessCleanup.stop(pid, :normal, 5_000)
         end
       end)
 

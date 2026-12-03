@@ -251,7 +251,7 @@ defmodule Wardmast.Worker.ReviewGatePatrolCollisionTest do
         }
       )
 
-    on_exit(fn -> if Process.alive?(author), do: GenServer.stop(author, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(author, :normal) end)
     :ok = Worker.advance(author, :claude)
     send(author, {:__claude_session_done__, "arb done"})
 
@@ -359,7 +359,7 @@ defmodule Wardmast.Worker.ReviewGatePatrolCollisionTest do
 
     # Stop before the APPROVE so the author never enters the merge path — the
     # merge is not what this test is about.
-    if Process.alive?(gate), do: GenServer.stop(gate, :normal)
+    Wardmast.Test.ProcessCleanup.stop(gate, :normal)
     File.write!(Path.join(hold, "go.2"), "")
   end
 
@@ -378,7 +378,7 @@ defmodule Wardmast.Worker.ReviewGatePatrolCollisionTest do
         ] ++ opts
       )
 
-    on_exit(fn -> if Process.alive?(gate), do: GenServer.stop(gate, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(gate, :normal) end)
     gate
   end
 end

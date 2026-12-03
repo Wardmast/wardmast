@@ -33,7 +33,7 @@ defmodule Wardmast.Worker.TestRunnerTest do
         meta: Map.merge(%{target_branch: "main", review_spawn: false}, meta)
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     pid
   end
 

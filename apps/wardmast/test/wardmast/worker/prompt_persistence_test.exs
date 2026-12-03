@@ -48,7 +48,7 @@ defmodule Wardmast.Worker.PromptPersistenceTest do
     {:ok, task} = Ash.create(Issue, %{title: "prompt persistence", workspace_id: ws.id})
 
     {:ok, pid} = Worker.start(task_id: task.id, repo: "arbiter")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     prompt = "You are a worker. MCP token: #{@scope_token}\n\nDo the thing."
 
@@ -81,7 +81,7 @@ defmodule Wardmast.Worker.PromptPersistenceTest do
 
     {:ok, task} = Ash.create(Issue, %{title: "no prompt", workspace_id: ws.id})
     {:ok, pid} = Worker.start(task_id: task.id, repo: "arbiter")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     {:ok, _port} =
       ClaudeSession.start(owner: pid, worktree_path: System.tmp_dir!(), command: ["true"])

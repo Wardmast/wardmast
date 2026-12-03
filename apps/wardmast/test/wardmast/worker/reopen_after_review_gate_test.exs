@@ -114,7 +114,7 @@ defmodule Wardmast.Worker.ReopenAfterReviewGateTest do
     {:ok, pid} =
       Worker.start(task_id: task.id, repo: "widget", workspace_id: ws.id, meta: meta)
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     on_exit(fn -> stop_watchdog(task.id) end)
     :ok = Worker.advance(pid, :claude)
     pid

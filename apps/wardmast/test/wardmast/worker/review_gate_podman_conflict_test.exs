@@ -136,7 +136,7 @@ defmodule Wardmast.Worker.ReviewGatePodmanConflictTest do
         }
       )
 
-    on_exit(fn -> if Process.alive?(author), do: GenServer.stop(author, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(author, :normal) end)
     :ok = Worker.advance(author, :claude)
     send(author, {:__claude_session_done__, "arb done"})
 
@@ -147,7 +147,7 @@ defmodule Wardmast.Worker.ReviewGatePodmanConflictTest do
     author
   end
 
-  defp stop_author(author), do: if(Process.alive?(author), do: GenServer.stop(author, :normal))
+  defp stop_author(author), do: Wardmast.Test.ProcessCleanup.stop(author, :normal)
 
   defp start_gate(ctx, author, opts) do
     {:ok, gate} =

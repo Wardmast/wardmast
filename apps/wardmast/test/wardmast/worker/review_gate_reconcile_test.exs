@@ -172,7 +172,7 @@ defmodule Wardmast.Worker.ReviewGateReconcileTest do
         meta: meta
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
     send(pid, {:__claude_session_done__, "arb done"})
     wait_until(fn -> match?(%{state: :waiting, waiting_on: :review_gate}, Worker.state(pid)) end)
@@ -364,7 +364,7 @@ defmodule Wardmast.Worker.ReviewGateReconcileTest do
           meta: %{branch: branch, repo_path: repo, target_branch: "main"}
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       :ok = Worker.fail(pid, :merge_conflict)
       wait_until(fn -> match?(%{state: :finished, outcome: :failed}, Worker.state(pid)) end)
@@ -434,7 +434,7 @@ defmodule Wardmast.Worker.ReviewGateReconcileTest do
           meta: %{branch: branch, repo_path: repo, target_branch: "main"}
         )
 
-      on_exit(fn -> if Process.alive?(author), do: GenServer.stop(author, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(author, :normal) end)
       :ok = Worker.advance(author, :claude)
 
       log =

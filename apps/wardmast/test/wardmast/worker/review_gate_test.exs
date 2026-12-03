@@ -453,7 +453,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
         }
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
     send(pid, {:__claude_session_done__, "arb done"})
 
@@ -561,7 +561,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
         meta: meta
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
     {pid, branch}
   end
@@ -999,7 +999,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           meta: meta
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
 
       send(pid, {:__claude_session_done__, "arb done"})
@@ -1049,7 +1049,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -1095,7 +1095,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -1151,7 +1151,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -1214,7 +1214,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -1264,7 +1264,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -1316,7 +1316,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
 
       send(pid, {:__claude_session_done__, "arb done"})
@@ -1360,7 +1360,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -1444,7 +1444,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
 
       send(pid, {:__claude_session_done__, "arb done"})
@@ -1524,7 +1524,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -1594,7 +1594,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -1665,7 +1665,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -1755,7 +1755,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -1826,7 +1826,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
       pid
@@ -1944,7 +1944,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
 
       # ...but the difficulty is corrected to D3 (premium author) before the
@@ -1987,7 +1987,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2034,7 +2034,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2077,7 +2077,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2115,7 +2115,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2192,7 +2192,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2286,7 +2286,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2362,7 +2362,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           {:ok, pid} =
             Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-          on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+          on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
           :ok = Worker.advance(pid, :claude)
           send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2406,7 +2406,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2460,7 +2460,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2508,7 +2508,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2558,7 +2558,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2613,7 +2613,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2667,7 +2667,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2711,7 +2711,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2753,7 +2753,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2797,7 +2797,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2844,7 +2844,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2901,7 +2901,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -2957,7 +2957,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3007,7 +3007,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3051,7 +3051,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3100,7 +3100,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3150,7 +3150,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3188,7 +3188,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3289,7 +3289,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3352,7 +3352,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3402,7 +3402,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3452,7 +3452,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3501,7 +3501,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3562,7 +3562,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3603,7 +3603,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3649,7 +3649,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3692,7 +3692,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, pid} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3744,7 +3744,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3824,7 +3824,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3881,7 +3881,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3950,7 +3950,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -3996,7 +3996,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4036,7 +4036,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4076,7 +4076,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4147,7 +4147,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4198,7 +4198,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4265,7 +4265,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4421,7 +4421,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4525,7 +4525,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4598,7 +4598,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4663,7 +4663,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4725,7 +4725,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4809,7 +4809,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4863,7 +4863,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -4932,7 +4932,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -5009,7 +5009,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -5060,7 +5060,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -5109,7 +5109,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -5188,7 +5188,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -5245,7 +5245,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -5310,7 +5310,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -5717,7 +5717,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, author} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(author), do: GenServer.stop(author, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(author, :normal) end)
       :ok = Worker.advance(author, :claude)
       send(author, {:__claude_session_done__, "arb done"})
 
@@ -5878,7 +5878,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
     {:ok, author} =
       Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-    on_exit(fn -> if Process.alive?(author), do: GenServer.stop(author, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(author, :normal) end)
     :ok = Worker.advance(author, :claude)
     send(author, {:__claude_session_done__, "arb done"})
 
@@ -6068,7 +6068,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
       {:ok, author} =
         Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
 
-      on_exit(fn -> if Process.alive?(author), do: GenServer.stop(author, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(author, :normal) end)
       :ok = Worker.advance(author, :claude)
       send(author, {:__claude_session_done__, "arb done"})
 
@@ -6431,7 +6431,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
     on_exit(fn ->
       review_id = ReviewGate.reviewer_task_id(task.id)
       if rp = Worker.whereis(review_id), do: safe_stop(rp)
-      if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+      Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     end)
 
     :ok = Worker.advance(pid, :claude)
@@ -6496,7 +6496,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -6548,7 +6548,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
       send(pid, {:__claude_session_done__, "arb done"})
 
@@ -6801,7 +6801,7 @@ defmodule Wardmast.Worker.ReviewGateTest do
   end
 
   defp safe_stop(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    Wardmast.Test.ProcessCleanup.stop(pid, :normal)
   catch
     :exit, _ -> :ok
   end

@@ -42,7 +42,7 @@ defmodule Wardmast.Worker.NodeLostTest do
 
     task_id = "bd-lost-#{System.unique_integer([:positive])}"
     {:ok, pid} = Worker.start(task_id: task_id, repo: "r")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     %{pid: pid, task_id: task_id, dir: dir}
   end
 
@@ -164,7 +164,7 @@ defmodule Wardmast.Worker.NodeLostTest do
   test "a ReviewGate pass losing its node asks for no automatic resume", %{dir: dir} do
     task_id = "bd-lostgate-#{System.unique_integer([:positive])}#review"
     {:ok, pid} = Worker.start(task_id: task_id, repo: "r")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     lose_node(pid, dir, %{oom?: false, exit_code: 255, cancelled?: false, node_lost?: true})
 

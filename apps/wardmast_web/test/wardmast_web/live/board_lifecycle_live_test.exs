@@ -220,7 +220,7 @@ defmodule WardmastWeb.BoardLifecycleLiveTest do
 
       # The author is parked on its review gate with no agent live.
       {:ok, author} = Worker.start(task_id: waiting.id, repo: "r", workspace_id: ws.id)
-      on_exit(fn -> if Process.alive?(author), do: Worker.stop(author) end)
+      on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(author) end)
 
       :sys.replace_state(author, fn s ->
         %{s | state: :waiting, waiting_on: :review_gate}

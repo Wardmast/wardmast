@@ -84,7 +84,7 @@ defmodule Wardmast.Tasks.AttentionAutoClearTest do
         meta: %{resume: true, resumed_from_run_id: prior.id}
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     resumed = Ash.get!(Issue, task.id)
     assert resumed.attention_cause == nil

@@ -75,7 +75,7 @@ defmodule WardmastWeb.Api.RunNodeTest do
 
   test "a live remote worker's list and show rows name its node; a local one is null", ctx do
     {:ok, pid} = Worker.start(task_id: ctx.ticket.id, repo: "arbiter", workspace_id: ctx.ws.id)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(pid) end)
+    on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(pid) end)
     :ok = Worker.advance(pid, :claude)
 
     row = fn ->
