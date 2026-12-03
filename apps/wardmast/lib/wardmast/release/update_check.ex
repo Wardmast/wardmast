@@ -122,12 +122,16 @@ defmodule Wardmast.Release.UpdateCheck do
 
   @impl true
   def init(opts) do
+    feed = resolve_feed(opts)
+
     state = %{
       result: %{@empty | enabled: true},
       etag: nil,
       task: nil,
       waiters: [],
-      repo: Keyword.get_lazy(opts, :repo, &Wardmast.Version.release_repo/0),
+      repo: feed.repo,
+      feed_url: feed.url,
+      feed_error: feed.error,
       running: Keyword.get_lazy(opts, :running_version, &Wardmast.Version.app_version/0),
       applied_migrations: Keyword.get(opts, :applied_migrations, &applied_migrations/0),
       manifest: nil,
@@ -208,6 +212,33 @@ defmodule Wardmast.Release.UpdateCheck do
 
   # ── checking ──────────────────────────────────────────────────────────────
 
+  defp run_check(%{feed_error: message} = state) when is_binary(message),
+    do: record_error(state, message)
+
+  defp run_check(%{feed_url: url} = state) when is_binary(url) do
+    case fetch_feed(state, url) do
+      {:ok, tag, prerelease?} ->
+        update? = not prerelease? and newer?(tag, state.running)
+
+        result = %{
+          state.result
+          | latest: tag,
+            release_url: nil,
+            checked_at: DateTime.utc_now(),
+            update_available?: update?,
+            migrations_pending: nil,
+            error: nil
+        }
+
+        %{state | result: result}
+
+      {:error, message} ->
+        record_error(state, message)
+    end
+  rescue
+    e -> record_error(state, "update check crashed: " <> Exception.message(e))
+  end
+
   defp run_check(%{repo: repo} = state) when repo in [nil, ""] do
     record_error(state, "WARDMAST_RELEASE_REPO is not set")
   end
@@ -245,6 +276,102 @@ defmodule Wardmast.Release.UpdateCheck do
     end
   rescue
     e -> record_error(state, "update check crashed: " <> Exception.message(e))
+  end
+
+  # A feed URL serves the update manifest (docs/self-update.md, "Feed format");
+  # only the tag and the prerelease flag matter for the *notice*. The signature
+  # is checked by the updater, which refuses anything unsigned, so a feed that
+  # lies here can at worst show a banner for an update that then fails to apply.
+  defp fetch_feed(state, url) do
+    req =
+      [
+        method: :get,
+        url: url,
+        headers: [{"accept", "application/json"}],
+        receive_timeout: 15_000,
+        retry: false
+      ] ++ state.req_options
+
+    case Req.request(req) do
+      {:ok, %Req.Response{status: 200, body: %{"tag" => tag} = body}} when is_binary(tag) ->
+        {:ok, tag, body["prerelease"] == true}
+
+      {:ok, %Req.Response{status: 200}} ->
+        {:error, "the update feed has no \"tag\""}
+
+      {:ok, %Req.Response{status: status}} ->
+        {:error, "the update feed returned HTTP #{status}"}
+
+      {:error, reason} ->
+        {:error, "could not reach the update feed: " <> inspect(reason)}
+    end
+  end
+
+  @default_feed_repo "Wardmast/wardmast"
+
+  # Which feed to poll: the `:feed` option / `WARDMAST_UPDATE_FEED`
+  # (`github:owner/repo` or an https URL), else the repo this build was stamped
+  # with, else — in the desktop app — the public `Wardmast/wardmast` releases. An
+  # explicit `:repo` / `:feed_url` option (tests) wins.
+  defp resolve_feed(opts) do
+    parsed = parse_feed(Keyword.get_lazy(opts, :feed, fn -> env("WARDMAST_UPDATE_FEED") end))
+
+    base =
+      case parsed do
+        {:github, slug} ->
+          %{repo: slug, url: nil, error: nil}
+
+        {:url, url} ->
+          %{repo: nil, url: url, error: nil}
+
+        :default ->
+          %{repo: default_repo(), url: nil, error: nil}
+
+        :invalid ->
+          %{
+            repo: nil,
+            url: nil,
+            error: "WARDMAST_UPDATE_FEED must be github:owner/repo or an https:// URL"
+          }
+      end
+
+    base
+    |> then(fn b -> if Keyword.has_key?(opts, :repo), do: %{b | repo: opts[:repo]}, else: b end)
+    |> then(fn b -> if opts[:feed_url], do: %{b | url: opts[:feed_url]}, else: b end)
+  end
+
+  defp default_repo do
+    Wardmast.Version.release_repo() ||
+      if Wardmast.Release.InstallKind.desktop?(), do: @default_feed_repo
+  end
+
+  @doc """
+  Parse a feed address: `nil`/empty → `:default`, `github:owner/repo`, an `https://`
+  URL (or `http://` to a loopback host, for local testing); anything else is
+  `:invalid` and surfaces as a check error rather than a silent fallback.
+  """
+  @spec parse_feed(String.t() | nil) ::
+          :default | {:github, String.t()} | {:url, String.t()} | :invalid
+  def parse_feed(nil), do: :default
+  def parse_feed(""), do: :default
+
+  def parse_feed("github:" <> slug) do
+    if Regex.match?(~r{\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z}, slug),
+      do: {:github, slug},
+      else: :invalid
+  end
+
+  def parse_feed(url) when is_binary(url) do
+    case URI.parse(String.trim(url)) do
+      %URI{scheme: "https", host: host} when is_binary(host) and host != "" ->
+        {:url, String.trim(url)}
+
+      %URI{scheme: "http", host: host} when host in ["localhost", "127.0.0.1", "::1"] ->
+        {:url, String.trim(url)}
+
+      _ ->
+        :invalid
+    end
   end
 
   defp record_error(state, message) do
