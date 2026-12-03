@@ -867,6 +867,7 @@ defmodule WardmastWeb.SessionDockLiveTest do
       assert has_element?(dock, ~s(#{strip}[phx-update="ignore"]))
       assert has_element?(dock, ~s(#{strip} [data-role="state"]))
       assert has_element?(dock, ~s(#{strip} [data-role="usage"]))
+      assert has_element?(dock, ~s(#{strip} [data-role="context"]))
       assert has_element?(dock, ~s(#{strip} [data-role="meta"]))
     end
 

@@ -502,6 +502,12 @@ defmodule Wardmast.Agents.Claude.ConfigDir.InteractiveTest do
       assert context =~ "Monitor"
       assert context =~ "monitor.sh"
       assert context =~ "coordinator_inbox"
+
+      # After compaction the model has lost the doctrine it read at start: the
+      # hook re-injects a pointer back to it and to the authoritative state.
+      assert context =~ "compact"
+      assert context =~ "$ARB_SESSION_ROOT/CLAUDE.md"
+      assert context =~ "ticket_show"
     end
 
     test "omits the event-monitor hook when the session has no MCP server", %{
