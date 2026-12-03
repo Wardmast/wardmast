@@ -165,13 +165,31 @@ defmodule Wardmast.Integration.SessionTmuxTest do
   } do
     {:ok, _attached} = Stream.attach(session, opts)
 
+    # Wait for `printf`'s actual output (not the PTY echo of the typed line)
+    # and the shell's next prompt before sending C-c: if C-c arrives while `sh`
+    # is still starting up (before it installs its interactive SIGINT handler),
+    # SIGINT kills `sh`, closes the only session, and stops the tmux server.
+    type(id, "PS1='RDY''> '; printf 'be''fore\\n'")
+
+    _ =
+      await_output(id, fn acc ->
+        case String.split(acc, "before", parts: 2) do
+          [_, after_before] -> String.contains?(after_before, "RDY> ")
+          _ -> false
+        end
+      end)
+
     # C-c: a `send-keys` that went through key-name parsing would type the
-    # literal text "C-c" instead of interrupting.
-    type(id, "printf 'before\\n'")
-    _ = await_output(id, &String.contains?(&1, "before"))
+    # literal text "C-c" instead of interrupting. Typing an incomplete
+    # `false && ` first ensures `printf` below only executes if <<0x03>>
+    # cancels the pending line as a real control byte.
+    :ok = Stream.input(id, "false && ")
+    _ = await_output(id, &String.contains?(&1, "false && "))
 
     :ok = Stream.input(id, <<0x03>>)
-    type(id, "printf 'after\\n'")
+    _ = await_output(id, &String.contains?(&1, "RDY> "))
+
+    type(id, "printf 'af''ter\\n'")
 
     assert await_output(id, &String.contains?(&1, "after")) =~ "after"
   end

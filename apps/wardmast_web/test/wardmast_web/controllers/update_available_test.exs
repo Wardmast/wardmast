@@ -414,4 +414,98 @@ defmodule WardmastWeb.UpdateAvailableTest do
       |> List.first()
     end
   end
+
+  describe "banner for a desktop install" do
+    setup do
+      home = Path.join(System.tmp_dir!(), "arb-ua-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(home)
+      previous = Application.fetch_env(:wardmast, :data_dir)
+      Application.put_env(:wardmast, :data_dir, home)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, v} -> Application.put_env(:wardmast, :data_dir, v)
+          :error -> Application.delete_env(:wardmast, :data_dir)
+        end
+
+        File.rm_rf(home)
+      end)
+
+      {:ok, home: home}
+    end
+
+    defp install_record(home, kind),
+      do:
+        File.write!(
+          Path.join(home, "desktop-install.json"),
+          Jason.encode!(%{kind: kind, shell_pid: String.to_integer(System.pid())})
+        )
+
+    test "a .deb is never offered the in-app button; the banner says how to update",
+         %{conn: conn, home: home} do
+      install_record(home, "deb")
+      start_checker(%{"tag_name" => "v99.0.0", "html_url" => "https://example.test/r"}, "0.2.0")
+
+      doc = conn |> get(~p"/about") |> html_response(200) |> LazyHTML.from_fragment()
+
+      assert Enum.count(LazyHTML.query(doc, "#update-available")) == 1
+      assert Enum.count(LazyHTML.query(doc, "#update-deploy-form")) == 0
+      assert Enum.count(LazyHTML.query(doc, "#update-managed-instructions")) == 1
+
+      text = doc |> LazyHTML.query("#update-managed-instructions") |> LazyHTML.text()
+      assert text =~ "sudo apt install ./Arbiter-v99.0.0-linux-x86_64.deb"
+    end
+
+    test "an AppImage keeps the Update button", %{conn: conn, home: home} do
+      install_record(home, "appimage")
+      start_checker(%{"tag_name" => "v99.0.0", "html_url" => "https://example.test/r"}, "0.2.0")
+
+      doc = conn |> get(~p"/about") |> html_response(200) |> LazyHTML.from_fragment()
+
+      assert Enum.count(LazyHTML.query(doc, "#update-deploy-form")) == 1
+      assert Enum.count(LazyHTML.query(doc, "#update-managed-instructions")) == 0
+    end
+
+    test "a live shell on a server wardmast.service manages shows the Update button, not instructions",
+         %{conn: conn, home: home} do
+      unit = Path.join(home, "wardmast.service")
+      File.write!(unit, "[Service]\n")
+      previous = Application.fetch_env(:wardmast, Wardmast.Release.InstallKind)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, v} -> Application.put_env(:wardmast, Wardmast.Release.InstallKind, v)
+          :error -> Application.delete_env(:wardmast, Wardmast.Release.InstallKind)
+        end
+      end)
+
+      Application.put_env(:wardmast, Wardmast.Release.InstallKind, service_files: [unit])
+      start_checker(%{"tag_name" => "v99.0.0", "html_url" => "https://example.test/r"}, "0.2.0")
+
+      for kind <- ["deb", "appimage"] do
+        install_record(home, kind)
+        doc = conn |> get(~p"/about") |> html_response(200) |> LazyHTML.from_fragment()
+
+        assert Enum.count(LazyHTML.query(doc, "#update-deploy-form")) == 1
+        assert Enum.count(LazyHTML.query(doc, "#update-managed-instructions")) == 0
+      end
+    end
+
+    test "a stale desktop record (its shell is gone) shows the Update button, not instructions",
+         %{conn: conn, home: home} do
+      start_checker(%{"tag_name" => "v99.0.0", "html_url" => "https://example.test/r"}, "0.2.0")
+
+      for kind <- ["deb", "appimage"] do
+        File.write!(
+          Path.join(home, "desktop-install.json"),
+          Jason.encode!(%{kind: kind, shell_pid: 4_194_999})
+        )
+
+        doc = conn |> get(~p"/about") |> html_response(200) |> LazyHTML.from_fragment()
+
+        assert Enum.count(LazyHTML.query(doc, "#update-deploy-form")) == 1
+        assert Enum.count(LazyHTML.query(doc, "#update-managed-instructions")) == 0
+      end
+    end
+  end
 end

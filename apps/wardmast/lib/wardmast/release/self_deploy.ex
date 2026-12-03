@@ -49,7 +49,7 @@ defmodule Wardmast.Release.SelfDeploy do
 
   require Logger
 
-  alias Wardmast.Release.DeployStatus
+  alias Wardmast.Release.{DeployStatus, InstallKind}
   alias Wardmast.Worker.ReleaseEnv
 
   @tag_re ~r/\Av\d+\.\d+\.\d+\z/
@@ -60,6 +60,7 @@ defmodule Wardmast.Release.SelfDeploy do
           | :already_running
           | :systemd_unavailable
           | {:cli_missing, String.t()}
+          | {:managed_elsewhere, String.t()}
           | {:launch_failed, String.t()}
 
   @doc """
@@ -75,6 +76,7 @@ defmodule Wardmast.Release.SelfDeploy do
 
   def start(tag, opts) when is_binary(tag) do
     with :ok <- validate_tag(tag),
+         :ok <- ensure_in_app_updatable(tag),
          :ok <- ensure_cli(),
          :ok <- ensure_not_running() do
       launch(tag, opts)
@@ -136,6 +138,16 @@ defmodule Wardmast.Release.SelfDeploy do
 
   defp validate_tag(tag) do
     if Regex.match?(@tag_re, tag), do: :ok, else: {:error, :invalid_tag}
+  end
+
+  # A desktop install nothing else manages is updated by the in-app updater; one
+  # a package manager owns (a .deb) is never touched, and the caller is told how
+  # to update it instead.
+  defp ensure_in_app_updatable(tag) do
+    case InstallKind.update_instructions(tag) do
+      nil -> :ok
+      instructions -> {:error, {:managed_elsewhere, instructions}}
+    end
   end
 
   defp ensure_cli do
@@ -272,12 +284,13 @@ defmodule Wardmast.Release.SelfDeploy do
       ["/bin/sh", "-c", @launch_script, unit, Path.join(home, "wardmast.env")] ++
         [cli_path() | deploy_args(tag, opts)]
 
-    env = [
-      {"WARDMAST_DATA_HOME", home},
-      # The `arb` CLI still reads the pre-rename name.
-      {"ARB_DATA_HOME", home},
-      {"PATH", System.get_env("PATH") || "/usr/bin:/bin:/usr/sbin:/sbin"}
-    ]
+    env =
+      [
+        {"WARDMAST_DATA_HOME", home},
+        # The `arb` CLI still reads the pre-rename name.
+        {"ARB_DATA_HOME", home},
+        {"PATH", System.get_env("PATH") || "/usr/bin:/bin:/usr/sbin:/sbin"}
+      ] ++ desktop_env()
 
     log = Path.join(home, unit <> ".log")
     strings = Enum.map_join(argv, "\n", &"    <string>#{xml(&1)}</string>")
@@ -335,9 +348,10 @@ defmodule Wardmast.Release.SelfDeploy do
         "--property=EnvironmentFile=-" <> Path.join(home, "wardmast.env"),
         "--setenv=WARDMAST_DATA_HOME=#{home}",
         # The `arb` CLI (renamed in a sibling ticket) still reads ARB_DATA_HOME.
-        "--setenv=ARB_DATA_HOME=#{home}",
-        cli_path()
-      ] ++ deploy_args(tag, opts)
+        "--setenv=ARB_DATA_HOME=#{home}"
+      ] ++
+        Enum.map(desktop_env(), fn {k, v} -> "--setenv=#{k}=#{v}" end) ++
+        [cli_path() | deploy_args(tag, opts)]
 
     case run("systemd-run", args) do
       {_out, 0} ->
@@ -370,7 +384,27 @@ defmodule Wardmast.Release.SelfDeploy do
     override =
       if Keyword.get(opts, :allow_active_workers, false), do: ["--allow-active-workers"], else: []
 
-    ["server", "deploy", "--version", tag] ++ override ++ ["--json"]
+    source = if InstallKind.in_app_updatable?(), do: ["--app-update"], else: []
+
+    ["server", "deploy"] ++ source ++ ["--version", tag] ++ override ++ ["--json"]
+  end
+
+  # What a desktop install's detached updater needs from the app's own
+  # environment, which it does not inherit: the secret *references* (the backup
+  # runs the release's `eval`, and `runtime.exs` raises without them) and the
+  # feed address. References and an address, never secret values; a raw
+  # `SECRET_KEY_BASE` is deliberately not forwarded.
+  @desktop_env ~w(SECRET_KEY_BASE_REF WARDMAST_CLOAK_KEY_REF WARDMAST_UPDATE_FEED)
+
+  defp desktop_env do
+    if InstallKind.in_app_updatable?() do
+      for name <- @desktop_env,
+          value = System.get_env(name),
+          value != "",
+          do: {name, value}
+    else
+      []
+    end
   end
 
   defp cli_path do
@@ -379,10 +413,19 @@ defmodule Wardmast.Release.SelfDeploy do
         path
 
       _ ->
-        case System.get_env("ARB_INSTALL_BIN") do
-          path when is_binary(path) and path != "" -> Path.expand(path)
-          _ -> Path.join(System.user_home!(), ".local/bin/arb")
-        end
+        desktop_cli_path() || default_cli_path()
+    end
+  end
+
+  # The desktop app ships its own `ward` inside the release it bundles.
+  defp desktop_cli_path do
+    if InstallKind.in_app_updatable?(), do: InstallKind.ward_path()
+  end
+
+  defp default_cli_path do
+    case System.get_env("ARB_INSTALL_BIN") do
+      path when is_binary(path) and path != "" -> Path.expand(path)
+      _ -> Path.join(System.user_home!(), ".local/bin/arb")
     end
   end
 

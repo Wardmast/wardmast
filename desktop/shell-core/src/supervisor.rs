@@ -29,6 +29,7 @@ use crate::http;
 use crate::port::pick_port;
 use crate::release_lock::{self, LaunchLock, Record};
 use crate::systemd;
+use crate::update_hold;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
@@ -291,7 +292,14 @@ impl Release {
         port: u16,
         extra_env: &[(String, String)],
     ) -> std::io::Result<Release> {
-        let mut cmd = Command::new(&config.release.program);
+        // An update may have installed a newer release under `<data home>/current`
+        // since the shell started; pick again on every spawn so a restart lands on it
+        // (and a rollback on the prior one) without restarting the shell.
+        let program = crate::active_release::resolve_program(
+            &config.release.program,
+            config.data_home.as_deref(),
+        );
+        let mut cmd = Command::new(program);
         cmd.args(&config.release.args)
             .envs(config.release.env.iter().map(|(k, v)| (k, v)))
             .envs(extra_env.iter().map(|(k, v)| (k, v)))
@@ -500,6 +508,17 @@ fn claim(config: &Config, shared: &Shared, rx: &Receiver<Cmd>) -> Claim {
     let Some(home) = config.data_home.as_deref() else {
         return Claim::Fresh(None);
     };
+
+    // An in-app update that is restoring the database (a rollback) asks the shell
+    // not to launch until it is done; see `update_hold`. Waited out before the launch
+    // lock is taken, and a Stop stays answerable.
+    while update_hold::active(home) {
+        match rx.recv_timeout(config.poll_interval) {
+            Ok(Cmd::Stop(reply)) => return Claim::Stop(reply),
+            Ok(Cmd::Retry) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Claim::Stop(mpsc::channel().0),
+        }
+    }
 
     // Wait for any other shell's launch decision; a Stop must stay answerable.
     let lock = loop {
@@ -710,6 +729,7 @@ fn run(config: Config, shared: Arc<Shared>, rx: Receiver<Cmd>) {
                 if let Some(reply) = wait_boot_failed(
                     &shared,
                     &rx,
+                    &config,
                     &mut boot_failures,
                     &mut backoff,
                     reason,
@@ -762,6 +782,7 @@ fn run(config: Config, shared: Arc<Shared>, rx: Receiver<Cmd>) {
                     if let Some(reply) = wait_boot_failed(
                         &shared,
                         &rx,
+                        &config,
                         &mut boot_failures,
                         &mut backoff,
                         reason,
@@ -935,13 +956,18 @@ fn give_up_or_wait(
             Slept::Elapsed => None,
         };
     }
-    wait_boot_failed(shared, rx, boot_failures, backoff, reason, log_tail)
+    wait_boot_failed(shared, rx, config, boot_failures, backoff, reason, log_tail)
 }
 
 /// Publish `State::BootFailed` immediately and wait for `Retry` or `Stop`.
+///
+/// An in-app update that rolled back (re-pointed `current` at the prior release
+/// after the new one would not boot) leaves a retry marker (`update_hold`);
+/// that counts as a `Retry`, so the app comes back without a click.
 fn wait_boot_failed(
     shared: &Shared,
     rx: &Receiver<Cmd>,
+    config: &Config,
     boot_failures: &mut u32,
     backoff: &mut Backoff,
     reason: String,
@@ -949,14 +975,25 @@ fn wait_boot_failed(
 ) -> Option<Sender<StopOutcome>> {
     shared.publish(State::BootFailed { reason, log_tail });
     loop {
-        match rx.recv() {
+        match rx.recv_timeout(config.poll_interval) {
             Ok(Cmd::Retry) => {
                 *boot_failures = 0;
                 backoff.reset();
                 return None;
             }
             Ok(Cmd::Stop(reply)) => return Some(reply),
-            Err(_) => return Some(mpsc::channel().0),
+            Err(RecvTimeoutError::Timeout) => {
+                if config
+                    .data_home
+                    .as_deref()
+                    .is_some_and(update_hold::take_retry)
+                {
+                    *boot_failures = 0;
+                    backoff.reset();
+                    return None;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return Some(mpsc::channel().0),
         }
     }
 }

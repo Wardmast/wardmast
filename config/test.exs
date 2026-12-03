@@ -565,6 +565,12 @@ config :wardmast, :log_rotation, enabled: false
 # tests that assert it (`CoordinatorDefaultsTest`) set it explicitly.
 config :wardmast, :sessions_coordinator_defaults, max_per_workspace: nil
 
+# The in-app updater's install-kind check treats an installed wardmast.service /
+# launchd job as "a service manager owns this server". Never look at the real
+# host's unit files in tests (the coordinator's own host has one); tests that
+# exercise it set `service_files` themselves.
+config :wardmast, Wardmast.Release.InstallKind, service_files: []
+
 # Crash reporting (PKG 17): never touch the host's ~/.wardmast under test, and
 # keep the global reporter from auto-attaching/querying DB on boot in :test.
 config :wardmast,

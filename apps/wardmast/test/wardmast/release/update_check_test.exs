@@ -180,6 +180,113 @@ defmodule Wardmast.Release.UpdateCheckTest do
     end
   end
 
+  describe "configurable feed (WARDMAST_UPDATE_FEED)" do
+    test "a feed URL serving a signed manifest is read for the latest stable tag" do
+      name = :"uc_feed_#{System.unique_integer([:positive])}"
+
+      Req.Test.stub(name, fn conn ->
+        assert conn.request_path == "/wardmast/latest.json"
+        Req.Test.json(conn, %{"schema" => 1, "tag" => "v0.3.0", "artifacts" => []})
+      end)
+
+      pid =
+        start_supervised!(
+          {UpdateCheck,
+           name: name,
+           enabled: true,
+           repo: nil,
+           feed_url: "https://updates.example.test/wardmast/latest.json",
+           running_version: "0.2.0",
+           initial_delay_ms: :infinity,
+           req_options: [plug: {Req.Test, name}]}
+        )
+
+      Req.Test.allow(name, self(), pid)
+      state = UpdateCheck.check_now(name)
+      assert state.latest == "v0.3.0"
+      assert state.update_available?
+      assert state.error == nil
+    end
+
+    test "a prerelease on the feed is never offered" do
+      name = :"uc_feed_pre_#{System.unique_integer([:positive])}"
+
+      Req.Test.stub(name, fn conn ->
+        Req.Test.json(conn, %{"schema" => 1, "tag" => "v0.4.0-rc1", "artifacts" => []})
+      end)
+
+      pid =
+        start_supervised!(
+          {UpdateCheck,
+           name: name,
+           enabled: true,
+           repo: nil,
+           feed_url: "https://updates.example.test/latest.json",
+           running_version: "0.2.0",
+           initial_delay_ms: :infinity,
+           req_options: [plug: {Req.Test, name}]}
+        )
+
+      Req.Test.allow(name, self(), pid)
+      refute UpdateCheck.check_now(name).update_available?
+    end
+
+    test "a feed that flags the release as a prerelease is ignored" do
+      name = :"uc_feed_flag_#{System.unique_integer([:positive])}"
+
+      Req.Test.stub(name, fn conn ->
+        Req.Test.json(conn, %{"schema" => 1, "tag" => "v0.4.0", "prerelease" => true})
+      end)
+
+      pid =
+        start_supervised!(
+          {UpdateCheck,
+           name: name,
+           enabled: true,
+           repo: nil,
+           feed_url: "https://updates.example.test/latest.json",
+           running_version: "0.2.0",
+           initial_delay_ms: :infinity,
+           req_options: [plug: {Req.Test, name}]}
+        )
+
+      Req.Test.allow(name, self(), pid)
+      refute UpdateCheck.check_now(name).update_available?
+    end
+
+    test "parse_feed/1 understands github:owner/repo and https URLs, rejects the rest" do
+      assert UpdateCheck.parse_feed(nil) == :default
+      assert UpdateCheck.parse_feed("github:acme/arbiter") == {:github, "acme/arbiter"}
+
+      assert UpdateCheck.parse_feed("https://x.example/f.json") ==
+               {:url, "https://x.example/f.json"}
+
+      assert UpdateCheck.parse_feed("http://x.example/f.json") == :invalid
+      assert UpdateCheck.parse_feed("ftp://x") == :invalid
+      assert UpdateCheck.parse_feed("github:nope") == :invalid
+    end
+
+    test "an invalid feed reports an error instead of falling back silently" do
+      name = :"uc_feed_bad_#{System.unique_integer([:positive])}"
+
+      pid =
+        start_supervised!(
+          {UpdateCheck,
+           name: name,
+           enabled: true,
+           feed: "http://evil.example/f.json",
+           running_version: "0.2.0",
+           initial_delay_ms: :infinity,
+           req_options: [plug: {Req.Test, name}]}
+        )
+
+      Req.Test.allow(name, self(), pid)
+      state = UpdateCheck.check_now(name)
+      refute state.update_available?
+      assert state.error =~ "WARDMAST_UPDATE_FEED"
+    end
+  end
+
   describe "disabled" do
     test "does not start a process and state/0 reports disabled" do
       name = :"uc_off_#{System.unique_integer([:positive])}"
