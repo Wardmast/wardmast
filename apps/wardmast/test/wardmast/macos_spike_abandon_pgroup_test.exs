@@ -194,7 +194,8 @@ defmodule Wardmast.MacosSpikeAbandonPgroupTest do
     assert length(pgids) == 2
 
     for pgid <- pgids do
-      assert output =~ ~r/\b\d+\s+#{pgid}\s+#{pgid}\s+sleep\b/
+      # BSD `ps -o comm=` (macOS) prints the full path (`/bin/sleep`); procps prints `sleep`.
+      assert output =~ ~r/\b\d+\s+#{pgid}\s+#{pgid}\s+(?:\S*\/)?sleep\b/
     end
   end
 

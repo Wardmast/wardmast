@@ -70,8 +70,25 @@ defmodule Wardmast.Board.AutopilotRefusedDispatchTest do
   # A tick that actually attempts a dispatch, moving the clock past any hold. A
   # refusal queues an immediate pass; let it run at the old clock (it finds the
   # card held) before the clock moves, or it would dispatch at the new one.
+  # The previous dispatch's reply can reach the Autopilot after the test saw :dispatch_attempt
+  # (a tick then answers {:busy, id}, seen on macOS): wait until nothing is in flight.
+  defp settle(pid, tries \\ 400) do
+    case Autopilot.status(pid).dispatching do
+      nil ->
+        :ok
+
+      _ when tries > 0 ->
+        Process.sleep(5)
+        settle(pid, tries - 1)
+
+      _ ->
+        flunk("previous dispatch never settled")
+    end
+  end
+
   defp attempt(pid, clock, refusal) do
     _ = :sys.get_state(pid)
+    settle(pid)
     advance(clock, 3_600)
     assert {:error, ^refusal} = Autopilot.tick(pid)
     assert_receive {:dispatch_attempt, "bd-1"}

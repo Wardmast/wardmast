@@ -53,8 +53,8 @@ defmodule Wardmast.NodeAgent.K8s.Quota do
   # The controller pod's containers, stated (never defaulted): `ControllerManifest`
   # renders these and `InstallManifest` sizes the `LimitRange` / quota from them.
   @controller_resources %{
-    "requests" => %{"cpu" => "250m", "memory" => "256Mi"},
-    "limits" => %{"cpu" => "1", "memory" => "512Mi"}
+    "requests" => %{"cpu" => "250m", "memory" => "512Mi"},
+    "limits" => %{"cpu" => "1", "memory" => "1Gi"}
   }
   @tailscale_resources %{
     "requests" => %{"cpu" => "125m", "memory" => "128Mi"},

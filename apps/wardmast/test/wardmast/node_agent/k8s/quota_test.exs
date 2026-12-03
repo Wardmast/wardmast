@@ -5,6 +5,7 @@ defmodule Wardmast.NodeAgent.K8s.QuotaTest do
 
   alias Wardmast.NodeAgent.K8s.ControllerConfig
   alias Wardmast.NodeAgent.K8s.InstallManifest
+  alias Wardmast.NodeAgent.K8s.Quantity
   alias Wardmast.NodeAgent.K8s.Quota
 
   # The design's §4.3 quota for max_concurrent 2.
@@ -93,6 +94,67 @@ defmodule Wardmast.NodeAgent.K8s.QuotaTest do
       %{bootstrap: bootstrap} = InstallManifest.documents(spec, @server)
       quota = Enum.find(bootstrap, &(&1["kind"] == "ResourceQuota"))
       assert quota["spec"]["hard"]["limits.cpu"] == "6300m"
+    end
+  end
+
+  describe "the controller container's memory (bd-alr3zr, GitHub #1717)" do
+    # 512Mi limit: OOMKilled twice on 2026-12-03, once ~44 min in and once with the controller
+    # container at 448Mi 12 minutes after start. The default is 512Mi / 1Gi: the limit is
+    # more than twice the highest working set seen, and the request is the half the
+    # LimitRange's `maxLimitRequestRatio` (memory 2) allows the limit to be above.
+    @chart Path.expand("../../../../../../charts/wardmast-node", __DIR__)
+    @mi 1_048_576
+
+    defp mem(value) do
+      {:ok, bytes} = Quantity.memory(value, :k8s)
+      bytes
+    end
+
+    test "the limit is at least 1Gi, above the 448Mi that was seen" do
+      limit = mem(Quota.controller_resources()["limits"]["memory"])
+      assert limit >= 1024 * @mi
+      assert limit > 2 * 448 * @mi
+    end
+
+    test "the limit stays within the LimitRange's memory ratio of the request" do
+      %{"requests" => %{"memory" => request}, "limits" => %{"memory" => limit}} =
+        Quota.controller_resources()
+
+      {:ok, spec} =
+        InstallManifest.parse(%{"name" => "node-1", "primary_cidrs" => "100.64.0.10/32"})
+
+      %{bootstrap: bootstrap} =
+        InstallManifest.documents(spec, @server)
+
+      ratio =
+        bootstrap
+        |> Enum.find(&(&1["kind"] == "LimitRange"))
+        |> get_in(["spec", "limits"])
+        |> Enum.find(&(&1["type"] == "Container"))
+        |> get_in(["maxLimitRequestRatio", "memory"])
+        |> String.to_integer()
+
+      assert mem(limit) <= ratio * mem(request)
+    end
+
+    test "the chart's defaults are the controller's, and its quota is the install's" do
+      values = YamlElixir.read_from_file!(Path.join(@chart, "values.yaml"))
+      resources = values["controller"]["resources"]
+
+      assert mem(resources["requests"]["memory"]) ==
+               mem(Quota.controller_resources()["requests"]["memory"])
+
+      assert mem(resources["limits"]["memory"]) ==
+               mem(Quota.controller_resources()["limits"]["memory"])
+
+      {:ok, spec} = InstallManifest.parse(%{"reach" => "tailscale", "max" => "2", "name" => "n1"})
+      %{bootstrap: bootstrap} = InstallManifest.documents(spec, @server)
+      hard = Enum.find(bootstrap, &(&1["kind"] == "ResourceQuota"))["spec"]["hard"]
+
+      for name <- ["requests.memory", "limits.memory"] do
+        assert mem(values["quota"]["hard"][name]) == mem(hard[name]),
+               "#{name}: the chart's quota default drifted from InstallManifest's"
+      end
     end
   end
 
