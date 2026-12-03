@@ -337,6 +337,98 @@ defmodule Wardmast.Release.SelfDeployTest do
     end
   end
 
+  describe "start/2 for the desktop app (in-app updater)" do
+    setup %{home: home} do
+      bundle = Path.join(home, "bundle")
+      File.mkdir_p!(Path.join(bundle, "bin"))
+      ward = Path.join(bundle, "bin/ward")
+      File.write!(ward, "#!/bin/sh\n")
+      File.chmod!(ward, 0o755)
+      {:ok, bundle: bundle, ward: ward}
+    end
+
+    defp desktop_record(home, kind, bundle) do
+      File.write!(
+        Path.join(home, "desktop-install.json"),
+        Jason.encode!(%{kind: kind, release_dir: bundle})
+      )
+    end
+
+    defp stub_desktop_cmds do
+      test_pid = self()
+
+      fun = fn cmd, args, run_opts ->
+        send(test_pid, {:cmd, cmd, args, run_opts})
+
+        case {cmd, args} do
+          {"systemctl", ["--user", "list-units" | _]} -> {"", 0}
+          {"systemd-run", _} -> {"Running as unit: wardmast-deploy-v1.2.3.service\n", 0}
+        end
+      end
+
+      Application.put_env(:wardmast, :self_deploy, cmd: fun, os: {:unix, :linux})
+    end
+
+    test "an AppImage runs the bundled ward with --app-update", %{
+      home: home,
+      bundle: bundle,
+      ward: ward
+    } do
+      desktop_record(home, "appimage", bundle)
+      stub_desktop_cmds()
+
+      assert {:ok, %{tag: "v1.2.3"}} = SelfDeploy.start("v1.2.3")
+
+      assert_received {:cmd, "systemd-run", args, _}
+      assert Enum.at(args, -7) == ward
+
+      assert Enum.take(args, -6) ==
+               ["server", "deploy", "--app-update", "--version", "v1.2.3", "--json"]
+    end
+
+    test "the secret *references* reach the unit (never values), so the backup eval can boot",
+         %{home: home, bundle: bundle} do
+      desktop_record(home, "macos-app", bundle)
+      stub_desktop_cmds()
+      System.put_env("SECRET_KEY_BASE_REF", "keychain:dev.arbiter.wardmast#secret-key-base")
+      System.put_env("WARDMAST_CLOAK_KEY_REF", "keychain:dev.arbiter.wardmast#cloak-key")
+      System.put_env("SECRET_KEY_BASE", "rawsecretvalue-should-never-travel")
+
+      on_exit(fn ->
+        Enum.each(
+          ["SECRET_KEY_BASE_REF", "WARDMAST_CLOAK_KEY_REF", "SECRET_KEY_BASE"],
+          &System.delete_env/1
+        )
+      end)
+
+      assert {:ok, _} = SelfDeploy.start("v1.2.3")
+      assert_received {:cmd, "systemd-run", args, _}
+
+      assert "--setenv=SECRET_KEY_BASE_REF=keychain:dev.arbiter.wardmast#secret-key-base" in args
+      assert "--setenv=WARDMAST_CLOAK_KEY_REF=keychain:dev.arbiter.wardmast#cloak-key" in args
+      refute Enum.any?(args, &String.contains?(&1, "rawsecretvalue"))
+    end
+
+    test "a .deb is never updated in place; the answer says how to update", %{
+      home: home,
+      bundle: bundle
+    } do
+      desktop_record(home, "deb", bundle)
+      stub_desktop_cmds()
+
+      assert {:error, {:managed_elsewhere, message}} = SelfDeploy.start("v1.2.3")
+      assert message =~ "sudo apt install ./Arbiter-v1.2.3-linux-x86_64.deb"
+      refute_received {:cmd, "systemd-run", _, _}
+    end
+
+    test "no desktop record keeps the server-install behaviour", %{arb: arb} do
+      stub_cmds(arb)
+      assert {:ok, _} = SelfDeploy.start("v1.2.3")
+      assert_received {:cmd, "systemd-run", args, _}
+      refute "--app-update" in args
+    end
+  end
+
   describe "resolve_tag/2" do
     test "defaults to the latest release when an update is available" do
       assert SelfDeploy.resolve_tag(nil, %{update_available?: true, latest: "v1.2.3"}) ==
