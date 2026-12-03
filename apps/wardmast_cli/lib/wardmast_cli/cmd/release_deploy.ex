@@ -1010,24 +1010,35 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
     )
 
     # A desktop shell relaunches a stopped release; hold it off until the
-    # database is back (a no-op for a service-managed install).
-    Hold.around(fn ->
-      case Restart.stop(ReleaseFiles.restart_root(ctx.current_link)) do
-        :ok ->
-          {:ok, %{failed_db: failed_db}} = Backup.restore!(backup.path, backup.db, ctx.tag)
+    # database is back and `current` points at the prior release (a no-op when no
+    # shell supervises the server). The hold covers only stop → restore → swap:
+    # the restart and its health wait come after it is released, because on a
+    # desktop install the shell is what launches the prior release and it will
+    # not launch while the hold is in place.
+    held =
+      Hold.around(fn ->
+        case Restart.stop(ReleaseFiles.restart_root(ctx.current_link)) do
+          :ok ->
+            {:ok, %{failed_db: failed_db}} = Backup.restore!(backup.path, backup.db, ctx.tag)
+            swap_back(ctx.current_link, ctx.rollback_plan.prior_target)
+            {:ok, failed_db}
 
-          # The prior release is pointed at while the hold is still in place, so
-          # the shell's relaunch (and ours) can only ever see the restored data.
-          perform_rollback(ctx.current_link, ctx.rollback_plan.prior_target, ctx.timeout_ms)
+          {:error, reason} ->
+            {:error, reason}
+        end
+      end)
 
-          {:restored, prior_tag, crossed,
-           %{backup_path: backup.path, failed_database_path: failed_db}}
+    case held do
+      {:ok, failed_db} ->
+        restart_prior(ctx.current_link, ctx.timeout_ms)
 
-        {:error, reason} ->
-          log("Could not stop the server to restore the backup: #{reason}")
-          {:restore_failed, prior_tag, crossed, reason}
-      end
-    end)
+        {:restored, prior_tag, crossed,
+         %{backup_path: backup.path, failed_database_path: failed_db}}
+
+      {:error, reason} ->
+        log("Could not stop the server to restore the backup: #{reason}")
+        {:restore_failed, prior_tag, crossed, reason}
+    end
   end
 
   # What the automatic rollback is allowed to do, from the plan alone:
@@ -1044,10 +1055,21 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
   defp rollback_decision(_plan), do: :crossed
 
   defp perform_rollback(current_link, prior_target, timeout_ms) do
+    swap_back(current_link, prior_target)
+    restart_prior(current_link, timeout_ms)
+  end
+
+  defp swap_back(current_link, prior_target) do
     log("Health check failed — rolling back to #{Path.basename(prior_target)}…")
     ReleaseFiles.atomic_symlink_swap!(current_link, prior_target)
-    # Best-effort: bring the prior release back up. We report whatever doctor
-    # says afterwards rather than gating the rollback on a fresh green wait.
+  end
+
+  # Best-effort: bring the prior release back up. We report whatever doctor says
+  # afterwards rather than gating the rollback on a fresh green wait. A desktop
+  # shell that gave up on the crashing release is told to launch `current` again
+  # first (it would otherwise wait for a click on Retry).
+  defp restart_prior(current_link, timeout_ms) do
+    Hold.signal_retry()
     _ = Restart.perform(ReleaseFiles.restart_root(current_link), timeout_ms)
     :ok
   end

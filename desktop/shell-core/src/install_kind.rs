@@ -4,8 +4,13 @@
 //! `<data home>/desktop-install.json` at every launch:
 //!
 //! ```json
-//! {"kind":"appimage","exe":"/home/me/Arbiter.AppImage","release_dir":"/tmp/.mount_x/usr/lib/Arbiter/release"}
+//! {"kind":"appimage","exe":"/home/me/Arbiter.AppImage","release_dir":"/tmp/.mount_x/usr/lib/Arbiter/release","shell_pid":4242,"shell_start":"123456"}
 //! ```
+//!
+//! `shell_pid` / `shell_start` (the shell's pid and `release_lock::start_time`)
+//! are what let the CLI tell "a shell is running and will relaunch the release"
+//! from a record left behind by an earlier launch: the file is never removed,
+//! and on Linux the data home is shared with a CLI-started server.
 //!
 //! The server (`Wardmast.Release.InstallKind`) and the CLI updater
 //! (`WardmastCli.Cmd.ReleaseDeploy.AppUpdate.InstallGuard`) read it. Only
@@ -51,6 +56,8 @@ pub fn write(
         "kind": kind,
         "exe": exe.map(|p| p.to_string_lossy().into_owned()),
         "release_dir": release_dir.to_string_lossy(),
+        "shell_pid": std::process::id(),
+        "shell_start": crate::release_lock::start_time(std::process::id()),
     });
     let tmp = data_home.join(format!("{FILE}.tmp"));
     fs::write(&tmp, body.to_string())?;
@@ -118,6 +125,7 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
         assert_eq!(v["kind"], "appimage");
+        assert_eq!(v["shell_pid"], std::process::id());
         assert_eq!(v["release_dir"], "/m/release");
         assert_eq!(v["exe"], "/x/A.AppImage");
         assert!(!dir.join(format!("{FILE}.tmp")).exists());

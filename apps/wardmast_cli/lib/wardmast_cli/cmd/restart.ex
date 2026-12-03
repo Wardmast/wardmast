@@ -236,10 +236,11 @@ defmodule WardmastCli.Cmd.Restart do
 
   defp probe_systemd, do: Supervisor.impl().service_state()
 
-  # A desktop app records how it is installed (`desktop-install.json`, written by
-  # the shell at launch); only then is the release supervised by the shell.
+  # The release is supervised by the desktop shell only while a shell is running:
+  # `desktop-install.json` outlives it (and on Linux shares `~/.wardmast` with a
+  # CLI-started server), so the shell's recorded pid has to be alive.
   defp desktop_supervised?,
-    do: InstallGuard.install_kind() != nil
+    do: InstallGuard.shell_running?()
 
   defp refuse_if_unit_file_on_disk! do
     unit_file = Supervisor.impl().unit_file_name()

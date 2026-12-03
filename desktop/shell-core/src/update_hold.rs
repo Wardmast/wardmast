@@ -21,6 +21,39 @@ pub fn path(data_home: &Path) -> PathBuf {
     data_home.join(FILE)
 }
 
+/// The "try again" marker an update writes after a rollback swap
+/// (`WardmastCli.Cmd.ReleaseDeploy.AppUpdate.Hold.signal_retry/0`).
+pub const RETRY_FILE: &str = "desktop-update.retry";
+
+pub fn retry_path(data_home: &Path) -> PathBuf {
+    data_home.join(RETRY_FILE)
+}
+
+/// Consume a fresh retry marker: `true` when the updater re-pointed `current`
+/// (a rollback) while the shell had given up on a release that kept crashing at
+/// boot, so the shell should launch again instead of waiting for a click. A
+/// marker older than [`MAX_AGE_SECS`] is stale and is dropped without effect.
+pub fn take_retry(data_home: &Path) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    take_retry_at(data_home, now)
+}
+
+/// [`take_retry`] with the clock injected.
+pub fn take_retry_at(data_home: &Path, now_secs: u64) -> bool {
+    let p = retry_path(data_home);
+    let Ok(body) = fs::read_to_string(&p) else {
+        return false;
+    };
+    let _ = fs::remove_file(&p);
+    serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("at").and_then(|a| a.as_u64()))
+        .is_some_and(|at| now_secs.saturating_sub(at) < MAX_AGE_SECS)
+}
+
 /// Whether a live hold exists right now.
 pub fn active(data_home: &Path) -> bool {
     let now = SystemTime::now()
@@ -104,6 +137,31 @@ mod tests {
         let h = home("junk");
         fs::write(path(&h), "{nope").unwrap();
         assert!(!active_at(&h, 1_000, |_| true));
+    }
+
+    #[test]
+    fn a_fresh_retry_marker_is_consumed_once() {
+        let h = home("retry");
+        fs::write(retry_path(&h), r#"{"at":1000}"#).unwrap();
+        assert!(take_retry_at(&h, 1_100));
+        assert!(!retry_path(&h).exists());
+        assert!(!take_retry_at(&h, 1_100));
+    }
+
+    #[test]
+    fn a_stale_or_garbled_retry_marker_is_dropped_without_effect() {
+        let h = home("retry-old");
+        fs::write(retry_path(&h), r#"{"at":1000}"#).unwrap();
+        assert!(!take_retry_at(&h, 1_000 + MAX_AGE_SECS));
+        assert!(!retry_path(&h).exists());
+        fs::write(retry_path(&h), "{nope").unwrap();
+        assert!(!take_retry_at(&h, 1_000));
+        assert!(!retry_path(&h).exists());
+    }
+
+    #[test]
+    fn no_retry_marker_is_no_retry() {
+        assert!(!take_retry_at(&home("retry-none"), 1_000));
     }
 
     #[test]

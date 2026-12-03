@@ -64,12 +64,16 @@ defmodule WardmastCli.Cmd.ReleaseDeployAppUpdateTest do
     dir
   end
 
-  defp install_record(home, kind, bundle) do
+  # The shell records its own pid; this test process stands in for a live shell.
+  defp install_record(home, kind, bundle, shell_pid \\ String.to_integer(System.pid())) do
     File.write!(
       Path.join(home, "desktop-install.json"),
-      Jason.encode!(%{kind: kind, release_dir: bundle})
+      Jason.encode!(%{kind: kind, release_dir: bundle, shell_pid: shell_pid})
     )
   end
+
+  # A pid no process has (beyond the kernel's pid_max).
+  @dead_pid 2_147_483_000
 
   defp tarball(vsn, migrations) do
     path = Path.join(System.tmp_dir!(), "rel-#{System.unique_integer([:positive])}.tar.gz")
@@ -496,12 +500,17 @@ defmodule WardmastCli.Cmd.ReleaseDeployAppUpdateTest do
         on_restart: fn ->
           n = (Process.get(:restarts) || 0) + 1
           Process.put(:restarts, n)
+          # What a real shell would see: it only launches the prior release once
+          # the hold is gone, so the server stays down while it exists.
+          held? = File.exists?(Hold.path())
+          Process.put(:holds, (Process.get(:holds) || []) ++ [held?])
 
-          case n do
+          cond do
             # the new release boots and migrates, then never goes green
-            1 -> write_db(home, "migrated-by-2.1.0")
-            # the prior release comes back
-            _ -> stub_feed_green()
+            n == 1 -> write_db(home, "migrated-by-2.1.0")
+            # the prior release comes back only when nothing holds the shell off
+            not held? -> stub_feed_green()
+            true -> :ok
           end
         end
       )
@@ -523,9 +532,62 @@ defmodule WardmastCli.Cmd.ReleaseDeployAppUpdateTest do
       assert [failed] = Path.wildcard(Path.join(home, "snapshots/wardmast-failed-#{@vtag}-*"))
       assert File.read!(failed) == @magic <> "migrated-by-2.1.0"
 
-      # The shell is held off while the database is replaced, and let go after.
+      # The shell is held off while the database is replaced (the server stop is
+      # inside the hold) and let go BEFORE the prior release is restarted and
+      # waited on: the last restart command ran with no hold in place, so the
+      # shell could launch the prior release and the health wait saw it green.
+      holds = Process.get(:holds)
+      assert true in holds
+      refute List.last(holds)
       refute File.exists?(Hold.path())
+      assert out =~ "Rolled back to"
       assert %{"state" => "rolled_back", "restored_database" => true} = Status.read()
+
+      # …and a shell that had given up on the crashing release is told to retry.
+      assert %{"at" => at} = Jason.decode!(File.read!(Hold.retry_path()))
+      assert_in_delta at, System.os_time(:second), 60
+    end
+
+    test "a rollback tells a shell that gave up on a crashing release to launch again",
+         %{home: home, priv: priv, bundle: bundle} do
+      write_db(home, "v2.0.0-data")
+      bytes = tarball("2.1.0", [@m_old])
+      # The new release never answers at all (it crashes at boot).
+      stub_feed(manifest(priv, bytes), bytes, workspaces: @empty)
+      stub_cmds()
+      stub_backup(home)
+
+      refute File.exists?(Hold.retry_path())
+      {out, _err, code} = run_update(["--timeout", "1"])
+
+      assert code == 1
+      assert out =~ "Rolled back to"
+      assert {:ok, ^bundle} = current(home)
+      assert %{"at" => _} = Jason.decode!(File.read!(Hold.retry_path()))
+    end
+
+    test "with no shell running (a stale record) no hold or retry marker is written",
+         %{home: home, priv: priv, bundle: bundle} do
+      install_record(home, "appimage", bundle, @dead_pid)
+      write_db(home, "v2.0.0-data")
+      bytes = tarball("2.1.0", [@m_old, @m_new])
+      stub_feed(manifest(priv, bytes), bytes, workspaces: @empty)
+
+      stub_cmds(
+        on_restart: fn ->
+          Process.put(:holds, (Process.get(:holds) || []) ++ [File.exists?(Hold.path())])
+        end
+      )
+
+      stub_backup(home)
+
+      {out, _err, code} = run_update(["--timeout", "1"])
+
+      assert code == 1
+      assert out =~ "Rolled back to"
+      refute Enum.any?(Process.get(:holds), & &1)
+      refute File.exists?(Hold.path())
+      refute File.exists?(Hold.retry_path())
     end
 
     test "a new release without migrations is rolled back without touching the database",

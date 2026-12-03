@@ -112,6 +112,69 @@ defmodule WardmastCli.Cmd.RestartTest do
     end
   end
 
+  describe "restart on a host where the desktop app has been launched" do
+    setup do
+      home =
+        Path.join(System.tmp_dir!(), "arb-restart-desk-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(home)
+      System.put_env("WARDMAST_DATA_HOME", home)
+      System.delete_env("ARB_DATA_HOME")
+
+      on_exit(fn ->
+        System.delete_env("WARDMAST_DATA_HOME")
+        File.rm_rf(home)
+      end)
+
+      stub_routes([
+        {{"get", "/api/workspaces"}, {@green, 200}},
+        {{"get", "/api/workers"}, {@no_workers, 200}}
+      ])
+
+      {:ok, home: home}
+    end
+
+    defp record(home, shell_pid) do
+      File.write!(
+        Path.join(home, "desktop-install.json"),
+        Jason.encode!(%{kind: "appimage", shell_pid: shell_pid})
+      )
+    end
+
+    test "a stale record (its shell is gone) does not stop restart from starting the server",
+         %{home: home} do
+      record(home, 2_147_483_000)
+      stub_lifecycle(["12345"])
+
+      {_out, _err, code} = capture(fn -> Restart.run([]) end)
+
+      assert code == 0
+      assert_received {:cmd, "kill", ["-TERM", "12345"]}
+      assert_received {:cmd, "sh", ["-c", _script]}
+    end
+
+    test "a record from before shell pids were recorded is not a live shell", %{home: home} do
+      File.write!(Path.join(home, "desktop-install.json"), Jason.encode!(%{kind: "appimage"}))
+      stub_lifecycle(["12345"])
+
+      {_out, _err, code} = capture(fn -> Restart.run([]) end)
+
+      assert code == 0
+      assert_received {:cmd, "sh", ["-c", _script]}
+    end
+
+    test "a running shell relaunches the release itself, so restart only stops it",
+         %{home: home} do
+      record(home, String.to_integer(System.pid()))
+      stub_lifecycle(["12345"])
+
+      capture(fn -> Restart.run([]) end)
+
+      assert_received {:cmd, "kill", ["-TERM", "12345"]}
+      refute_received {:cmd, "sh", _}
+    end
+  end
+
   describe "restart with nothing running" do
     test "starts a fresh server when no listener is found" do
       # API unreachable from the start; flips green once Phoenix is started.

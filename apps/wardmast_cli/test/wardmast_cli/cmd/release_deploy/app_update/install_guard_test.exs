@@ -76,4 +76,36 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.AppUpdate.InstallGuardTest do
     File.write!(Path.join(home, "desktop-install.json"), "{nope")
     assert {:refused, :not_desktop, _} = InstallGuard.check("v2.0.0")
   end
+
+  describe "shell_running?/0 (is a shell supervising the server right now?)" do
+    defp record_shell(home, extra) do
+      File.write!(
+        Path.join(home, "desktop-install.json"),
+        Jason.encode!(Map.merge(%{kind: "appimage"}, extra))
+      )
+    end
+
+    test "a live shell pid is a running shell", %{home: home} do
+      record_shell(home, %{shell_pid: String.to_integer(System.pid())})
+      assert InstallGuard.shell_running?()
+    end
+
+    test "a dead shell pid (a record left behind by an earlier launch) is not", %{home: home} do
+      record_shell(home, %{shell_pid: 2_147_483_000})
+      refute InstallGuard.shell_running?()
+      # …but the install kind is still known, for the updater's own guard.
+      assert InstallGuard.install_kind() == "appimage"
+    end
+
+    test "a record with no shell pid, or no record, is not", %{home: home} do
+      refute InstallGuard.shell_running?()
+      record_shell(home, %{})
+      refute InstallGuard.shell_running?()
+    end
+
+    test "a reused pid (different start time) is not the shell", %{home: home} do
+      record_shell(home, %{shell_pid: String.to_integer(System.pid()), shell_start: "1"})
+      refute InstallGuard.shell_running?()
+    end
+  end
 end
