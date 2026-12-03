@@ -265,6 +265,22 @@ defmodule WardmastWeb.SettingsLive do
           </div>
         </Core.panel>
 
+        <Core.panel id="settings-first-run" title="First-run wizard" meta="setup walkthrough">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p class="m-0 text-[12px] text-[var(--text-label)]">
+              Walk through workspace, repo, tracker, provider and a first ticket. It reuses what you
+              already have, so reopening it never creates a duplicate.
+            </p>
+            <.link
+              id="settings-first-run-link"
+              navigate={~p"/welcome"}
+              class="shrink-0 inline-flex items-center justify-center h-11 sm:h-9 px-4 rounded-[var(--radius-field)] border border-solid border-[var(--border-default)] text-[13px] font-medium text-[var(--text-title)] hover:border-[var(--text-label)]"
+            >
+              Open the wizard
+            </.link>
+          </div>
+        </Core.panel>
+
         <Core.panel id="settings-about" title="About" meta="read-only">
           <dl class="m-0 grid grid-cols-1 sm:grid-cols-[10rem_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-[12.5px]">
             <dt class="text-[var(--text-label)]">Version</dt>

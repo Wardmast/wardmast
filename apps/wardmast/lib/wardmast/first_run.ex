@@ -22,8 +22,6 @@ defmodule Wardmast.FirstRun do
   alias Wardmast.Settings
   alias Wardmast.Tasks.Workspace
 
-  require Ash.Query
-
   @toolchain_files ~w(.tool-versions mise.toml .mise.toml .nvmrc .node-version .python-version
                       rust-toolchain.toml rust-toolchain go.mod)
 
