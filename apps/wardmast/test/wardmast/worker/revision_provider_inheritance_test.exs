@@ -201,7 +201,7 @@ defmodule Wardmast.Worker.RevisionProviderInheritanceTest do
           meta: meta
         )
 
-      on_exit(fn -> if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal) end)
       :ok = Worker.advance(worker_pid, :claude)
       send(worker_pid, {:__claude_session_done__, "arb done"})
 
@@ -324,7 +324,7 @@ defmodule Wardmast.Worker.RevisionProviderInheritanceTest do
           meta: meta
         )
 
-      on_exit(fn -> if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal) end)
       :ok = Worker.advance(worker_pid, :claude)
       send(worker_pid, {:__claude_session_done__, "arb done"})
 
@@ -422,7 +422,7 @@ defmodule Wardmast.Worker.RevisionProviderInheritanceTest do
           meta: meta
         )
 
-      on_exit(fn -> if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal) end)
       :ok = Worker.advance(worker_pid, :claude)
       send(worker_pid, {:__claude_session_done__, "arb done"})
 
@@ -530,7 +530,7 @@ defmodule Wardmast.Worker.RevisionProviderInheritanceTest do
           meta: meta
         )
 
-      on_exit(fn -> if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal) end)
       :ok = Worker.advance(worker_pid, :claude)
       send(worker_pid, {:__claude_session_done__, "arb done"})
 

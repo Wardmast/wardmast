@@ -149,7 +149,7 @@ defmodule Wardmast.Worker.AgyAsyncWaitResumeTest do
         meta: %{issue_type: :research, review_spawn: false, notes_nudge_cap: 0}
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
 
     {:ok, _port} =

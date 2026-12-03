@@ -1,6 +1,6 @@
 # Human-Operator Documentation — Plan
 
-**Status:** deferred planning — no implementation yet
+**Status:** executed by PKG 19 (bd-76jxmr): the guide is [`docs/user/`](../user/index.md), and the root `ARBITER_OPERATOR.md` is retired (its coordinator content lives in the `arb init` templates).
 **Ticket:** bd-c596rk
 **Depends on:** the `arb init` coordinator-template round settling (`AGENTS.md.eex`,
 `OPERATOR_FIELD_GUIDE.md.eex`, `docs/*.eex`) — re-scope this plan once that

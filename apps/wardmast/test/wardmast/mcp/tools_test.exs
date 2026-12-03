@@ -4137,7 +4137,7 @@ defmodule Wardmast.MCP.ToolsTest do
         Worker.start(task_id: ctx.task.id, repo: "test/repo", workspace_id: ctx.ws.id)
 
       :ok = Worker.advance(wpid, :implement)
-      on_exit(fn -> Process.alive?(wpid) && Worker.stop(wpid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(wpid) end)
 
       StubMerger.queue_get(ctx.task.id, [
         %{status: :open, approved: true, block_reason: :ci_failed}
@@ -4156,7 +4156,7 @@ defmodule Wardmast.MCP.ToolsTest do
           fix_pass_dispatcher: StubFixPassDispatcher
         )
 
-      on_exit(fn -> Process.alive?(watchdog_pid) && GenServer.stop(watchdog_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(watchdog_pid, :normal) end)
 
       wait_until(fn -> StubFixPassDispatcher.call_count() >= 1 end)
       Process.sleep(60)
@@ -4192,7 +4192,7 @@ defmodule Wardmast.MCP.ToolsTest do
           conflict_resolver: RefusingConflictResolver
         )
 
-      on_exit(fn -> Process.alive?(watchdog_pid) && GenServer.stop(watchdog_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(watchdog_pid, :normal) end)
 
       assert_receive {:conflict_resolve_called, _}, 1_000
       assert_receive {:conflict_escalated, _}, 1_000
@@ -4218,7 +4218,7 @@ defmodule Wardmast.MCP.ToolsTest do
           initial_delay_ms: 600_000
         )
 
-      on_exit(fn -> Process.alive?(watchdog_pid) && GenServer.stop(watchdog_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(watchdog_pid, :normal) end)
 
       assert {:error, {:conflict, msg}} =
                Tools.queue_retry_auto_resolve(ctx.coordinator, %{"task_id" => ctx.task.id})
@@ -4334,7 +4334,7 @@ defmodule Wardmast.MCP.ToolsTest do
     test "stops a running worker in the workspace", ctx do
       {:ok, task} = Ash.create(Issue, %{title: "stop target", workspace_id: ctx.ws.id})
       {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ctx.ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       assert {:ok, %{task_id: task_id, stopped: true}} =
                Tools.worker_stop(ctx.coordinator, %{"task_id" => task.id})
@@ -4358,7 +4358,7 @@ defmodule Wardmast.MCP.ToolsTest do
 
       active = put_state!(task, :active)
       {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ctx.ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       assert {:ok, %{stopped: true}} =
                Tools.worker_stop(ctx.coordinator, %{"task_id" => task.id})
@@ -4373,7 +4373,7 @@ defmodule Wardmast.MCP.ToolsTest do
       {:ok, foreign} = Ash.create(Issue, %{title: "foreign", workspace_id: other_ws.id})
 
       {:ok, pid} = Worker.start(task_id: foreign.id, repo: "test/repo", workspace_id: other_ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(foreign.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(foreign.id)) end)
 
       assert {:error, {:not_found, _}} =
                Tools.worker_stop(ctx.coordinator, %{"task_id" => foreign.id})
@@ -4384,7 +4384,7 @@ defmodule Wardmast.MCP.ToolsTest do
     test "returns the live snapshot for a running worker", ctx do
       {:ok, task} = Ash.create(Issue, %{title: "show-me", workspace_id: ctx.ws.id})
       {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ctx.ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       :ok = Worker.report(pid, :output_lines, ["hello", "world"])
 
@@ -4449,7 +4449,7 @@ defmodule Wardmast.MCP.ToolsTest do
       {:ok, foreign} = Ash.create(Issue, %{title: "foreign", workspace_id: other_ws.id})
 
       {:ok, pid} = Worker.start(task_id: foreign.id, repo: "test/repo", workspace_id: other_ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(foreign.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(foreign.id)) end)
 
       assert {:error, {:not_found, _}} =
                Tools.worker_show(ctx.coordinator, %{"task_id" => foreign.id})
@@ -4458,7 +4458,7 @@ defmodule Wardmast.MCP.ToolsTest do
     test "surfaces resumable/blocked_reason for a live worker", ctx do
       {:ok, task} = Ash.create(Issue, %{title: "resumable-test", workspace_id: ctx.ws.id})
       {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ctx.ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       # A finished (failed) run should be resumable
       :ok = Worker.fail(pid)
@@ -4481,7 +4481,7 @@ defmodule Wardmast.MCP.ToolsTest do
           meta: %{branch: "feature/guard", review_required: true, review_spawn: false}
         )
 
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       :ok = Worker.advance(pid, :implement)
       send(pid, {:__claude_session_done__, "arb done"})
@@ -4503,7 +4503,7 @@ defmodule Wardmast.MCP.ToolsTest do
           meta: %{role: :reviewer, reviews: task.id}
         )
 
-      on_exit(fn -> Process.alive?(reviewer) && GenServer.stop(reviewer, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(reviewer, :normal) end)
 
       assert {:ok, snap} = Tools.worker_show(ctx.coordinator, %{"task_id" => task.id})
       assert snap.resumable == false
@@ -4515,7 +4515,7 @@ defmodule Wardmast.MCP.ToolsTest do
     test "surfaces resumable/blocked_reason for worker_list", ctx do
       {:ok, task} = Ash.create(Issue, %{title: "list-resumable-test", workspace_id: ctx.ws.id})
       {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ctx.ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       # A finished (failed) run should be resumable
       :ok = Worker.fail(pid)
@@ -4529,7 +4529,7 @@ defmodule Wardmast.MCP.ToolsTest do
          ctx do
       {:ok, task} = Ash.create(Issue, %{title: "show-tail-live", workspace_id: ctx.ws.id})
       {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ctx.ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       lines = ["line 1", "line 2", "line 3", "line 4", "line 5"]
       :ok = Worker.report(pid, :output_lines, lines)
@@ -4818,7 +4818,7 @@ defmodule Wardmast.MCP.ToolsTest do
           }
         )
 
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       assert {:ok, snap} = Tools.worker_show(ctx.coordinator, %{"task_id" => task.id})
 
@@ -6091,7 +6091,7 @@ defmodule Wardmast.MCP.ToolsTest do
       {:ok, task} = ready_issue(ctx, "worker-list target")
 
       {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ctx.ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       assert {:ok, %{workers: workers, count: count}} = Tools.worker_list(ctx.coordinator, %{})
       assert count >= 1
@@ -6125,7 +6125,7 @@ defmodule Wardmast.MCP.ToolsTest do
       {:ok, resumed_pid} =
         Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ctx.ws.id)
 
-      on_exit(fn -> Process.alive?(resumed_pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       :sys.suspend(resumed_pid)
 
@@ -6159,7 +6159,7 @@ defmodule Wardmast.MCP.ToolsTest do
       {:ok, task} = Ash.create(Issue, %{title: "gemini worker", workspace_id: ctx.ws.id})
 
       {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ctx.ws.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       # Stamp the routing config the way Dispatch does at dispatch time.
       :ok = Worker.report(pid, :routing_config, %{provider: "gemini", model: "gemini-2.5-pro"})
@@ -6194,8 +6194,8 @@ defmodule Wardmast.MCP.ToolsTest do
         )
 
       on_exit(fn ->
-        Process.alive?(primary) && GenServer.stop(primary, :normal)
-        Process.alive?(fixpass) && GenServer.stop(fixpass, :normal)
+        Wardmast.Test.ProcessCleanup.stop(primary, :normal)
+        Wardmast.Test.ProcessCleanup.stop(fixpass, :normal)
       end)
 
       assert {:ok, %{workers: workers}} = Tools.worker_list(ctx.coordinator, %{})
@@ -7007,7 +7007,7 @@ defmodule Wardmast.MCP.ToolsTest do
       {:ok, task} = Ash.create(Issue, %{title: "live elsewhere", workspace_id: other.id})
 
       {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: other.id)
-      on_exit(fn -> Process.alive?(pid) && Worker.stop(task.id, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
       agnostic = %Scope{tier: :coordinator, workspace_id: nil, can_dispatch: true}
 

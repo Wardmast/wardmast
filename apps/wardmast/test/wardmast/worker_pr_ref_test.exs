@@ -59,7 +59,7 @@ defmodule Wardmast.WorkerPrRefTest do
     StubMerger.next_open_ref("#1234")
 
     {:ok, worker_pid} = Worker.start(task_id: task.id, repo: "arbiter", workspace_id: ws.id)
-    on_exit(fn -> if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal) end)
 
     :ok = Worker.advance(worker_pid, :running)
     ref = Process.monitor(worker_pid)
@@ -85,7 +85,7 @@ defmodule Wardmast.WorkerPrRefTest do
     StubMerger.next_open_ref("#5678")
 
     {:ok, worker_pid} = Worker.start(task_id: task.id, repo: "arbiter", workspace_id: ws.id)
-    on_exit(fn -> if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal) end)
 
     :ok = Worker.advance(worker_pid, :running)
 
@@ -109,7 +109,7 @@ defmodule Wardmast.WorkerPrRefTest do
       StubMerger.next_open_ref("#4321")
 
       {:ok, worker_pid} = Worker.start(task_id: task.id, repo: "arbiter", workspace_id: ws.id)
-      on_exit(fn -> if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal) end)
       :ok = Worker.advance(worker_pid, :running)
 
       assert {:ok, "#4321"} = Worker.open_mr(worker_pid, "bd-branch", "title", "body", @parked)
@@ -127,7 +127,7 @@ defmodule Wardmast.WorkerPrRefTest do
       StubMerger.next_open_ref("#8765")
 
       {:ok, worker_pid} = Worker.start(task_id: task.id, repo: "arbiter", workspace_id: ws.id)
-      on_exit(fn -> if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal) end)
       :ok = Worker.advance(worker_pid, :running)
 
       assert {:ok, "#8765"} = Worker.open_mr(worker_pid, "bd-branch", "title", "body", @parked)

@@ -695,6 +695,8 @@ binary name are unchanged. Database tables and migrations are unchanged.
 
 ## Documentation
 
+**New here? Start with the [user guide](docs/user/index.md)** — install, first run, repos and trackers, providers, running and reviewing work, backup and key recovery, upgrade and troubleshooting.
+
 Architecture and design decision records live in [`docs/`](docs/):
 
 - [Licensing Model & Open-Core Architecture](docs/licensing-model.md) — Core vs. Pro distribution, license choices, CLA requirements, and extension seams.

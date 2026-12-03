@@ -23,7 +23,7 @@ defmodule WardmastWeb.Api.WorkerPhaseTest do
 
     {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ws.id)
     :ok = Worker.advance(pid, :implement)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(task.id, :normal) end)
+    on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
     %{ws: ws, task: task, pid: pid}
   end

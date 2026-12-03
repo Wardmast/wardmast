@@ -123,7 +123,7 @@ defmodule Wardmast.Worker.WorkspaceDestroyedTest do
         }
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
     pid
   end
@@ -246,7 +246,7 @@ defmodule Wardmast.Worker.WorkspaceDestroyedTest do
           }
         )
 
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       :ok = Worker.advance(pid, :claude)
 
       # Only the repo/origin side goes — cr-ag13cz's shape, where the bare

@@ -25,7 +25,7 @@ defmodule Wardmast.Worker.RemotePassDoneTest do
         meta: %{role: :fix_pass, fix_pass_branch: "feature/x", branch: nil}
       )
 
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     %{pid: pid, task_id: task_id}
   end
 

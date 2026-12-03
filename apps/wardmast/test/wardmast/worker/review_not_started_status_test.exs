@@ -34,7 +34,7 @@ defmodule Wardmast.Worker.ReviewNotStartedStatusTest do
 
   defp start_worker!(ws, task) do
     {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ws.id)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok = Worker.advance(pid, :claude)
     pid
   end

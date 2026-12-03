@@ -173,7 +173,7 @@ defmodule Wardmast.Worker.DriverTest do
           interval_ms: 10
         )
 
-      on_exit(fn -> if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal) end)
 
       # Monitor from the moment the driver exists, then wait for it to have
       # handled its first `:check_worker`. The tests below kill the machine and

@@ -43,7 +43,7 @@ defmodule Wardmast.WorkerOpenMrTest do
   defp stop_quietly(nil), do: :ok
 
   defp stop_quietly(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     :ok
   catch
     :exit, _ -> :ok

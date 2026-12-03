@@ -71,7 +71,7 @@ defmodule Wardmast.Workflows.PRPatrolTest do
       |> Enum.each(fn issue ->
         case Worker.whereis(issue.id) do
           nil -> :ok
-          pid -> if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000)
+          pid -> Wardmast.Test.ProcessCleanup.stop(pid, :normal, 5_000)
         end
       end)
 
@@ -2757,7 +2757,7 @@ defmodule Wardmast.Workflows.PRPatrolTest do
       )
 
     Req.Test.allow(@stub_name, self(), pid)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal, 5_000) end)
     {pid, name}
   end
 

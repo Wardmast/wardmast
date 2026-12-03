@@ -123,7 +123,7 @@ a separate, later concern once a ticket genuinely has no code to review.
 ## Coordinator-mediated conflict resolution
 
 When two parallel workers touch the same file, merging both PRs can produce a
-real merge conflict. While the Concurrency Discipline (see `ARBITER_OPERATOR.md`,
+real merge conflict. While the Concurrency Discipline (see `OPERATOR_FIELD_GUIDE.md`,
 "Concurrency Discipline") discourages shared edits, conflicts still happen. The
 coordinator can resolve them directly rather than asking workers to retry:
 

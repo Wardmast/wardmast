@@ -36,7 +36,7 @@ defmodule Wardmast.MCP.WorkerPhaseTest do
   defp start_worker(ws, task_id, opts \\ []) do
     opts = Keyword.merge([task_id: task_id, repo: "test/repo", workspace_id: ws.id], opts)
     {:ok, pid} = Worker.start(opts)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(task_id, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task_id)) end)
     pid
   end
 

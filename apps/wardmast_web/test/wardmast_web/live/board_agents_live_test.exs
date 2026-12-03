@@ -56,7 +56,7 @@ defmodule WardmastWeb.BoardAgentsLiveTest do
     t = task(ws, "no agent behind it")
     {:ok, pid} = Worker.start(task_id: t.id, repo: "r", workspace_id: ws.id)
     :ok = Worker.advance(pid, :implement)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(t.id, :normal) end)
+    on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(Worker.whereis(t.id)) end)
 
     {:ok, view, _html} = live(conn, "/")
     render_async(view, @async_timeout)
@@ -79,9 +79,7 @@ defmodule WardmastWeb.BoardAgentsLiveTest do
     :ok = Worker.advance(busy_pid, :implement)
 
     on_exit(fn ->
-      for {pid, id} <- [{quiet_pid, quiet.id}, {busy_pid, busy.id}],
-          Process.alive?(pid),
-          do: Worker.stop(id, :normal)
+      for pid <- [quiet_pid, busy_pid], do: WardmastWeb.Test.ProcessCleanup.stop(pid)
     end)
 
     # A real OS subprocess owned by the worker, opened through the same
@@ -119,7 +117,7 @@ defmodule WardmastWeb.BoardAgentsLiveTest do
     t = task(ws, "workers index row")
     {:ok, pid} = Worker.start(task_id: t.id, repo: "r", workspace_id: ws.id)
     :ok = Worker.advance(pid, :implement)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(t.id, :normal) end)
+    on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(Worker.whereis(t.id)) end)
 
     {:ok, view, _html} = live(conn, "/workers")
 
@@ -130,7 +128,7 @@ defmodule WardmastWeb.BoardAgentsLiveTest do
     t = task(ws, "stalled card")
     {:ok, pid} = Worker.start(task_id: t.id, repo: "r", workspace_id: ws.id)
     :ok = Worker.advance(pid, :implement)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(t.id, :normal) end)
+    on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(Worker.whereis(t.id)) end)
 
     {:ok, view, _html} = live(conn, "/")
     render_async(view, @async_timeout)

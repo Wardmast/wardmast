@@ -96,7 +96,7 @@ defmodule Wardmast.Worker.DiskUsageReconcileTest do
       )
 
     :ok = wait_until(fn -> events_for(task_id) != [] end)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
     :ok
   end
 
@@ -188,7 +188,7 @@ defmodule Wardmast.Worker.DiskUsageReconcileTest do
       )
 
     :ok = wait_until(fn -> events_for(task_id) != [] end)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     assert [ev] = events_for(task_id)
     assert ev.tokens_in == 900
@@ -251,7 +251,7 @@ defmodule Wardmast.Worker.DiskUsageReconcileTest do
       )
 
     :ok = wait_until(fn -> events_for(task_id) != [] end)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     assert [ev] = events_for(task_id)
     assert ev.tokens_in == 70
@@ -308,7 +308,7 @@ defmodule Wardmast.Worker.DiskUsageReconcileTest do
       )
 
     :ok = wait_until(fn -> events_for(task_id) != [] end)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     assert [ev] = events_for(task_id)
     assert ev.tokens_in == 7

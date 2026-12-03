@@ -45,7 +45,7 @@ defmodule Wardmast.Worker.ResumeMergingTicketTest do
   defp ticket(id), do: Ash.get!(Issue, id)
 
   defp stop_quietly(pid) when is_pid(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     :ok
   catch
     :exit, _ -> :ok

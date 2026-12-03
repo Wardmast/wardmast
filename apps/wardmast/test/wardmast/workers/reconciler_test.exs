@@ -67,7 +67,7 @@ defmodule Wardmast.Workers.ReconcilerTest do
     # A live worker both registers under Worker.Registry and writes its own
     # :running Run row on init — exactly the case the sweep must skip.
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-reconcile")
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     assert {:ok, 0} = Reconciler.reconcile_orphaned_runs()
 
@@ -165,7 +165,7 @@ defmodule Wardmast.Workers.ReconcilerTest do
     test "stops scopes with no live run, keeps the scope of a live worker" do
       task_id = "bd-live-#{System.unique_integer([:positive])}"
       {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter", workspace_id: "ws-reconcile")
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
       Ash.create!(Run, %{
         task_id: task_id,
@@ -265,7 +265,7 @@ defmodule Wardmast.Workers.ReconcilerTest do
 
       live_task = "bd-pg-live-#{System.unique_integer([:positive])}"
       {:ok, pid} = Worker.start(task_id: live_task, repo: "arbiter", workspace_id: "ws-reconcile")
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
       recorded_run!(live_task, :working, group)
 
       recorded_run!("bd-pg-done-#{System.unique_integer([:positive])}", :finished, group, %{
@@ -699,7 +699,7 @@ defmodule Wardmast.Workers.ReconcilerTest do
 
     # The Issue's id IS the task_id used to register workers.
     {:ok, pid} = Worker.start(task_id: issue.id, repo: "arbiter", workspace_id: ws.id)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     test_pid = self()
 
@@ -805,7 +805,7 @@ defmodule Wardmast.Workers.ReconcilerTest do
     issue = create_issue(ws.id, %{state: :active})
 
     {:ok, pid} = Worker.start(task_id: issue.id, repo: "arbiter", workspace_id: ws.id)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
 
     test_pid = self()
 

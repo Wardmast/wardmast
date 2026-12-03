@@ -76,7 +76,7 @@ defmodule WardmastWeb.RunNodeViewsTest do
 
   defp start_run(ctx, node_id) do
     {:ok, pid} = Worker.start(task_id: ctx.ticket.id, repo: "test/repo", workspace_id: ctx.ws.id)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(ctx.ticket.id, :normal) end)
+    on_exit(fn -> WardmastWeb.Test.ProcessCleanup.stop(Worker.whereis(ctx.ticket.id)) end)
     :ok = Worker.advance(pid, :implement)
     if node_id, do: :ok = Worker.report(pid, :node_id, node_id)
     pid

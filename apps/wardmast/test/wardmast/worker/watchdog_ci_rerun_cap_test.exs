@@ -80,7 +80,7 @@ defmodule Wardmast.Worker.WatchdogCiRerunCapTest do
       )
 
     on_exit(fn ->
-      if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+      Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     end)
 
     pid

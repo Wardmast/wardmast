@@ -137,7 +137,7 @@ defmodule Wardmast.Nodes.RefusalTest do
       {:ok, task} = Ash.create(Issue, %{title: "refused", workspace_id: ws.id})
       put_state!(task, :active)
       {:ok, worker} = Worker.start(task_id: task.id, repo: "r")
-      on_exit(fn -> if Process.alive?(worker), do: GenServer.stop(worker, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker, :normal) end)
       %{task: task, worker: worker}
     end
 

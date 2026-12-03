@@ -845,8 +845,9 @@ defmodule Wardmast.Mergers.Github do
 
   # The target branch's verdict is its newest *commit's* workflow runs together:
   # one commit runs several workflows, and a green one beside a red one is red.
-  # A commit still running or cancelled has no verdict yet, so the walk passes
-  # over it to the newest commit that settled.
+  # A commit still running or cancelled has no verdict yet. Only the newest
+  # commit is judged: an older red commit with a newer one in flight is not the
+  # target's current state (bd-2ar6ii).
   @impl true
   def branch_pipeline(mr_ref, branch, _opts) when is_binary(mr_ref) and is_binary(branch) do
     with {:ok, cfg} <- Config.resolve(),
@@ -871,6 +872,7 @@ defmodule Wardmast.Mergers.Github do
       fn {_sha, group} -> group |> Enum.map(&(Map.get(&1, "id") || 0)) |> Enum.max() end,
       :desc
     )
+    |> Enum.take(1)
     |> Enum.find_value(fn {sha, group} ->
       statuses = Enum.map(group, &deploy_status/1)
 
@@ -890,6 +892,7 @@ defmodule Wardmast.Mergers.Github do
       sha: sha,
       status: status,
       url: Map.get(run, "html_url"),
+      workflow: Map.get(run, "name"),
       failed_runs: Enum.filter(group, &(deploy_status(&1) == "failed"))
     }
   end

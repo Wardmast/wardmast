@@ -69,7 +69,7 @@ defmodule Wardmast.Workflows.PRPatrolReviewGateGuardTest do
       |> Enum.each(fn issue ->
         case Worker.whereis(issue.id) do
           nil -> :ok
-          pid -> if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000)
+          pid -> Wardmast.Test.ProcessCleanup.stop(pid, :normal, 5_000)
         end
       end)
 
@@ -227,7 +227,7 @@ defmodule Wardmast.Workflows.PRPatrolReviewGateGuardTest do
         meta: %{branch: "feature/VR-19006"}
       )
 
-    on_exit(fn -> if Process.alive?(author), do: GenServer.stop(author, :normal, 5_000) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(author, :normal, 5_000) end)
     :sys.replace_state(author, &%{&1 | state: :waiting, waiting_on: :review_gate})
 
     name = start_patrol(ws)
@@ -249,7 +249,7 @@ defmodule Wardmast.Workflows.PRPatrolReviewGateGuardTest do
         meta: %{role: :implementer, revises: task.id}
       )
 
-    on_exit(fn -> if Process.alive?(impl), do: GenServer.stop(impl, :normal, 5_000) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(impl, :normal, 5_000) end)
 
     name = start_patrol(ws)
     :ok = PRPatrol.tick(name)

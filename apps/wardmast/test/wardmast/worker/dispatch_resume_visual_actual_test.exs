@@ -99,7 +99,7 @@ defmodule Wardmast.Worker.DispatchResumeVisualActualTest do
     ]
 
     assert {:ok, %{worker_pid: pid}} = fun.(task.id, opts)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid) end)
     assert_receive {:spawned, session_opts}
     session_opts
   end
@@ -167,7 +167,7 @@ defmodule Wardmast.Worker.DispatchResumeVisualActualTest do
       ]
 
       assert {:ok, %{worker_pid: pid}} = Dispatch.dispatch(task.id, opts)
-      on_exit(fn -> if Process.alive?(pid), do: Worker.stop(pid, :normal) end)
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid) end)
       assert_receive {:spawned, session_opts}
       session_opts
     end

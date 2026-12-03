@@ -117,7 +117,7 @@ defmodule Wardmast.Worker.WatchdogVisualBaselinesTest do
   end
 
   defp stop_quietly(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    Wardmast.Test.ProcessCleanup.stop(pid, :normal)
     :ok
   catch
     :exit, _reason -> :ok
