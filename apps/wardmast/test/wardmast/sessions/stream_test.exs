@@ -985,6 +985,28 @@ defmodule Wardmast.Sessions.StreamTest do
       assert payload.estimated == true
     end
 
+    test "the usage event carries context pressure and the compaction count", %{
+      id: id,
+      opts: opts,
+      tmp_dir: tmp_dir
+    } do
+      provider_session_id = "prov-#{id}"
+      {session, path} = usage_session(id, tmp_dir, provider_session_id)
+
+      write_jsonl(path, [
+        ~s({"type":"system","subtype":"compact_boundary","sessionId":"#{provider_session_id}"}),
+        ~s({"type":"assistant","timestamp":"2026-09-15T10:00:00.000Z","sessionId":"#{provider_session_id}","message":{"id":"m1","model":"claude-opus-5","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":900}}})
+      ])
+
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Sessions.usage_topic(id))
+      {:ok, _attached} = attach(session, opts, usage_poll_interval_ms: 5)
+
+      assert_receive {:session_usage, ^id, payload}, 1_000
+      assert payload.compactions == 1
+      assert payload.context_tokens == 1_000
+      assert payload.context_window == 200_000
+    end
+
     test "a second tick reports the file's cumulative totals, not just what changed", %{
       id: id,
       opts: opts,
