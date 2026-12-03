@@ -19,12 +19,16 @@ desktop/
     quit        live-work check against GET /api/scheduler/status
     single_instance  flock + unix socket
     release_lock     pidfile + launch lock: adopt-or-refuse an orphaned release
+    systemd     refuse launch when systemd-user wardmast.service holds the data home
+    login_item  Start at login (macOS launchd plist + Linux XDG autostart)
+    credentials Secret Service / Keychain setup (PKG 9)
     status_page the HTML shown while there is no dashboard (boot failure!)
     bin/fake_release   stand-in server for tests
     bin/headless       windowless shell driven over stdin/stdout (smoke test)
   src-tauri/    Tauri window + tray over shell-core (built and run on Linux;
                 see "How it was verified")
   scripts/      stage-release.sh (put a release into the bundle),
+                package-linux.sh / package-macos.sh (package and checksum),
                 smoke.sh (start / dashboard / Quit against a built app)
 ```
 
@@ -296,12 +300,105 @@ other artifacts.
   `x86_64` app (`build-macos-intel` ships a tarball only), and nothing here has
   been run on a Mac by a person: the first tagged release is the first real run.
 
+## Linux app
+
+PKG 22 (bd-a8ygv2). The `desktop-linux` job in `.github/workflows/release.yml`
+turns a tagged release into `Arbiter-<version>-linux-x86_64.deb` and
+`Arbiter-<version>-linux-x86_64.AppImage` (each with a `.sha256`), attached to
+the same GitHub Release as the tarballs. It `needs: build` and nothing needs
+it, so a failed desktop build turns the run red without blocking or removing the
+server tarball. Both packages embed the `redhat/ubi8` x86_64 release under
+`release/` (`tauri.release.conf.json`).
+
+* **Data home and writable `RELEASE_TMP`.** With no `WARDMAST_DATA_HOME` /
+  `ARB_DATA_HOME`, the shell resolves `~/.wardmast` (`shell-core/src/data_home.rs`),
+  matching `Wardmast.Env.data_home/0` and the `arb` CLI — no split-brain between
+  desktop and CLI. Because an installed `.deb` (`/usr/lib/Arbiter/release`) is
+  root-owned and an AppImage FUSE mount is read-only, the supervisor (and
+  `rel/env.sh.eex` when `$RELEASE_ROOT` is unwritable) points `RELEASE_TMP` at
+  `<data-home>/tmp`.
+* **Install:**
+  * **Debian / Ubuntu (`.deb`):** verify with `sha256sum -c Arbiter-<version>-linux-x86_64.deb.sha256`,
+    then `sudo apt install ./Arbiter-<version>-linux-x86_64.deb` (pulls
+    `libwebkit2gtk-4.1-0`, `libgtk-3-0`, `libayatana-appindicator3-1`, and
+    `libsecret-tools` for `secret-tool` per `tauri.linux.conf.json`).
+  * **AppImage (any supported x86_64 distro):** verify with
+    `sha256sum -c Arbiter-<version>-linux-x86_64.AppImage.sha256`, then
+    `chmod +x Arbiter-<version>-linux-x86_64.AppImage && ./Arbiter-<version>-linux-x86_64.AppImage`.
+    Requires FUSE 2 (`libfuse2` on Ubuntu 22.04 / Fedora, `libfuse2t64` on
+    Ubuntu 24.04+) or `APPIMAGE_EXTRACT_AND_RUN=1` in containers without
+    `/dev/fuse`, plus `secret-tool` (`libsecret-tools` / `libsecret`) and a
+    running Secret Service daemon unless `WARDMAST_CLOAK_KEY_REF` and
+    `SECRET_KEY_BASE_REF` are set in the environment.
+* **Upgrade:**
+  * **`.deb`:** `sudo apt install ./Arbiter-<new-version>-linux-x86_64.deb`.
+  * **`.AppImage`:** replace the `.AppImage` file, `chmod +x`, and launch it.
+  * On launch, if an older desktop-managed release is still running on the same
+    data home, `release_lock` drains it with `SIGTERM` and starts the new
+    version. The SQLite database (`~/.wardmast/arbiter.sqlite3`) and Secret
+    Service keys persist across upgrades. If *Start at login* is enabled,
+    `login_item::refresh` rewrites the autostart entry to the new binary or
+    `$APPIMAGE` path.
+* **Uninstall:**
+  * **`.deb`:** `sudo apt remove arbiter`.
+  * **`.AppImage`:** delete the `.AppImage` file.
+  * Untick *Start at login* before quitting (or remove
+    `~/.config/autostart/dev.arbiter.desktop.desktop`). Data (`~/.wardmast`) and
+    Secret Service items (`dev.arbiter.wardmast`) are preserved unless removed
+    manually.
+* **Coexistence with systemd-user `wardmast.service` (refuse):**
+  On launch, `shell-core/src/systemd.rs` checks `systemctl --user show
+  wardmast.service` (and `<data-home>/wardmast.pid`). If `wardmast.service` is
+  `active` / `activating` / `reloading` / `deactivating` on the **same**
+  `WARDMAST_DATA_HOME` (or another live Wardmast server holds
+  `<data-home>/wardmast.pid`), the shell **refuses** to start a second server on
+  the database and surfaces `BootFailed` naming `wardmast.service`, the data
+  home, and the stop/uninstall commands (`systemctl --user stop
+  wardmast.service` or `arb install-service --uninstall`), with *Try again*.
+  A `wardmast.service` configured for a *different* `WARDMAST_DATA_HOME` does
+  not block launch.
+* **Start at login:**
+  The tray menu's *Start at login* toggle writes or removes
+  `$XDG_CONFIG_HOME/autostart/dev.arbiter.desktop.desktop` (default
+  `~/.config/autostart/dev.arbiter.desktop.desktop`, `shell-core/src/login_item.rs`).
+  When launched from an AppImage, `$APPIMAGE` is recorded in `Exec=` instead of
+  the ephemeral `/tmp/.mount_*` path.
+* **Secrets (PKG 9):**
+  Uses `secret-tool` (`Secret Service`) via `shell-core/src/credentials.rs` and
+  `Wardmast.SecretRefs.Keychain`. When `secret-tool` or D-Bus Secret Service is
+  unreachable (or locked) and operator `*_REF` vars are not set, the supervisor
+  surfaces `State::BootFailed` immediately with the remediation message instead
+  of spawning or boot-looping the release; clicking *Try again* re-runs the
+  check.
+* **Supported distributions / glibc floor:**
+  The desktop binary (`arbiter-desktop`) and AppImage are built on **Ubuntu
+  22.04** (`x86_64`), setting a **glibc 2.35** floor and requiring
+  `webkit2gtk-4.1` (`libsoup3`), `gtk3`, `libayatana-appindicator3`, and
+  `secret-tool` (`libsecret`). Supported x86_64 distributions include Ubuntu
+  22.04+, Debian 12+, Fedora 36+, RHEL / Rocky / Alma 9+, Arch Linux, and
+  openSUSE Leap 15.5+ / Tumbleweed. Older hosts (RHEL 8, Ubuntu 20.04, Debian
+  11 — glibc < 2.35 and no `webkit2gtk-4.1`) are **not** supported by the
+  desktop app, though they continue to run the headless server tarball (built on
+  `redhat/ubi8`, glibc 2.28). No Linux ARM64 desktop package is built yet.
+* **What was not exercised:**
+  * In the local worktree (no `libwebkit2gtk-4.1-dev`, `dpkg-deb`, or
+    `linuxdeploy`), full `.deb` / `.AppImage` bundling and `smoke.sh` against
+    those two artifacts were not run locally — CI (`desktop.yml` and
+    `release.yml`) builds both and runs `smoke.sh` under `xvfb-run` with
+    `file:` secret refs and `SHELL_QUIT_ANSWER=yes`.
+  * Interactive graphical desktop sessions across GNOME, KDE, and XFCE (live
+    tray rendering/menu clicks, real Secret Service keyring unlock prompts,
+    session-login XDG autostart execution, and a real `systemctl --user`
+    `wardmast.service` running alongside the GUI) have not been manually tested;
+    `systemd` refusal, XDG autostart file management, and unreachable Secret
+    Service handling are verified via `shell-core` unit/integration tests with
+    shimmed `systemctl` / `secret-tool` / `fake_release`.
+
 ## What is left for a production shell
 
 1. ~~Build and run the `src-tauri` layer; OS quit through `request_quit`;
-   app-runtime-dir socket.~~ Done (bd-4xp7zx). Still open: AppImage/rpm
-   packaging (`.deb` and, from the release workflow, the macOS `.dmg` are built
-   and smoke-tested).
+   app-runtime-dir socket.~~ Done (bd-4xp7zx). Linux `.deb` and `AppImage`
+   packaging added (bd-a8ygv2); `.rpm` remains open.
 2. ~~Run against a real release.~~ Done: SIGTERM reaches the BEAM. Still worth
    checking that shutdown fits the 15 s worker grace on a loaded box.
 3. **Credentials (PKG 9):** SECRET_KEY_BASE and the Cloak key are generated on
@@ -313,15 +410,15 @@ other artifacts.
    rotating log file (the ring buffer is lost on shell exit), and a "show logs"
    menu item.
 5. **Windows:** single-instance needs a named pipe or mutex; signals need
-   `CTRL_BREAK`/`bin/wardmast stop`. Not attempted. macOS and Linux share the
-   code but only Linux was run.
+   `CTRL_BREAK`/`bin/wardmast stop`. Not attempted.
 6. **Shell crash/upgrade story:** done for the orphaned release (pidfile + launch
    lock, adopt-or-refuse, see [Orphaned release](#orphaned-release-shell-crash)).
    Still open: calling the same stop-and-relaunch path from the in-app updater
    (PKG 14), and running it against a real release (item 2).
-7. ~~macOS login item, signing/notarisation, tray icon, `.app`/`.dmg`~~ Done in
-   code (bd-5oa113, [macOS app](#macos-app)), first real run is the next tagged
-   release. Still open: autostart on Linux, notifications, and a real error UI
-   (retry with details, "copy diagnostics" using the PKG 16 support bundle).
+7. ~~macOS login item, signing/notarisation, tray icon, `.app`/`.dmg`; Linux
+   XDG autostart, `.deb`/`AppImage`~~ Done in code (bd-5oa113, bd-a8ygv2).
+   Still open: notifications, and a real error UI (retry with details, "copy
+   diagnostics" using the PKG 16 support bundle).
 8. ~~CI~~ Done: `.github/workflows/desktop.yml` (`cargo test` on ubuntu and
-   macos, Tauri build on both, Linux smoke test against a real release).
+   macos, Tauri build on both, Linux `.deb` + `AppImage` smoke test against a
+   real release).

@@ -33,6 +33,9 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
   alias Wardmast.Screenshots.Capture.Sandbox
 
   @probe_ms 250
+  # A ready probe that passes must pass again this long after (a setup step that briefly binds
+  # the port answers once and is gone). Overridable for tests: `:screenshots_ready_stable_ms`.
+  @stable_ms 2_000
 
   @impl true
   def boot(spec) do
@@ -80,26 +83,57 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
   end
 
   @impl true
-  def ready(_spec, %{
-        process: process,
-        ready_url: url,
-        expect: expect,
-        sandbox: sandbox,
-        exposed: exposed
-      }) do
+  def ready(
+        _spec,
+        %{
+          process: process,
+          ready_url: url,
+          expect: expect,
+          sandbox: sandbox,
+          exposed: exposed
+        } = handle
+      ) do
     case AppProcess.status(process) do
       {{:exited, code}, _tail} ->
         {:error, "the app exited with status #{code}"}
 
       {:running, _tail} ->
-        case probe(url, expect, sandbox.reach(exposed)) do
+        reach = sandbox.reach(exposed)
+
+        case probe(url, expect, reach) do
           :ready -> :ok
-          {:not_ready, detail} -> {:error, "GET #{url}: #{detail}"}
+          {:not_ready, detail} -> reprobe(process, url, expect, reach, handle, detail)
         end
     end
   end
 
   def ready(_spec, _handle), do: :ok
+
+  # A port that went down after boot gets the ready timeout again to come back (the real server
+  # may still be booting behind a setup step that briefly held the port), not the goto retries.
+  defp reprobe(process, url, expect, reach, handle, detail) do
+    deadline = System.monotonic_time(:millisecond) + Map.get(handle, :ready_timeout_ms, 0)
+    reprobe_until(process, url, expect, reach, deadline, detail)
+  end
+
+  defp reprobe_until(process, url, expect, reach, deadline, detail) do
+    if System.monotonic_time(:millisecond) >= deadline do
+      {:error, "GET #{url}: #{detail}"}
+    else
+      Process.sleep(@probe_ms)
+
+      case AppProcess.status(process) do
+        {{:exited, code}, _tail} ->
+          {:error, "the app exited with status #{code}"}
+
+        {:running, _tail} ->
+          case probe(url, expect, reach) do
+            :ready -> :ok
+            {:not_ready, detail} -> reprobe_until(process, url, expect, reach, deadline, detail)
+          end
+      end
+    end
+  end
 
   @impl true
   def log_tail(_spec, %{process: process}) do
@@ -306,7 +340,8 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
                base_url: base_url,
                reach: run.sandbox.reach(exposed),
                ready_url: base_url <> (cfg.ready["path"] || "/"),
-               expect: cfg.ready["expect"] || "below_500"
+               expect: cfg.ready["expect"] || "below_500",
+               ready_timeout_ms: (cfg.ready["timeout_seconds"] || 120) * 1000
              },
              base_url: base_url,
              app: exposed
@@ -347,7 +382,8 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
     _ -> inspect(reason)
   end
 
-  defp wait_ready(process, base_url, ready, reach) do
+  @doc false
+  def wait_ready(process, base_url, ready, reach) do
     timeout_s = ready["timeout_seconds"] || 120
     deadline = System.monotonic_time(:millisecond) + timeout_s * 1000
     url = base_url <> (ready["path"] || "/")
@@ -362,7 +398,7 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
       {:running, tail} ->
         case probe(url, expect, reach) do
           :ready ->
-            :ok
+            confirm_stable(process, url, expect, limit, reach)
 
           {:not_ready, detail} ->
             if System.monotonic_time(:millisecond) >= deadline do
@@ -370,6 +406,33 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
                {:ready, "not ready after #{timeout_s} s (GET #{url}: #{detail}): #{tail}"}}
             else
               Process.sleep(@probe_ms)
+              do_wait(process, url, expect, limit, reach)
+            end
+        end
+    end
+  end
+
+  # The first passing probe is not enough: probe again after a pause. A server that answered
+  # and then went away is not ready; keep waiting (within the same deadline) for the real one.
+  defp confirm_stable(process, url, expect, {deadline, timeout_s} = limit, reach) do
+    Process.sleep(Application.get_env(:wardmast, :screenshots_ready_stable_ms, @stable_ms))
+
+    case AppProcess.status(process) do
+      {{:exited, code}, tail} ->
+        {:error, {:start, "the app exited with status #{code} before it was ready: #{tail}"}}
+
+      {:running, tail} ->
+        case probe(url, expect, reach) do
+          :ready ->
+            :ok
+
+          {:not_ready, detail} ->
+            if System.monotonic_time(:millisecond) >= deadline do
+              {:error,
+               {:ready,
+                "not stable after #{timeout_s} s: it answered GET #{url} once, then: #{detail} " <>
+                  "(a setup or seed step may be briefly binding the port): #{tail}"}}
+            else
               do_wait(process, url, expect, limit, reach)
             end
         end

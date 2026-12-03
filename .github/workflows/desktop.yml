@@ -33,11 +33,11 @@ env:
   RUST_VERSION: "1.91.0"
   OTP_VERSION: "29.1.1"
   ELIXIR_VERSION: "1.20.4"
-  # System packages the Tauri webview needs on Linux.
+  # System packages the Tauri webview and AppImage bundler/runtime need on Linux.
   TAURI_LINUX_DEPS: >-
     build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev
     libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
-    xvfb xauth
+    xvfb xauth file libsecret-tools
 
 jobs:
   # `cargo test` in desktop/: shell-core's unit tests plus the scripted
@@ -75,11 +75,12 @@ jobs:
         working-directory: desktop
         run: cargo test --locked
 
-      # package-macos.sh against fake codesign/xcrun/hdiutil (its signing and
-      # notarisation branching, ordering and labels); needs no macOS.
-      - name: macOS packaging script (offline test)
+      # package-macos.sh and package-linux.sh offline tests.
+      - name: Packaging scripts (offline tests)
         if: runner.os == 'Linux'
-        run: desktop/scripts/test-package-macos.sh
+        run: |
+          desktop/scripts/test-package-macos.sh
+          desktop/scripts/test-package-linux.sh
 
   # macOS: compile the Tauri app (no bundle, no release: the release tarball
   # build is its own workflow). Catches a src-tauri that no longer builds
@@ -165,10 +166,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install the webview toolchain
+      - name: Install the webview and AppImage toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ${TAURI_LINUX_DEPS}
+          sudo apt-get install -y --no-install-recommends libfuse2t64 || \
+            sudo apt-get install -y --no-install-recommends libfuse2
 
       - name: Install Rust ${{ env.RUST_VERSION }}
         run: |
@@ -191,33 +194,59 @@ jobs:
       - name: Stage the release for bundling
         run: desktop/scripts/stage-release.sh "${RUNNER_TEMP}/release/wardmast-release.tar.gz"
 
-      - name: Build the app and its .deb
+      - name: Build the app, .deb and AppImage
         working-directory: desktop/src-tauri
-        run: npx --yes @tauri-apps/cli@2 build --ci --config tauri.release.conf.json --bundles deb
+        env:
+          # Avoid linuxdeploy strip failures on .relr.dyn sections in modern distros.
+          NO_STRIP: "true"
+        run: npx --yes @tauri-apps/cli@2 build --ci --config tauri.release.conf.json --bundles deb,appimage
 
-      - name: Install the .deb into a scratch root
+      - name: Package and checksum .deb and AppImage
         run: |
-          dpkg -x desktop/src-tauri/target/release/bundle/deb/*.deb "${RUNNER_TEMP}/pkg"
+          desktop/scripts/package-linux.sh \
+            desktop/src-tauri/target/release/bundle \
+            "${RUNNER_TEMP}/linux-desktop" "0.0.0" x86_64
+
+      - name: Install the .deb into a scratch root and check metadata
+        run: |
+          deb="${RUNNER_TEMP}/linux-desktop/Arbiter-0.0.0-linux-x86_64.deb"
+          dpkg-deb -f "${deb}" Depends | grep -q "libsecret-tools"
+          dpkg -x "${deb}" "${RUNNER_TEMP}/pkg"
           test -x "${RUNNER_TEMP}/pkg/usr/bin/arbiter-desktop"
           test -x "${RUNNER_TEMP}/pkg/usr/lib/Arbiter/release/bin/wardmast"
+          chmod -R a-w "${RUNNER_TEMP}/pkg/usr/lib/Arbiter/release"
 
-      - name: Smoke test (start, dashboard, Quit stops the release)
+      - name: Smoke test .deb (start, dashboard, Quit stops the release)
         env:
           # Private config for the release; nothing here touches a real install.
-          HOME: ${{ runner.temp }}/smoke-home
-          DATABASE_PATH: ${{ runner.temp }}/smoke-home/arbiter.sqlite3
+          HOME: ${{ runner.temp }}/smoke-home-deb
+          DATABASE_PATH: ${{ runner.temp }}/smoke-home-deb/arbiter.sqlite3
           # smoke.sh supplies throwaway secrets as file: refs and answers the
           # Quit dialog itself (no Secret Service or click on a CI runner).
           RELEASE_DISTRIBUTION: none
-          RELEASE_NODE: desktop_smoke
+          RELEASE_NODE: desktop_smoke_deb
           PHX_SERVER: "true"
         run: |
           mkdir -p "${HOME}"
-          desktop/scripts/smoke.sh "${RUNNER_TEMP}/pkg/usr/bin/arbiter-desktop"
+          SMOKE_EXPECT_DATA_HOME="${HOME}/.wardmast" \
+            desktop/scripts/smoke.sh "${RUNNER_TEMP}/pkg/usr/bin/arbiter-desktop"
+          chmod -R u+w "${RUNNER_TEMP}/pkg/usr/lib/Arbiter/release"
 
-      - name: Upload the .deb
+      - name: Smoke test AppImage (start, dashboard, Quit stops the release)
+        env:
+          HOME: ${{ runner.temp }}/smoke-home-appimage
+          DATABASE_PATH: ${{ runner.temp }}/smoke-home-appimage/arbiter.sqlite3
+          RELEASE_DISTRIBUTION: none
+          RELEASE_NODE: desktop_smoke_appimage
+          PHX_SERVER: "true"
+        run: |
+          mkdir -p "${HOME}"
+          SMOKE_EXPECT_DATA_HOME="${HOME}/.wardmast" \
+            desktop/scripts/smoke.sh "${RUNNER_TEMP}/linux-desktop/Arbiter-0.0.0-linux-x86_64.AppImage"
+
+      - name: Upload the Linux desktop packages (.deb, AppImage, sha256)
         uses: actions/upload-artifact@v4
         with:
-          name: arbiter-desktop-deb
-          path: desktop/src-tauri/target/release/bundle/deb/*.deb
+          name: arbiter-desktop-linux
+          path: ${{ runner.temp }}/linux-desktop/*
           retention-days: 7

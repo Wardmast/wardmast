@@ -538,6 +538,41 @@ defmodule Wardmast.Attachments do
   end
 
   @doc """
+  Capture retention (design §10, "latest 2 head sets"): keep the `:keep` (2) most recent
+  `head_sha` sets of `arbiter-capture` attachments on `task_id` and prune the rest (blob deleted,
+  row kept with `pruned_at`). A set's age is its newest row. Hand attaches are never touched.
+  Returns `%{pruned: count}`; idempotent.
+  """
+  @spec prune_capture_sets(String.t(), keyword()) :: %{pruned: non_neg_integer()}
+  def prune_capture_sets(task_id, opts \\ []) when is_binary(task_id) do
+    keep = Keyword.get(opts, :keep, 2)
+
+    live =
+      Repo.all(
+        from a in Attachment,
+          where: a.task_id == ^task_id and a.source == @capture_source and is_nil(a.pruned_at)
+      )
+
+    stale_heads =
+      live
+      |> Enum.group_by(& &1.head_sha)
+      |> Enum.sort_by(
+        fn {_head, rows} -> rows |> Enum.map(& &1.inserted_at) |> Enum.max(DateTime) end,
+        {:desc, DateTime}
+      )
+      |> Enum.drop(keep)
+      |> Enum.map(&elem(&1, 0))
+
+    pruned =
+      live
+      |> Enum.filter(&(&1.head_sha in stale_heads))
+      |> Enum.map(&prune_row/1)
+      |> Enum.count(&(&1 == :ok))
+
+    %{pruned: pruned}
+  end
+
+  @doc """
   Collect the attachments of tickets that no longer exist. Tickets are not
   deleted through the app (their paper-trail history references them), so this
   is the safety net for a hard delete done out of band: it finds attachment rows

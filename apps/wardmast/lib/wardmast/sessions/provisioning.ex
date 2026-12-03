@@ -963,6 +963,7 @@ defmodule Wardmast.Sessions.Provisioning do
 
   defp default_agent_command(%Session{} = session, opts) do
     ["claude"]
+    |> append_resume(opts)
     |> append_name(session)
     |> append_model(opts)
     |> append_effort(opts)
@@ -1006,6 +1007,16 @@ defmodule Wardmast.Sessions.Provisioning do
 
       _ ->
         parts
+    end
+  end
+
+  # bd-avph78 (HC T12): a relaunch that could resume carries the previous
+  # provider session id (`Wardmast.Sessions.Resume`). It is validated there and
+  # shell-quoted here, like every other caller-supplied token.
+  defp append_resume(parts, opts) do
+    case Keyword.get(opts, :resume_session_id) do
+      sid when is_binary(sid) and sid != "" -> parts ++ ["--resume", shell_token(sid)]
+      _ -> parts
     end
   end
 
