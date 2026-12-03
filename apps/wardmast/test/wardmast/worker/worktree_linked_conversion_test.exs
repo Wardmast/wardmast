@@ -86,6 +86,57 @@ defmodule Wardmast.Worker.WorktreeLinkedConversionTest do
       assert {:ok, _} = PrivateClone.mounts(clone)
     end
 
+    test "the old tree is moved aside, not deleted: an ignored file survives", ctx do
+      File.write!(Path.join(ctx.linked, ".gitignore"), ".env\nscratch/\n")
+      git!(ctx.linked, ["add", ".gitignore"])
+      git!(ctx.linked, ["commit", "-q", "-m", "ignore"])
+      git!(ctx.linked, ["push", "-q", "origin", @branch])
+      File.write!(Path.join(ctx.linked, ".env"), "SECRET=1\n")
+      File.mkdir_p!(Path.join(ctx.linked, "scratch"))
+      File.write!(Path.join(ctx.linked, "scratch/notes.md"), "research\n")
+
+      assert {:ok, path} = Worktree.convert_linked_to_clone(ctx.linked, base: "main")
+      assert PrivateClone.clone?(path)
+
+      [aside] = Path.wildcard(path <> ".linked-*")
+      assert File.read!(Path.join(aside, ".env")) == "SECRET=1\n"
+      assert File.read!(Path.join(aside, "scratch/notes.md")) == "research\n"
+      assert File.read!(Path.join(aside, "lib/a.ex")) == "a\n"
+
+      # Unregistered: its checked-out branch does not block the clone's sync-back.
+      refute git!(ctx.checkout, ["worktree", "list", "--porcelain"]) =~ aside
+      assert {:ok, _} = PrivateClone.sync_back(path)
+    end
+
+    test "a clone that cannot be built puts the original worktree back", ctx do
+      File.write!(Path.join(ctx.linked, ".gitignore"), ".env\n")
+      git!(ctx.linked, ["add", ".gitignore"])
+      git!(ctx.linked, ["commit", "-q", "-m", "ignore"])
+      git!(ctx.linked, ["push", "-q", "origin", @branch])
+      File.write!(Path.join(ctx.linked, ".env"), "SECRET=1\n")
+      before = snapshot(ctx.linked)
+
+      assert {:error, _} = Worktree.convert_linked_to_clone(ctx.linked, base: "no-such-base")
+
+      assert snapshot(ctx.linked) == before
+      refute PrivateClone.clone?(ctx.linked)
+      assert Path.wildcard(ctx.linked <> ".linked-*") == []
+      assert git!(ctx.checkout, ["worktree", "list", "--porcelain"]) =~ ctx.linked
+      assert git!(ctx.linked, ["rev-parse", "--abbrev-ref", "HEAD"]) == @branch
+    end
+
+    test "a refused worktree with no stale records keeps its ledger and identity as they were",
+         ctx do
+      File.write!(Path.join(ctx.linked, "scratch.txt"), "wip\n")
+      before = snapshot(ctx.linked)
+
+      assert {:error, {:linked_worktree_not_converted, _, :uncommitted_changes}} =
+               Worktree.convert_linked_to_clone(ctx.linked, base: "main")
+
+      assert snapshot(ctx.linked) == before
+      assert PrivateClone.clear_stale_linked_records(ctx.linked) == :none
+    end
+
     test "a worktree with uncommitted changes is left byte-for-byte untouched", ctx do
       File.write!(Path.join(ctx.linked, "lib/a.ex"), "edited\n")
       File.write!(Path.join(ctx.linked, "scratch.txt"), "wip\n")
