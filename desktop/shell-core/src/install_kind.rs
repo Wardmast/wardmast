@@ -64,13 +64,19 @@ mod tests {
 
     #[test]
     fn macos_is_a_macos_app() {
-        assert_eq!(detect(true, None, Some(Path::new("/Applications/Arbiter.app"))), "macos-app");
+        assert_eq!(
+            detect(true, None, Some(Path::new("/Applications/Arbiter.app"))),
+            "macos-app"
+        );
     }
 
     #[test]
     fn appimage_env_wins_over_the_exe_path() {
         let exe = PathBuf::from("/tmp/.mount_abc/usr/bin/arbiter-desktop");
-        assert_eq!(detect(false, Some(OsStr::new("/home/me/A.AppImage")), Some(&exe)), "appimage");
+        assert_eq!(
+            detect(false, Some(OsStr::new("/home/me/A.AppImage")), Some(&exe)),
+            "appimage"
+        );
     }
 
     #[test]
@@ -81,8 +87,14 @@ mod tests {
 
     #[test]
     fn a_package_path_is_a_deb() {
-        assert_eq!(detect(false, None, Some(Path::new("/usr/bin/arbiter-desktop"))), "deb");
-        assert_eq!(detect(false, None, Some(Path::new("/opt/Arbiter/arbiter-desktop"))), "deb");
+        assert_eq!(
+            detect(false, None, Some(Path::new("/usr/bin/arbiter-desktop"))),
+            "deb"
+        );
+        assert_eq!(
+            detect(false, None, Some(Path::new("/opt/Arbiter/arbiter-desktop"))),
+            "deb"
+        );
     }
 
     #[test]
@@ -96,7 +108,13 @@ mod tests {
     fn writes_a_record_the_server_can_read() {
         let dir = std::env::temp_dir().join(format!("arb-install-kind-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        write(&dir, "appimage", Some(Path::new("/x/A.AppImage")), Path::new("/m/release")).unwrap();
+        write(
+            &dir,
+            "appimage",
+            Some(Path::new("/x/A.AppImage")),
+            Path::new("/m/release"),
+        )
+        .unwrap();
         let v: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
         assert_eq!(v["kind"], "appimage");
