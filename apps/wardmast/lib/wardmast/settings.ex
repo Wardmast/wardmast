@@ -583,6 +583,17 @@ defmodule Wardmast.Settings do
 
   def set_dismissed_deploy(_), do: {:error, :invalid_value}
 
+  @doc "How the first-run wizard ended (`completed` or `skipped`), or `nil`. See `Wardmast.FirstRun`."
+  @spec first_run_wizard() :: String.t() | nil
+  def first_run_wizard, do: read_setting(:first_run_wizard)
+
+  @doc "Persist the first-run wizard outcome; `nil` clears it (reopen)."
+  @spec set_first_run_wizard(String.t() | nil) :: {:ok, String.t() | nil} | {:error, term()}
+  def set_first_run_wizard(v) when is_nil(v) or v in ["completed", "skipped"],
+    do: write_setting(:first_run_wizard, v)
+
+  def set_first_run_wizard(_), do: {:error, :invalid_value}
+
   @doc "`nodes.public_url` (no trailing slash), or `nil` when unset."
   @spec nodes_public_url() :: String.t() | nil
   def nodes_public_url, do: read_setting(:nodes_public_url)
