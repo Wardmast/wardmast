@@ -9,8 +9,9 @@ defmodule Wardmast.NodeAgent.PodChannel.BridgeLeakTest do
   (the pod closes after sending, closes without sending, the primary resets the
   stream, the handshake is refused, the client never speaks TLS, the channel is down
   and the connection is held), and assert that nothing survives: no stream, no
-  connection process, no monitor, no queued message, and process / binary / ETS
-  memory back within a small margin of where it started. The measured numbers are
+  connection process, no monitor, no queued message, and the heaps of the bridge, the
+  primary's end, the listener and the run registry, plus VM binary / ETS memory, back
+  within a small margin of where they started. The measured numbers are
   printed by `BRIDGE_LEAK_VERBOSE=1 mix test`.
   """
   use ExUnit.Case, async: false
@@ -79,6 +80,7 @@ defmodule Wardmast.NodeAgent.PodChannel.BridgeLeakTest do
       ca: ca,
       bridge: bridge,
       primary: primary,
+      owners: [bridge, primary, listener, runs],
       port: BridgeListener.port(listener),
       client_opts: [:binary, active: false] ++ Kit.client_opts(files, "proxy", ca)
     }
@@ -86,23 +88,33 @@ defmodule Wardmast.NodeAgent.PodChannel.BridgeLeakTest do
 
   # ---- measuring ---------------------------------------------------------------------
 
-  defp snapshot do
+  # `owners` are the processes that would hold leaked per-connection state (the bridge, the
+  # primary's end, the listener, the run registry). Their own heaps are measured, not the
+  # VM-wide `:processes` total, which also moves with ssl's and other tests' processes.
+  defp snapshot(owners) do
     for pid <- Process.list(), do: :erlang.garbage_collect(pid)
     mem = :erlang.memory()
 
     %{
       procs: length(Process.list()),
-      processes: mem[:processes],
+      processes: owners |> Enum.map(&owner_memory/1) |> Enum.sum(),
       binary: mem[:binary],
       ets: mem[:ets]
     }
+  end
+
+  defp owner_memory(pid) do
+    case Process.info(pid, :memory) do
+      {:memory, bytes} -> bytes
+      nil -> 0
+    end
   end
 
   defp report(label, before_, after_) do
     if System.get_env("BRIDGE_LEAK_VERBOSE") do
       IO.puts(
         "#{label}: procs #{before_.procs} -> #{after_.procs}, " <>
-          "processes #{kib(before_.processes)} -> #{kib(after_.processes)} KiB, " <>
+          "owners #{kib(before_.processes)} -> #{kib(after_.processes)} KiB, " <>
           "binary #{kib(before_.binary)} -> #{kib(after_.binary)} KiB, " <>
           "ets #{kib(before_.ets)} -> #{kib(after_.ets)} KiB"
       )
@@ -149,7 +161,7 @@ defmodule Wardmast.NodeAgent.PodChannel.BridgeLeakTest do
     eventually(fn -> Bridge.info(ctx.bridge) == %{streams: [], held: 0, inflight: 0} end)
     eventually(fn -> length(Process.list()) <= baseline.procs end)
 
-    after_ = snapshot()
+    after_ = snapshot(ctx.owners)
     report(label, baseline, after_)
 
     assert Bridge.info(ctx.bridge) == %{streams: [], held: 0, inflight: 0}
@@ -160,7 +172,7 @@ defmodule Wardmast.NodeAgent.PodChannel.BridgeLeakTest do
     # 160+ connections of ~20 KiB each went through: a leak of even a kilobyte per
     # connection would be over this.
     assert after_.binary - baseline.binary < 512 * 1024
-    assert after_.processes - baseline.processes < 512 * 1024
+    assert after_.processes - baseline.processes < 256 * 1024
     assert after_.ets - baseline.ets < 256 * 1024
   end
 
@@ -168,7 +180,7 @@ defmodule Wardmast.NodeAgent.PodChannel.BridgeLeakTest do
 
   test "the pod sends, then closes", ctx do
     warm(ctx)
-    baseline = snapshot()
+    baseline = snapshot(ctx.owners)
 
     for _ <- 1..@cycles do
       {:ok, sock} = :ssl.connect(@loopback, ctx.port, ctx.client_opts, 5_000)
@@ -182,7 +194,7 @@ defmodule Wardmast.NodeAgent.PodChannel.BridgeLeakTest do
 
   test "the pod closes without sending a byte", ctx do
     warm(ctx)
-    baseline = snapshot()
+    baseline = snapshot(ctx.owners)
 
     for _ <- 1..@cycles do
       {:ok, sock} = :ssl.connect(@loopback, ctx.port, ctx.client_opts, 5_000)
@@ -195,7 +207,7 @@ defmodule Wardmast.NodeAgent.PodChannel.BridgeLeakTest do
 
   test "the primary resets the stream while the pod is connected", ctx do
     warm(ctx)
-    baseline = snapshot()
+    baseline = snapshot(ctx.owners)
 
     socks =
       for _ <- 1..@cycles do
@@ -217,7 +229,7 @@ defmodule Wardmast.NodeAgent.PodChannel.BridgeLeakTest do
 
   test "a refused handshake and a client that never speaks TLS", ctx do
     warm(ctx)
-    baseline = snapshot()
+    baseline = snapshot(ctx.owners)
 
     for _ <- 1..@cycles do
       # no client certificate: refused after the handshake
@@ -243,7 +255,7 @@ defmodule Wardmast.NodeAgent.PodChannel.BridgeLeakTest do
   test "connections held while the channel is down are dropped, not kept", ctx do
     warm(ctx)
     :ok = Bridge.detach(ctx.bridge)
-    baseline = snapshot()
+    baseline = snapshot(ctx.owners)
 
     socks =
       for _ <- 1..(@cycles + 10) do
