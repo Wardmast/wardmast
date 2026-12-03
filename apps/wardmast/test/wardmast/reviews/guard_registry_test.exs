@@ -127,6 +127,11 @@ defmodule Wardmast.Reviews.GuardRegistryTest do
        "has no node free (retry timer; no verdict, no round consumed, no escalation) — an " <>
        "operator placement choice, not a guard. A clone the forge cannot be reconciled with " <>
        "is a placement failure (`:remote_seed_failed`), reported as the round not starting"},
+    {Wardmast.Worker.ReviewGate, :fix_round_backend_gate, 2,
+     "bd-9bnjt2: a fix round whose provider the configured sandbox backend cannot run (an agy " <>
+       "implementer with no bwrap and no service-account key) is refused before the checkout " <>
+       "is touched, as `{:sandbox_backend, …}`; the dispatcher escalates it with the real " <>
+       "reason — a platform/config capability refusal, not a review/merge guard"},
     {Wardmast.Worker.ReviewGate, :launch_implementer_now, 3,
      "bd-bg87oz: hands `{:placement_held, …}` to the capacity hold — not a refusal of the work"},
     {Wardmast.Worker.ReviewGate, :redispatch_implementer, 2,
