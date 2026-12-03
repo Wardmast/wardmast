@@ -345,14 +345,9 @@ defmodule Wardmast.CrashReporting.Sanitizer do
   end
 
   defp hostname do
-    case :inet.gethostname() do
-      {:ok, charlist} ->
-        host = List.to_string(charlist)
-        if host in ["localhost", "127.0.0.1"], do: nil, else: host
-
-      _ ->
-        nil
-    end
+    {:ok, charlist} = :inet.gethostname()
+    host = List.to_string(charlist)
+    if host in ["localhost", "127.0.0.1"], do: nil, else: host
   end
 
   defp workspace_sensitive_strings do

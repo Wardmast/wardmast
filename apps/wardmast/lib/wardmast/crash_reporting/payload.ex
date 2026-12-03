@@ -78,7 +78,6 @@ defmodule Wardmast.CrashReporting.Payload do
         {:unix, :darwin} -> "macos"
         {:unix, name} -> Atom.to_string(name)
         {:win32, _} -> "windows"
-        {family, _} -> Atom.to_string(family)
       end
 
     arch =
