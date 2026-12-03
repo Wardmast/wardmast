@@ -21,6 +21,9 @@ config :ash,
   bulk_actions_default_to_errors?: true,
   transaction_rollback_on_error?: true,
   redact_sensitive_values_in_errors?: true,
+  # Deliberate behaviour change vs ash 3.31.3 (which counted graphemes, now
+  # `:mixed`): count min_length/max_length in codepoints, matching SQLite's
+  # length(). Values with multi-codepoint graphemes near a limit may be rejected.
   default_string_length_count: :codepoints
 
 config :spark,
