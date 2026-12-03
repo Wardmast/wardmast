@@ -106,7 +106,7 @@ defmodule Wardmast.NodeAgent.K8s.PodScripts do
   tee_pid=$!
   "$@" <&0 >"$fifo" 2>&1 &
   cmd_pid=$!
-  trap 'kill -TERM "$cmd_pid" 2>/dev/null || true' TERM INT
+  trap 'echo "arbiter entry: got a signal, forwarding SIGTERM to the command (pid $cmd_pid)" >&2; kill -TERM "$cmd_pid" 2>/dev/null || true' TERM INT
 
   # Bytes of the file the controller holds. It is the controller's word (`next` in the
   # reply) that moves it, in either direction: a restarted controller asks for a rewind.
@@ -148,6 +148,11 @@ defmodule Wardmast.NodeAgent.K8s.PodScripts do
 
   status=0
   wait "$cmd_pid" || status=$?
+  if [ "$status" -gt 128 ]; then
+    echo "arbiter entry: the command ended by signal $((status - 128)) (exit $status)" >&2
+  else
+    echo "arbiter entry: the command exited with status $status" >&2
+  fi
 
   # The tee ends with the command's last write; a background process of the command that
   # still holds the pipe open does not get to hold the run back.

@@ -181,6 +181,22 @@ defmodule Wardmast.NodeAgent.PodRuntimeHarness do
   """
   def shell, do: System.find_executable("dash") || System.find_executable("sh")
 
+  @doc """
+  Unsets every `ARB_*` variable this BEAM inherited (bd-1wb8k1). On a cluster pod the test
+  run is a child of the real worker, whose entry wrapper exported the pod's own `ARB_*`
+  (`ARB_EVENTS`, `ARB_EVENTS_DIR`, `ARB_RUN_DIR`, ...). A pod script spawned by a test with
+  only the keys the test lists would otherwise read the rest from the real pod and act on
+  its files. Put this first in the `env:` list, the test's own keys after it.
+  """
+  def scrub_pod_env do
+    for {"ARB_" <> _ = k, _} <- System.get_env(), do: {k, nil}
+  end
+
+  @doc "An `env:` list for `Port.open/2`: `nil` values unset the variable."
+  def port_env(env) do
+    for {k, v} <- env, do: {String.to_charlist(k), if(v, do: String.to_charlist(v), else: false)}
+  end
+
   @doc "The path of a script under `priv/k8s_pod`."
   def script(name), do: Path.join(Application.app_dir(:wardmast, "priv/k8s_pod"), name)
 end
