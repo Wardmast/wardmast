@@ -309,7 +309,10 @@ pub fn build_panic_payload(ctx: &PanicContext<'_>) -> Value {
     }
 
     let mut tags = Map::new();
-    tags.insert("schema_version".into(), Value::String(SCHEMA_VERSION.into()));
+    tags.insert(
+        "schema_version".into(),
+        Value::String(SCHEMA_VERSION.into()),
+    );
     tags.insert("install_id".into(), Value::String(ctx.install_id.into()));
     tags.insert("app_version".into(), Value::String(ctx.app_version.into()));
     tags.insert("os".into(), Value::String(std::env::consts::OS.into()));
@@ -326,23 +329,27 @@ pub fn build_panic_payload(ctx: &PanicContext<'_>) -> Value {
     enforce_max_body(Value::Object(root), MAX_BODY_BYTES)
 }
 
-fn enforce_max_body(mut payload: Value, max_bytes: usize) -> Value {
-    if serde_json::to_vec(&payload)
+fn body_fits(payload: &Value, max_bytes: usize) -> bool {
+    serde_json::to_vec(payload)
         .map(|b| b.len() <= max_bytes)
         .unwrap_or(false)
+}
+
+fn enforce_max_body(mut payload: Value, max_bytes: usize) -> Value {
+    if body_fits(&payload, max_bytes) {
+        return payload;
+    }
+    if let Some(Value::Array(bt)) = payload
+        .get_mut("error")
+        .and_then(Value::as_object_mut)
+        .and_then(|err| err.get_mut("backtrace"))
     {
+        bt.truncate(10);
+    }
+    if body_fits(&payload, max_bytes) {
         return payload;
     }
     if let Some(err) = payload.get_mut("error").and_then(Value::as_object_mut) {
-        if let Some(Value::Array(bt)) = err.get_mut("backtrace") {
-            bt.truncate(10);
-        }
-        if serde_json::to_vec(&payload)
-            .map(|b| b.len() <= max_bytes)
-            .unwrap_or(false)
-        {
-            return payload;
-        }
         err.remove("message");
     }
     payload
@@ -398,7 +405,14 @@ fn collect_sensitive_strings(extra: &[&str]) -> Vec<String> {
         .map(|s| s.trim().to_string())
         .filter(|s| s.len() >= 3)
         .collect();
-    for key in ["HOME", "USER", "USERNAME", "LOGNAME", "WARDMAST_DATA_HOME", "ARB_DATA_HOME"] {
+    for key in [
+        "HOME",
+        "USER",
+        "USERNAME",
+        "LOGNAME",
+        "WARDMAST_DATA_HOME",
+        "ARB_DATA_HOME",
+    ] {
         if let Ok(val) = std::env::var(key) {
             let trimmed = val.trim();
             if trimmed.len() >= 3 {
@@ -419,19 +433,8 @@ fn redact_message(raw: &str, secrets: &[String]) -> String {
         }
     }
     for prefix in [
-        "sk-ant-",
-        "sk-",
-        "ghp_",
-        "gho_",
-        "ghu_",
-        "ghs_",
-        "ghr_",
-        "AKIA",
-        "xoxb-",
-        "xoxp-",
-        "xoxa-",
-        "xoxr-",
-        "xoxs-",
+        "sk-ant-", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "AKIA", "xoxb-", "xoxp-",
+        "xoxa-", "xoxr-", "xoxs-",
     ] {
         out = redact_token_prefix(&out, prefix);
     }
@@ -472,9 +475,7 @@ fn redact_after_keyword(input: &str, keyword: &str) -> String {
         let after = &rest[ix + keyword.len()..];
         let tok_len = after
             .bytes()
-            .take_while(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'=')
-            })
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'='))
             .count();
         if tok_len >= 20 {
             out.push_str("[REDACTED]");
@@ -850,11 +851,7 @@ pub fn delete_unsent_reports(data_home: &Path) {
 /// - If not opted in (`enabled != true`): deletes all unsent reports and makes zero network calls.
 /// - If opted in and configured: sends with per-install rate limiting and bounded retries,
 ///   then removes files.
-pub fn flush_pending_with(
-    data_home: &Path,
-    config: &CrashConfig,
-    transport: &dyn CrashTransport,
-) {
+pub fn flush_pending_with(data_home: &Path, config: &CrashConfig, transport: &dyn CrashTransport) {
     if !config.is_configured() {
         return;
     }
@@ -1020,7 +1017,11 @@ mod tests {
 
     fn stub_http_server(
         responses: Vec<&'static str>,
-    ) -> (u16, Arc<Mutex<Vec<(String, String)>>>, thread::JoinHandle<()>) {
+    ) -> (
+        u16,
+        Arc<Mutex<Vec<(String, String)>>>,
+        thread::JoinHandle<()>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let captured = Arc::new(Mutex::new(Vec::new()));
@@ -1130,7 +1131,6 @@ mod tests {
     #[test]
     fn redacts_tokens_and_drops_unsafe_paths_repo_ticket_and_prompt() {
         let token = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
-        let home_path = "/home/alice/dev/secret-repo";
         let repo_name = "acme/secret-repo";
         let ticket_text = "Fix VIP payroll export";
         let prompt = "You are an autonomous worker";
@@ -1167,9 +1167,10 @@ mod tests {
         assert!(!encoded.contains(prompt));
         assert!(payload["error"].get("message").is_none());
         let frames = payload["error"]["backtrace"].as_array().unwrap();
-        assert!(frames
-            .iter()
-            .any(|f| f.as_str().unwrap().contains("desktop/shell-core/src/shell.rs:99")));
+        assert!(frames.iter().any(|f| f
+            .as_str()
+            .unwrap()
+            .contains("desktop/shell-core/src/shell.rs:99")));
 
         // Safe token-redacted message is retained with [REDACTED]
         let safe_msg = sanitize_message(
