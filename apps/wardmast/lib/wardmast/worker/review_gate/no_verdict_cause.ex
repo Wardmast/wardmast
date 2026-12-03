@@ -51,7 +51,8 @@ defmodule Wardmast.Worker.ReviewGate.NoVerdictCause do
           required(:lines) => [String.t()],
           required(:stop_reason) => StopReason.t() | nil,
           required(:elapsed_ms) => non_neg_integer() | nil,
-          required(:timeout_ms) => pos_integer() | nil
+          required(:timeout_ms) => pos_integer() | nil,
+          optional(:ended_by) => String.t() | nil
         }
 
   @doc "Classify a no-verdict pass exit. `lines` is the transcript, oldest first."
@@ -100,14 +101,28 @@ defmodule Wardmast.Worker.ReviewGate.NoVerdictCause do
   defp clean_exit(input) do
     case in_flight_call(input.lines) do
       nil ->
-        {:ended_without_verdict, "the reviewer exited without printing a VERDICT line (exit 0)"}
+        {:ended_without_verdict,
+         "the reviewer exited without printing a VERDICT line (#{status_text(input)})"}
 
       call ->
         {:exited_mid_tool_call,
-         "the reviewer session ended (exit 0) while a tool call was still in flight — " <>
-           "last call: `#{call}` — so no verdict was printed. The mechanism is not confirmed; " <>
-           "one possible cause is a command outliving the CLI's tool-call limit, or the " <>
-           "runner ending the CLI under the call"}
+         "the reviewer session ended (#{status_text(input)}) while a tool call was still " <>
+           "in flight — last call: `#{call}` — so no verdict was printed. " <>
+           ended_by_text(input)}
+    end
+  end
+
+  defp status_text(%{status: status}) when is_integer(status), do: "exit #{status}"
+  defp status_text(_input), do: "exit status unknown"
+
+  defp ended_by_text(input) do
+    case Map.get(input, :ended_by) do
+      who when is_binary(who) and who != "" ->
+        "Ended by: #{who}."
+
+      _ ->
+        "Who ended the CLI is not known; one possible cause is a command outliving the " <>
+          "CLI's tool-call limit, or the runner ending the CLI under the call"
     end
   end
 
