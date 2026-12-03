@@ -65,7 +65,7 @@ pattern — a JSON key, no migration required. Fast-forwarding a checkout a
 human may have open is powerful enough (even constrained to safe
 fast-forwards) that it should be an explicit per-workspace choice, not a
 silent behavior change for every existing workspace. See
-`ARBITER_OPERATOR.md` §6 (Freshness) for the operator-facing explanation and
+the coordinator field guide (`OPERATOR_FIELD_GUIDE.md` §6, Freshness) for the explanation and
 how to turn it on (`arb config set merge.auto_sync_primary true`).
 
 ### Repo-path resolution
