@@ -6,7 +6,7 @@ do not edit it by hand.
 
 | Package | Version | License(s) |
 | --- | --- | --- |
-| ash | 3.31.3 | MIT |
+| ash | 3.39.0 | MIT |
 | ash_cloak | 0.2.1 | MIT |
 | ash_paper_trail | 0.6.0 | MIT |
 | ash_phoenix | 2.3.24 | MIT |
@@ -70,7 +70,7 @@ do not edit it by hand.
 | rustler_precompiled | 0.9.0 | Apache-2.0 |
 | sobelow | 0.15.0 | Apache-2.0 |
 | sourceror | 1.12.2 | Apache-2.0 |
-| spark | 2.7.2 | MIT |
+| spark | 2.7.10 | MIT |
 | splode | 0.3.2 | MIT |
 | stream_data | 1.4.0 | Apache-2.0 |
 | tailwind | 0.4.1 | MIT |
