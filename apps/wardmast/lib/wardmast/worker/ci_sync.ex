@@ -122,12 +122,7 @@ defmodule Wardmast.Worker.CiSync do
     {ignore_jobs, ignore_stages, only} = ignored(workspace, repo)
 
     {skipped, culprits} =
-      Enum.split_with(failed, fn j ->
-        stage = String.downcase(to_string(Map.get(j, :stage) || ""))
-
-        Map.get(j, :name) in ignore_jobs or stage in ignore_stages or
-          (only != nil and stage != "" and stage not in only)
-      end)
+      Enum.split_with(failed, &ignored_job?(&1, ignore_jobs, ignore_stages, only))
 
     cond do
       culprits != [] -> {:red, culprits}
@@ -140,6 +135,13 @@ defmodule Wardmast.Worker.CiSync do
   end
 
   defp judge(_pipeline, _workspace, _repo), do: {:red, []}
+
+  defp ignored_job?(job, ignore_jobs, ignore_stages, only) do
+    stage = String.downcase(to_string(Map.get(job, :stage) || ""))
+
+    Map.get(job, :name) in ignore_jobs or stage in ignore_stages or
+      (only != nil and stage != "" and stage not in only)
+  end
 
   defp ignored(workspace, repo) do
     cfg = Mergers.merge_config(workspace, repo)
