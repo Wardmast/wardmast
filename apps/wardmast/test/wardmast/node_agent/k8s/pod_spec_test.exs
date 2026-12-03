@@ -809,6 +809,13 @@ defmodule Wardmast.NodeAgent.K8s.PodSpecTest do
       assert {"ARB_SNAPSHOT_INTERVAL_S", "300"} in env_pairs(snap)
     end
 
+    # bd-1gtdk3: the snapshotter retries the final upload for the pod's termination grace.
+    test "the snapshotter is told the pod's termination grace" do
+      pod = build!(run_spec())
+      grace = Integer.to_string(pod["spec"]["terminationGracePeriodSeconds"])
+      assert {"ARB_TERMINATION_GRACE_S", grace} in env_pairs(container(pod, "snapshotter"))
+    end
+
     test "the checkout interval from the spec drives the snapshot interval" do
       pod = build!(run_spec(%{"checkout" => %{"branch" => "feature/x", "interval_s" => 60}}))
       assert {"ARB_SNAPSHOT_INTERVAL_S", "60"} in env_pairs(container(pod, "snapshotter"))

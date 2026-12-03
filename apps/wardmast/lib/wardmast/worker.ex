@@ -219,6 +219,10 @@ defmodule Wardmast.Worker do
       # via snapshot/1; relevant fields (output_lines, exit_status) are
       # mirrored into meta for snapshot consumers.
       claude_sessions: %{},
+      # The node placement of a resume in flight (`start_resume_placement/2`): the helper
+      # process doing it, its monitor, a ref its report carries, and the resume to
+      # continue. Internal; nil unless a resume is being placed.
+      placing: nil,
       # bd-akp9ae: every value this run's sessions were told to redact (a git
       # token minted for the spawn, a credential the spawn env carried), kept
       # after the session itself is gone so the archived session JSONL is
@@ -3708,14 +3712,71 @@ defmodule Wardmast.Worker do
       when live_run?(run_state, waiting_on) do
     # bd-aje6fj: a backoff that expires mid-shutdown must not spawn a fresh
     # agent into a node that is going down — terminate/2 is on its way.
-    if node_stopping?() do
-      {:noreply, state}
-    else
-      case respawn_with_resume(state, session_id, fingerprint, session) do
-        {:ok, new_state} -> {:noreply, new_state}
-        {:error, _why} -> {:noreply, fail_stopped(state, session)}
-      end
+    cond do
+      node_stopping?() ->
+        {:noreply, state}
+
+      # Already being placed: this is a duplicate of the resume in flight.
+      state.placing != nil ->
+        {:noreply, state}
+
+      # A node run is placed again for the resume. That takes tens of seconds, so it
+      # happens in a helper; this process stays answerable (snapshot, stop) meanwhile.
+      Wardmast.Worker.ClaudeSession.needs_placement?(meta_spawn(state)) ->
+        {:noreply, begin_resume_placement(state, session_id, fingerprint, session)}
+
+      true ->
+        {:noreply, continue_resume(state, session_id, fingerprint, session)}
     end
+  end
+
+  # The helper's placement answered. The resume continues only if the run is still live; a
+  # run stopped or failed meanwhile releases what was placed for it.
+  def handle_info(
+        {:__resume_placed__, ref, result},
+        %State{placing: %{ref: ref, mon: mon, resume: {session_id, fp, session, build}}} = state
+      ) do
+    Process.demonitor(mon, [:flush])
+    state = %State{state | placing: nil}
+
+    cond do
+      not live_run?(state.state, state.waiting_on) or node_stopping?() ->
+        release_placed(result)
+        {:noreply, state}
+
+      match?({:ok, _}, result) ->
+        {:ok, placed} = result
+        {:noreply, continue_resume(state, session_id, fp, session, build, placed)}
+
+      true ->
+        {:error, why} = result
+
+        Logger.warning(
+          "Worker: resume placement for task=#{state.task_id} failed: #{inspect(why)}"
+        )
+
+        {:noreply, fail_stopped(state, session)}
+    end
+  end
+
+  def handle_info({:__resume_placed__, _ref, result}, %State{} = state) do
+    release_placed(result)
+    {:noreply, state}
+  end
+
+  def handle_info(
+        {:DOWN, mon, :process, _pid, reason},
+        %State{placing: %{mon: mon, resume: {_sid, _fp, session, _build}}} = state
+      ) do
+    Logger.warning(
+      "Worker: resume placement for task=#{state.task_id} crashed: #{inspect(reason)}"
+    )
+
+    state = %State{state | placing: nil}
+
+    if live_run?(state.state, state.waiting_on),
+      do: {:noreply, fail_stopped(state, session)},
+      else: {:noreply, state}
   end
 
   def handle_info({:__resume_continuation__, _session_id, _fp, _session}, %State{} = state) do
@@ -7423,9 +7484,83 @@ defmodule Wardmast.Worker do
   # `--resume <session_id>` and does NOT persist the resume argv onto
   # :claude_spawn — each resume rebuilds from the pristine spawn args + the
   # latest session id, so we never stack multiple `--resume` flags.
-  defp respawn_with_resume(%State{meta: meta} = state, session_id, fingerprint, session) do
-    spawn_args = meta && Map.get(meta, :claude_spawn)
+  defp meta_spawn(%State{meta: meta}), do: meta && Map.get(meta, :claude_spawn)
 
+  # Open the resume's port (the run was placed already if `placed` is given), or fail the
+  # run as stopped. `build` is `build_resume/3`'s result.
+  defp continue_resume(
+         %State{} = state,
+         session_id,
+         fingerprint,
+         session,
+         build \\ nil,
+         placed \\ nil
+       ) do
+    build = build || build_resume(state, session_id, session)
+
+    case respawn_with_resume(state, session_id, fingerprint, session, build, placed) do
+      {:ok, new_state} -> new_state
+      {:error, _why} -> fail_stopped(state, session)
+    end
+  end
+
+  # A resume needing a node placement: build the resume argv first (the node's command and
+  # transcript seed come from it), then place with it in a helper.
+  defp begin_resume_placement(%State{} = state, session_id, fingerprint, session) do
+    case build_resume(state, session_id, session) do
+      {:ok, %{new_args: new_args}} = build ->
+        start_resume_placement(state, new_args, {session_id, fingerprint, session, build})
+
+      {:error, _why} ->
+        fail_stopped(state, session)
+    end
+  end
+
+  # Place the resume's run on its node in a helper process, never in this one: placement
+  # is slow, and a callback that waits on it blocks every call into this worker (its
+  # snapshot, the worker list, a stop) for as long. The helper is monitored, not linked;
+  # it reports `{:__resume_placed__, ref, result}`, and `terminate/2` ends it.
+  defp start_resume_placement(%State{} = state, new_args, resume) do
+    owner = self()
+    ref = make_ref()
+
+    {pid, mon} =
+      spawn_monitor(fn ->
+        result =
+          try do
+            Wardmast.Worker.ClaudeSession.place_reopen(new_args, owner)
+          catch
+            kind, reason -> {:error, {:placement_crashed, {kind, reason}}}
+          end
+
+        send(owner, {:__resume_placed__, ref, result})
+      end)
+
+    %State{state | placing: %{ref: ref, pid: pid, mon: mon, resume: resume}}
+  end
+
+  # A handle placed for a resume that will not use it.
+  defp release_placed({:ok, %{remote: %{prepared: {:remote, _} = handle}}}),
+    do: release_remote(handle)
+
+  defp release_placed(_result), do: :ok
+
+  # Ends a resume placement still in flight as this worker goes away.
+  defp cancel_resume_placement(%State{placing: %{pid: pid, mon: mon}} = state) do
+    Process.demonitor(mon, [:flush])
+    Process.exit(pid, :kill)
+
+    with %{remote: %{node: node, run_id: run_id}} <- meta_spawn(state) do
+      Wardmast.Worker.Executor.Node.cancel_placement(node, run_id)
+    end
+
+    :ok
+  end
+
+  defp cancel_resume_placement(_state), do: :ok
+
+  # The resume's argv from the pristine spawn args + the latest session id.
+  defp build_resume(%State{meta: meta} = state, session_id, session) do
     {provider, model} = respawn_routing(state)
 
     prompt =
@@ -7435,9 +7570,29 @@ defmodule Wardmast.Worker do
         reviewer: (meta || %{})[:role] == :reviewer
       )
 
-    with %{} = port_args <- spawn_args || :no_spawn_args,
-         {:ok, new_args} <- inject_resume_argv(port_args, session_id, prompt, provider),
-         {:ok, port, scope} <- safe_open_port(new_args, state.task_id) do
+    with %{} = port_args <- meta_spawn(state) || :no_spawn_args,
+         {:ok, new_args} <- inject_resume_argv(port_args, session_id, prompt, provider) do
+      {:ok, %{new_args: new_args, prompt: prompt, provider: provider, model: model}}
+    else
+      :no_spawn_args -> {:error, :no_spawn_args}
+      {:error, _} = err -> err
+      other -> {:error, {:unexpected, other}}
+    end
+  end
+
+  # `placed` is `new_args` with its node run placed (`place_reopen/2`); it is opened instead
+  # of `new_args` and never written into `meta.claude_spawn`.
+  defp respawn_with_resume(
+         %State{meta: meta} = state,
+         session_id,
+         fingerprint,
+         _session,
+         build,
+         placed
+       ) do
+    with {:ok, %{new_args: new_args, prompt: prompt, provider: provider, model: model}} <-
+           build,
+         {:ok, port, scope} <- safe_open_port(placed || new_args, state.task_id) do
       next_attempts = ((meta && Map.get(meta, :resume_attempts)) || 0) + 1
 
       Logger.info(
@@ -7492,7 +7647,6 @@ defmodule Wardmast.Worker do
          scope
        )}
     else
-      :no_spawn_args -> {:error, :no_spawn_args}
       {:error, _} = err -> err
       other -> {:error, {:unexpected, other}}
     end
@@ -10675,6 +10829,8 @@ defmodule Wardmast.Worker do
 
   @impl true
   def terminate(reason, %State{} = state) do
+    cancel_resume_placement(state)
+
     # bd-bmmj4w: kill any still-live agent FIRST, on every teardown path — not
     # just the failure path (`fail_now/2`). Erlang does not reap a
     # `:spawn_executable` port's OS process when its owner dies, so without
