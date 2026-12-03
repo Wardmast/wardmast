@@ -19,6 +19,7 @@ defmodule Wardmast.Tasks.BulkRead do
   require Ash.Query
 
   alias Wardmast.Tasks.Dependency
+  alias Wardmast.Tasks.IdChunks
   alias Wardmast.Tasks.Issue
 
   @gating [:parent_of, :depends_on, :blocks]
@@ -54,9 +55,15 @@ defmodule Wardmast.Tasks.BulkRead do
     ids = Enum.map(issues, & &1.id)
 
     deps =
-      Dependency
-      |> Ash.Query.filter(type in ^@gating and (from_issue_id in ^ids or to_issue_id in ^ids))
-      |> Ash.read!()
+      ids
+      |> IdChunks.flat_map(fn chunk ->
+        Dependency
+        |> Ash.Query.filter(
+          type in ^@gating and (from_issue_id in ^chunk or to_issue_id in ^chunk)
+        )
+        |> Ash.read!()
+      end)
+      |> Enum.uniq_by(& &1.id)
 
     base = Map.new(ids, &{&1, %{parent_id: nil, depends_on: [], blocks: []}})
 
@@ -132,7 +139,12 @@ defmodule Wardmast.Tasks.BulkRead do
   @spec fetch_many([String.t()], (Issue.t() -> boolean())) :: {[Issue.t()], [String.t()]}
   def fetch_many(ids, keep? \\ fn _ -> true end) do
     ids = Enum.uniq(ids)
-    found = Issue |> Ash.Query.filter(id in ^ids) |> Ash.read!() |> Enum.filter(keep?)
+
+    found =
+      ids
+      |> IdChunks.flat_map(fn chunk -> Issue |> Ash.Query.filter(id in ^chunk) |> Ash.read!() end)
+      |> Enum.filter(keep?)
+
     by_id = Map.new(found, &{&1.id, &1})
 
     {for(id <- ids, is_map_key(by_id, id), do: by_id[id]),

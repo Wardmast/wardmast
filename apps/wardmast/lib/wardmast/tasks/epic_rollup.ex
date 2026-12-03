@@ -376,17 +376,13 @@ defmodule Wardmast.Tasks.EpicRollup do
   defp blocker_issues([]), do: %{}
 
   defp blocker_issues(ids) do
-    Issue
-    |> Ash.Query.filter(id in ^ids)
-    |> Ash.Query.select([
-      :id,
-      :state,
-      :issue_type,
-      :merger_status,
-      :updated_at,
-      :created_at
-    ])
-    |> Ash.read!()
+    ids
+    |> Wardmast.Tasks.IdChunks.flat_map(fn chunk ->
+      Issue
+      |> Ash.Query.filter(id in ^chunk)
+      |> Ash.Query.select([:id, :state, :issue_type, :merger_status, :updated_at, :created_at])
+      |> Ash.read!()
+    end)
     |> Map.new(&{&1.id, &1})
   end
 
@@ -442,9 +438,13 @@ defmodule Wardmast.Tasks.EpicRollup do
   defp gating_pairs(ids, open_children) do
     gating = DependencyGraph.gating_types()
 
-    Dependency
-    |> Ash.Query.filter(type in ^gating and (from_issue_id in ^ids or to_issue_id in ^ids))
-    |> Ash.read!()
+    ids
+    |> Wardmast.Tasks.IdChunks.flat_map(fn chunk ->
+      Dependency
+      |> Ash.Query.filter(type in ^gating and (from_issue_id in ^chunk or to_issue_id in ^chunk))
+      |> Ash.read!()
+    end)
+    |> Enum.uniq_by(& &1.id)
     |> Enum.flat_map(fn
       %{type: :depends_on} = dep -> [{dep.from_issue_id, dep.to_issue_id}]
       %{type: :blocks} = dep -> [{dep.to_issue_id, dep.from_issue_id}]
@@ -460,10 +460,10 @@ defmodule Wardmast.Tasks.EpicRollup do
   defp satisfied_ids(ids) do
     ids = Enum.uniq(ids)
 
-    Issue
-    |> Ash.Query.filter(id in ^ids)
-    |> Ash.Query.select([:id, :state])
-    |> Ash.read!()
+    ids
+    |> Wardmast.Tasks.IdChunks.flat_map(fn chunk ->
+      Issue |> Ash.Query.filter(id in ^chunk) |> Ash.Query.select([:id, :state]) |> Ash.read!()
+    end)
     |> Enum.filter(&Lifecycle.blocker_satisfied?/1)
     |> MapSet.new(& &1.id)
   end
