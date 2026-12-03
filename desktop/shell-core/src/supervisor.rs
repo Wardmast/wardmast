@@ -29,6 +29,7 @@ use crate::http;
 use crate::port::pick_port;
 use crate::release_lock::{self, LaunchLock, Record};
 use crate::systemd;
+use crate::update_hold;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
@@ -291,7 +292,14 @@ impl Release {
         port: u16,
         extra_env: &[(String, String)],
     ) -> std::io::Result<Release> {
-        let mut cmd = Command::new(&config.release.program);
+        // An update may have installed a newer release under `<data home>/current`
+        // since the shell started; pick again on every spawn so a restart lands on it
+        // (and a rollback on the prior one) without restarting the shell.
+        let program = crate::active_release::resolve_program(
+            &config.release.program,
+            config.data_home.as_deref(),
+        );
+        let mut cmd = Command::new(program);
         cmd.args(&config.release.args)
             .envs(config.release.env.iter().map(|(k, v)| (k, v)))
             .envs(extra_env.iter().map(|(k, v)| (k, v)))
@@ -500,6 +508,17 @@ fn claim(config: &Config, shared: &Shared, rx: &Receiver<Cmd>) -> Claim {
     let Some(home) = config.data_home.as_deref() else {
         return Claim::Fresh(None);
     };
+
+    // An in-app update that is restoring the database (a rollback) asks the shell
+    // not to launch until it is done; see `update_hold`. Waited out before the launch
+    // lock is taken, and a Stop stays answerable.
+    while update_hold::active(home) {
+        match rx.recv_timeout(config.poll_interval) {
+            Ok(Cmd::Stop(reply)) => return Claim::Stop(reply),
+            Ok(Cmd::Retry) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Claim::Stop(mpsc::channel().0),
+        }
+    }
 
     // Wait for any other shell's launch decision; a Stop must stay answerable.
     let lock = loop {

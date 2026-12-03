@@ -225,7 +225,26 @@ fn main() {
     // Adopt-or-refuse an orphaned release instead of starting a second server
     // on the same database (docs/desktop-shell.md, "Orphaned release").
     config.data_home = arbiter_shell_core::release_lock::resolve_data_home();
-    config.expected_version = arbiter_shell_core::release_lock::bundled_version(&release_dir);
+    // The release that will actually run: an in-app update's `<data home>/current`
+    // when it is at least as new as the bundle, else the bundle itself.
+    let active_dir =
+        arbiter_shell_core::active_release::pick(&release_dir, config.data_home.as_deref());
+    config.expected_version = arbiter_shell_core::release_lock::bundled_version(&active_dir);
+    // Tell the in-app updater how this app was installed (it only updates an
+    // AppImage or macOS app in place; a .deb is apt's).
+    if let Some(home) = config.data_home.as_deref() {
+        let exe = std::env::current_exe().ok();
+        let kind = arbiter_shell_core::install_kind::detect(
+            cfg!(target_os = "macos"),
+            std::env::var_os("APPIMAGE").as_deref(),
+            exe.as_deref(),
+        );
+        if let Err(e) =
+            arbiter_shell_core::install_kind::write(home, kind, exe.as_deref(), &release_dir)
+        {
+            eprintln!("arbiter-shell: could not record the install kind: {e}");
+        }
+    }
     let cred_data_dir = config
         .data_home
         .clone()
