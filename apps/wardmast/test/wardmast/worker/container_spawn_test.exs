@@ -118,6 +118,14 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
 
   defp mounts(argv), do: for(["-v", spec] <- Enum.chunk_every(argv, 2, 1), do: spec)
 
+  # A clean linked worktree (layout A) on `branch`, its work committed and pushed.
+  defp linked_worktree(ctx, branch) do
+    {:ok, linked} = Wardmast.Worker.Worktree.create(ctx.checkout, branch, "main")
+    head = GitFixture.commit!(linked, %{"lib/gemini.ex" => "work\n"}, "gemini work")
+    GitFixture.git!(linked, ["push", "-q", "origin", branch])
+    {linked, head}
+  end
+
   describe "prepare/1 provenance (SI3)" do
     test "the request carries the image, the CLI set and the provider CLI's label version", ctx do
       assert {:ok, request} = ContainerSpawn.prepare(ctx.opts)
@@ -811,6 +819,75 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
 
       assert {:error, {:not_a_private_clone, _, _}} =
                ContainerSpawn.prepare(Keyword.put(ctx.opts, :worktree_path, ctx.checkout))
+    end
+
+    # A local Gemini implementer leaves a linked worktree; a fix, conflict or CI
+    # pass routed to a container reaches `prepare/1` with it.
+    test "converts a clean, pushed linked worktree to a private clone and spawns", ctx do
+      {linked, head} = linked_worktree(ctx, "feature/bd-linked-fix")
+      opts = Keyword.put(ctx.opts, :worktree_path, linked)
+
+      assert {:ok, request} = ContainerSpawn.prepare(opts)
+
+      assert PrivateClone.clone?(linked)
+      assert GitFixture.git!(linked, ["rev-parse", "HEAD"]) == head
+
+      assert GitFixture.git!(linked, ["rev-parse", "--abbrev-ref", "HEAD"]) ==
+               "feature/bd-linked-fix"
+
+      assert PrivateClone.verify(linked) == :ok
+      assert request.mounts[:worktree] == linked
+      assert request.mounts[:git_dir] == Path.join(linked, ".git")
+    end
+
+    test "a container is never given a linked worktree's mounts", ctx do
+      {linked, _head} = linked_worktree(ctx, "feature/bd-linked-mounts")
+      common = Path.join(ctx.checkout, ".git")
+      opts = Keyword.put(ctx.opts, :worktree_path, linked)
+
+      assert {:ok, request} = ContainerSpawn.prepare(opts)
+
+      # Only the clone's own `.git` and the main repo's objects, never the main
+      # repo's common dir or its `worktrees/` admin entry.
+      assert request.mounts[:git_dir] == Path.join(linked, ".git")
+      assert request.mounts[:objects] == Path.join(common, "objects")
+
+      mounted = [request.mounts[:worktree], request.mounts[:git_dir], request.mounts[:objects]]
+      refute common in mounted
+      refute Enum.any?(mounted, &String.contains?(&1, ".git/worktrees"))
+      refute Enum.any?(request.mounts[:readonly_paths], &String.contains?(&1, ".git/worktrees"))
+      assert {:ok, %File.Stat{type: :directory}} = File.lstat(Path.join(linked, ".git"))
+    end
+
+    test "a dirty linked worktree is refused and left byte-for-byte untouched", ctx do
+      {linked, _head} = linked_worktree(ctx, "feature/bd-linked-dirty")
+      File.write!(Path.join(linked, "README.md"), "dirty\n")
+      before = File.read!(Path.join(linked, ".git"))
+      opts = Keyword.put(ctx.opts, :worktree_path, linked)
+
+      assert {:error,
+              {:not_a_private_clone, ^linked,
+               {:linked_worktree_not_converted, :uncommitted_changes}}} =
+               ContainerSpawn.prepare(opts)
+
+      assert File.read!(Path.join(linked, "README.md")) == "dirty\n"
+      assert File.read!(Path.join(linked, ".git")) == before
+      refute PrivateClone.clone?(linked)
+    end
+
+    test "a linked worktree whose HEAD is not on the remote is refused and untouched", ctx do
+      {linked, _head} = linked_worktree(ctx, "feature/bd-linked-unpushed")
+      GitFixture.commit!(linked, %{"local.txt" => "unpushed\n"}, "local only")
+      local_head = GitFixture.git!(linked, ["rev-parse", "HEAD"])
+      opts = Keyword.put(ctx.opts, :worktree_path, linked)
+
+      assert {:error,
+              {:not_a_private_clone, ^linked, {:linked_worktree_not_converted, :head_not_pushed}}} =
+               ContainerSpawn.prepare(opts)
+
+      assert File.regular?(Path.join(linked, ".git"))
+      assert File.read!(Path.join(linked, "local.txt")) == "unpushed\n"
+      assert GitFixture.git!(linked, ["rev-parse", "HEAD"]) == local_head
     end
 
     test "refuses a policy that is not podman", ctx do
@@ -1655,6 +1732,52 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
                    security: podman_policy()
                  ] ++ Keyword.take(ctx.opts, [:image, :egress] ++ CliSetFixture.keys())
                )
+    end
+
+    # The conflict-resolve and red-CI passes of the ReviewGate start their implementer
+    # through this same entry, so what a fix round gets, they get.
+    for pass <- [:conflict, :ci, :revise] do
+      test "a #{pass} pass on a dirty linked worktree fails the start and touches nothing",
+           ctx do
+        {linked, _head} = linked_worktree(ctx, "feature/bd-pass-#{unquote(pass)}")
+        File.write!(Path.join(linked, "README.md"), "wip\n")
+
+        {:ok, pid} =
+          Worker.start(
+            task_id: "bd-p7pass-#{System.unique_integer([:positive])}",
+            repo: "arbiter",
+            meta: %{role: :implementer, revise_source: unquote(pass)}
+          )
+
+        on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid, :normal) end)
+
+        assert {:error,
+                {:not_a_private_clone, ^linked,
+                 {:linked_worktree_not_converted, :uncommitted_changes}}} =
+                 ClaudeSession.start(
+                   [
+                     owner: pid,
+                     worktree_path: linked,
+                     command: ["sh", "-c", "echo should-not-run"],
+                     security: podman_policy()
+                   ] ++ Keyword.take(ctx.opts, [:image, :egress] ++ CliSetFixture.keys())
+                 )
+
+        assert File.regular?(Path.join(linked, ".git"))
+        assert File.read!(Path.join(linked, "README.md")) == "wip\n"
+      end
+
+      test "a #{pass} pass on a clean, pushed linked worktree is given a private clone", ctx do
+        {linked, head} = linked_worktree(ctx, "feature/bd-pass-ok-#{unquote(pass)}")
+
+        # Every pass's spawn goes through `prepare/1`, the step that takes the
+        # worktree: the same conversion a fix round gets.
+        assert {:ok, _request} =
+                 ContainerSpawn.prepare(Keyword.put(ctx.opts, :worktree_path, linked))
+
+        assert PrivateClone.clone?(linked)
+        assert GitFixture.git!(linked, ["rev-parse", "HEAD"]) == head
+      end
     end
 
     test "a bwrap policy leaves the spawn exactly as it was", ctx do

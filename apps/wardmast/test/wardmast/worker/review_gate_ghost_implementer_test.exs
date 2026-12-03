@@ -129,6 +129,51 @@ defmodule Wardmast.Worker.ReviewGateGhostImplementerTest do
     assert Worker.whereis(rig.task.id <> "#review#impl1") == nil
   end
 
+  # bd-9bnw16: an implementer that could not be spawned (a Gemini implementer's linked
+  # worktree refused by a container) is parked as exactly that. No reviewer ran, so the
+  # escalation must not claim the reviewer produced no VERDICT line.
+  test "an implementer that could not be spawned is parked as such, not as a missing verdict",
+       ctx do
+    Wardmast.Test.StubFixRoundDispatcher.reset()
+    rig = rig(ctx, "feature/rg-4")
+
+    git!(["checkout", "-q", "main"], ctx.repo)
+    File.write!(Path.join(ctx.repo, "feature.txt"), "main work\n")
+    git!(["add", "feature.txt"], ctx.repo)
+    git!(["commit", "-q", "-m", "main change"], ctx.repo)
+    git!(["push", "-q", "origin", "main"], ctx.repo)
+
+    refused =
+      {:worker_session_failed,
+       {:not_a_private_clone, "/wt", {:linked_worktree_not_converted, :uncommitted_changes}}}
+
+    capture_log(fn ->
+      gate =
+        start_gate(rig, ctx,
+          session_start: fn _opts -> {:error, refused} end,
+          fix_refusal_max_retries: 0
+        )
+
+      ref = Process.monitor(gate)
+      assert_receive {:DOWN, ^ref, :process, ^gate, _}, Wardmast.Test.Timing.scale(15_000)
+    end)
+
+    issue = Ash.get!(Issue, rig.task.id)
+    assert issue.attention_cause == :implementer_unstartable
+
+    assert [escalation] =
+             "admiral"
+             |> Wardmast.Messages.Message.inbox(workspace_id: ctx.ws.id)
+             |> Enum.filter(&(&1.directive_ref == rig.task.id))
+
+    text = escalation.subject <> "\n" <> escalation.body
+    assert text =~ "implementer"
+    assert text =~ "could not be spawned"
+    assert text =~ "linked_worktree_not_converted"
+    refute text =~ "no parseable VERDICT"
+    refute String.downcase(text) =~ "inconclusive"
+  end
+
   defp runs_for(task_id) do
     Run |> Ash.Query.filter(task_id == ^task_id) |> Ash.read!()
   end

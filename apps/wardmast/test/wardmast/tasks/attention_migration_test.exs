@@ -100,7 +100,12 @@ defmodule Wardmast.Tasks.AttentionMigrationTest do
     end
 
     test "every reason ReviewPark knows is carried over", %{migration: m} do
-      reasons = Enum.map(Wardmast.Tasks.ReviewPark.park_reasons(), &Atom.to_string/1)
+      # A reason added after this backfill ran never lived in the legacy
+      # `review_park_reason` column it reads (bd-9bnw16: `implementer_unstartable`).
+      reasons =
+        (Wardmast.Tasks.ReviewPark.park_reasons() -- [:implementer_unstartable])
+        |> Enum.map(&Atom.to_string/1)
+
       for r <- reasons, do: seed_issue("t-#{r}", r, @parked)
       migrate!(m)
 

@@ -438,6 +438,36 @@ defmodule Wardmast.Screenshots.CaptureTest do
       assert recorded(dir)["failure"]["server_log"] =~ "host probe unavailable"
     end
 
+    test "a transport failure whose host probe finds the socket closed is an unstable server (boot_failed)",
+         %{tmp_dir: dir} do
+      plan = write_plan!(dir, [%{"id" => "home", "path" => "/"}])
+
+      ctx = %{
+        shoot_error: {:shot, "page.goto: net::ERR_EMPTY_RESPONSE at http://127.0.0.1:1/"},
+        diagnoses: %{"before" => "host probe GET / through the sandbox relay: socket closed"}
+      }
+
+      assert {:error, failure} = run(dir, plan, ctx)
+      assert failure.code == :boot_failed
+      assert failure.message =~ "binding the port"
+      assert failure.server_log =~ "socket closed"
+    end
+
+    test "a later shot's transport failure stays shot_failed (only the first navigation is unstable)",
+         %{tmp_dir: dir} do
+      plan =
+        write_plan!(dir, [%{"id" => "home", "path" => "/"}, %{"id" => "two", "path" => "/two"}])
+
+      ctx = %{
+        routes: %{"before" => %{"/" => 200}, "after" => %{"/" => 200}},
+        shoot_error_on: {"/two", {:shot, "page.goto: net::ERR_EMPTY_RESPONSE at http://x/two"}},
+        diagnoses: %{"before" => "host probe GET / through the sandbox relay: socket closed"}
+      }
+
+      assert {:error, failure} = run(dir, plan, ctx)
+      assert failure.code == :shot_failed
+    end
+
     test "a failure that is not a transport error is not probed", %{tmp_dir: dir} do
       plan = write_plan!(dir, [%{"id" => "home", "path" => "/"}])
       ctx = %{shoot_error: {:shot, "selector #edit not found"}}

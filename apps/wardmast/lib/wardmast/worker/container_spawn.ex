@@ -344,7 +344,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
          :ok <- host_ready(),
          :ok <- no_ssh_agent(Keyword.get(opts, :projection)),
          {:ok, worktree} <- fetch_worktree(opts),
-         {:ok, mounts} <- clone_mounts(worktree),
+         {:ok, mounts} <- clone_mounts(worktree, opts),
          {:ok, tmp_dir} <- fetch_tmp_dir(opts),
          {:ok, agy_key} <- agy_credential(provider, opts),
          {:ok, research_dir} <- stage_research(opts, tmp_dir),
@@ -549,11 +549,48 @@ defmodule Wardmast.Worker.ContainerSpawn do
   end
 
   # A container is only ever handed the layout `PrivateClone.create/3` built; a
-  # linked worktree (layout A) or a shared checkout is refused, never mounted.
-  defp clone_mounts(worktree) do
-    case PrivateClone.mounts(worktree) do
-      {:ok, mounts} -> {:ok, mounts}
-      {:error, reason} -> {:error, {:not_a_private_clone, worktree, reason}}
+  # linked worktree (layout A) or a shared checkout is never mounted.
+  #
+  # A linked worktree is what a local run (a Gemini implementer) leaves behind, and
+  # a fix, conflict or CI pass routed to a container reaches here with it. When it
+  # is clean and its HEAD is pushed it is rebuilt as a private clone of the same
+  # branch and head first (`Worktree.convert_linked_to_clone/2`). Anything else is
+  # refused with the real reason and left exactly as it was.
+  defp clone_mounts(worktree, opts) do
+    with :ok <- ensure_private_clone(worktree, opts) do
+      case PrivateClone.mounts(worktree) do
+        {:ok, mounts} -> {:ok, mounts}
+        {:error, reason} -> {:error, {:not_a_private_clone, worktree, reason}}
+      end
+    end
+  end
+
+  defp ensure_private_clone(worktree, opts) do
+    if PrivateClone.clone?(worktree) do
+      :ok
+    else
+      workspace = Keyword.get(opts, :workspace)
+      repo = Keyword.get(opts, :repo)
+
+      convert_opts = [
+        base: Mergers.base_branch(workspace, repo) || "main",
+        seed_paths: SeedPaths.resolve(workspace, repo)
+      ]
+
+      case Worktree.convert_linked_to_clone(worktree, convert_opts) do
+        {:ok, _path} ->
+          :ok
+
+        # Not a linked worktree at all: `PrivateClone.mounts/1` names what it is.
+        {:error, {:linked_worktree_not_converted, _, :not_a_linked_worktree}} ->
+          :ok
+
+        {:error, {:linked_worktree_not_converted, _, why}} ->
+          {:error, {:not_a_private_clone, worktree, {:linked_worktree_not_converted, why}}}
+
+        {:error, reason} ->
+          {:error, {:not_a_private_clone, worktree, {:linked_worktree_not_converted, reason}}}
+      end
     end
   end
 

@@ -21,7 +21,7 @@ use arbiter_shell_core::credentials;
 use arbiter_shell_core::quit::{LiveWork, QuitPrompt};
 use arbiter_shell_core::shell::{CloseAction, ExitAction, QuitOutcome, Shell};
 use arbiter_shell_core::single_instance::{self, Acquired};
-use arbiter_shell_core::supervisor::{Config, ReleaseSpec, State, StopOutcome};
+use arbiter_shell_core::supervisor::{Config, CredentialCheck, ReleaseSpec, State, StopOutcome};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::exit;
@@ -65,17 +65,6 @@ fn config() -> Config {
             exit(2);
         }
     };
-    // PKG 9: with SHELL_KEYCHAIN=1 the shell generates the Cloak key and
-    // SECRET_KEY_BASE on first run, stores them in the OS keychain and hands the
-    // release refs only. Off by default so the lifecycle tests need no keychain.
-    let mut release = release;
-    if env("SHELL_KEYCHAIN").as_deref() == Some("1") {
-        release.env.extend(credentials::prepare(
-            &credentials::OsStore::new(),
-            &credentials::default_data_dir(),
-            &credentials::os_random,
-        ));
-    }
     let mut c = Config::new(release);
     if let Some(p) = env("SHELL_PREFERRED_PORT").and_then(|v| v.parse().ok()) {
         c.preferred_port = p;
@@ -84,6 +73,26 @@ fn config() -> Config {
     // uses `release_lock::resolve_data_home()`; smoke runs must not touch the
     // real one).
     c.data_home = env("SHELL_DATA_HOME").map(PathBuf::from);
+    // PKG 9: with SHELL_KEYCHAIN=1 the shell generates the Cloak key and
+    // SECRET_KEY_BASE on first run, stores them in the OS keychain and hands the
+    // release refs only. Off by default so the lifecycle tests need no keychain.
+    if env("SHELL_KEYCHAIN").as_deref() == Some("1") {
+        let cred_data_dir = c
+            .data_home
+            .clone()
+            .unwrap_or_else(credentials::default_data_dir);
+        c.prepare_credentials = Some(CredentialCheck(Arc::new(move || {
+            credentials::prepare_checked(
+                &credentials::OsStore::new(),
+                &cred_data_dir,
+                &credentials::os_random,
+            )
+            .map_err(|e| {
+                eprintln!("arbiter-shell: {e}");
+                e.to_string()
+            })
+        })));
+    }
     c.expected_version = env("SHELL_EXPECTED_VERSION").or_else(|| {
         env("SHELL_RELEASE_DIR").and_then(|d| {
             arbiter_shell_core::release_lock::bundled_version(std::path::Path::new(&d))

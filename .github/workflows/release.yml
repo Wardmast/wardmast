@@ -637,6 +637,136 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # Linux x86_64 desktop packages (bd-a8ygv2, PKG 22, docs/desktop-shell.md):
+  # the Tauri shell with the Linux x86_64 OTP release from `build` bundled
+  # inside, packaged as Arbiter-<version>-linux-x86_64.deb and
+  # Arbiter-<version>-linux-x86_64.AppImage (each with a .sha256) and attached
+  # to the same GitHub Release.
+  #
+  # Built on ubuntu-22.04 (glibc 2.35 + webkit2gtk-4.1 floor) with NO_STRIP=true
+  # for linuxdeploy. Both artifacts are smoke-tested before publishing (the
+  # extracted .deb with release/ chmod'd read-only, and the AppImage directly).
+  #
+  # Like desktop-macos, nothing needs this job: a failure turns the run red but
+  # never blocks or removes the server tarball, container images or macOS builds.
+  desktop-linux:
+    name: Desktop app (Linux x86_64 .deb & AppImage)
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+
+    permissions:
+      contents: write
+
+    env:
+      RUST_VERSION: "1.91.0"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the webview and AppImage toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev \
+            xvfb xauth file libfuse2 libsecret-tools
+
+      - name: Select the pinned Rust toolchain
+        run: |
+          rustup toolchain install "${RUST_VERSION}" --profile minimal
+          rustup default "${RUST_VERSION}"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/src-tauri/target
+          key: desktop-tauri-release-linux-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+
+      - name: Fetch the linux x86_64 release published by build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/release"
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --pattern "arbiter-${TAG}-linux.tar.gz*" --dir "${RUNNER_TEMP}/release"
+          (cd "${RUNNER_TEMP}/release" && sha256sum -c "arbiter-${TAG}-linux.tar.gz.sha256")
+          echo "RELEASE_TARBALL=${RUNNER_TEMP}/release/arbiter-${TAG}-linux.tar.gz" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Stage the release for bundling
+        run: desktop/scripts/stage-release.sh "${RELEASE_TARBALL}"
+
+      - name: Build the .deb and AppImage
+        working-directory: desktop/src-tauri
+        env:
+          NO_STRIP: "true"
+        run: |
+          python3 - "${APP_VERSION}" <<'PY'
+          import json, sys
+          conf = json.load(open("tauri.release.conf.json"))
+          conf["version"] = sys.argv[1]
+          json.dump(conf, open("tauri.release.version.conf.json", "w"))
+          PY
+          npx --yes @tauri-apps/cli@2 build --ci --bundles deb,appimage \
+            --config tauri.release.version.conf.json
+
+      - name: Package and checksum .deb and AppImage
+        run: |
+          desktop/scripts/package-linux.sh \
+            desktop/src-tauri/target/release/bundle \
+            "${RUNNER_TEMP}/linux-desktop" "${APP_VERSION}" x86_64
+
+      - name: Smoke test the .deb (read-only release, data home, dashboard, Quit)
+        env:
+          RELEASE_DISTRIBUTION: none
+          RELEASE_NODE: desktop_smoke_deb
+          PHX_SERVER: "true"
+        run: |
+          deb="${RUNNER_TEMP}/linux-desktop/Arbiter-${APP_VERSION}-linux-x86_64.deb"
+          dpkg-deb -f "${deb}" Depends | grep -q "libsecret-tools"
+          dpkg -x "${deb}" "${RUNNER_TEMP}/pkg"
+          test -x "${RUNNER_TEMP}/pkg/usr/bin/arbiter-desktop"
+          test -x "${RUNNER_TEMP}/pkg/usr/lib/Arbiter/release/bin/wardmast"
+          chmod -R a-w "${RUNNER_TEMP}/pkg/usr/lib/Arbiter/release"
+          export HOME="${RUNNER_TEMP}/smoke-home-deb"
+          mkdir -p "${HOME}"
+          unset WARDMAST_DATA_HOME ARB_DATA_HOME DATABASE_PATH
+          SMOKE_EXPECT_DATA_HOME="${HOME}/.wardmast" \
+            desktop/scripts/smoke.sh "${RUNNER_TEMP}/pkg/usr/bin/arbiter-desktop"
+          chmod -R u+w "${RUNNER_TEMP}/pkg/usr/lib/Arbiter/release"
+
+      - name: Smoke test the AppImage (data home, dashboard, Quit)
+        env:
+          RELEASE_DISTRIBUTION: none
+          RELEASE_NODE: desktop_smoke_appimage
+          PHX_SERVER: "true"
+        run: |
+          export HOME="${RUNNER_TEMP}/smoke-home-appimage"
+          mkdir -p "${HOME}"
+          unset WARDMAST_DATA_HOME ARB_DATA_HOME DATABASE_PATH
+          SMOKE_EXPECT_DATA_HOME="${HOME}/.wardmast" \
+            desktop/scripts/smoke.sh "${RUNNER_TEMP}/linux-desktop/Arbiter-${APP_VERSION}-linux-x86_64.AppImage"
+
+      - name: Upload the Linux desktop packages as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arbiter-desktop-linux
+          path: ${{ runner.temp }}/linux-desktop/*
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          files: ${{ runner.temp }}/linux-desktop/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   # macOS Intel release (bd-5sp336): identical to build-macos but on GitHub's
   # Intel runner image, publishing arbiter-<tag>-darwin-x86_64.tar.gz (+ .sha256).
   # Independent of build-macos and needed by nothing else, so an Intel runner

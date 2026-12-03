@@ -25,6 +25,10 @@ defmodule Wardmast.Test.CaptureStubShooter do
       err = ctx[:shoot_error] ->
         {:error, err}
 
+      # `ctx.shoot_error_on` is `{path, error}`: only the shot of that path fails.
+      match?({path, _} when path == spec.path, ctx[:shoot_error_on]) ->
+        {:error, elem(ctx.shoot_error_on, 1)}
+
       true ->
         case ctx.routes |> Map.get(spec.role, %{}) |> Map.get(spec.path, 404) do
           200 ->

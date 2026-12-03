@@ -1398,6 +1398,20 @@ defmodule Wardmast.Worker.PrivateClone do
   # -- stale ledger / identity records ------------------------------------------------------
 
   @doc """
+  Drop the leftover ledger entry and identity record of a private clone from a
+  linked worktree provisioned over its leaf (`settle/1` reads that as
+  `{:tampered, ...}`, and `guard/1` refuses git in it). Only for the case
+  `stale_record?/1` recognises: a ledgered leaf whose `.git` file names the main
+  repo's own `.git/worktrees/<name>`. A `.git` file naming anything else (what a
+  worker's replacement looks like) is left alone, so this is no way round the
+  tamper check. `:ok` when something was cleared, `:none` otherwise.
+  """
+  @spec clear_stale_linked_records(path()) :: :ok | :none
+  def clear_stale_linked_records(path) when is_binary(path) do
+    if stale_record?(path), do: drop_stale_records(path), else: :none
+  end
+
+  @doc """
   Drop the ledger entry and identity record for the leaf at `path` when it no
   longer holds a private clone (no `.git` directory): a clone moved aside by
   hand never ran the clean-up that drops them, and a later linked worktree at

@@ -9329,7 +9329,7 @@ defmodule Wardmast.Worker do
       state.meta
       |> Map.put(:review_gate_verdict, verdict)
       |> Map.put(:review_gate_findings, findings)
-      |> Map.put(:failure_summary, review_gate_failure_summary(verdict, findings))
+      |> Map.put(:failure_summary, review_gate_failure_summary(verdict, findings, park_reason))
       |> put_park_reason(park_reason)
 
     # bd-741sid: no slot hand-off. The ticket stays In progress between
@@ -10094,6 +10094,19 @@ defmodule Wardmast.Worker do
   # Pre-existing complexity 12 — baselined when bd-4x2yhq first
   # wired Credo up. Thresholds stay at the tool's own default so new
   # code is held to it; see the note in .credo.exs.
+  # bd-9bnw16: the implementer could not be spawned, so there is no verdict to label.
+  defp review_gate_failure_summary(_verdict, findings, :implementer_unstartable) do
+    first = if is_binary(findings), do: findings |> String.split("\n", parts: 2) |> hd(), else: ""
+
+    truncate_failure_summary(
+      "ReviewGate parked: the implementer could not be spawned" <>
+        if(String.trim(first) == "", do: "", else: " — " <> String.trim(first))
+    )
+  end
+
+  defp review_gate_failure_summary(verdict, findings, _park_reason),
+    do: review_gate_failure_summary(verdict, findings)
+
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp review_gate_failure_summary(verdict, findings) when is_binary(findings) do
     {verdict_line, body} =
@@ -10237,6 +10250,17 @@ defmodule Wardmast.Worker do
 
     build_review_gate_note(
       header,
+      "see the coordinator escalation mail for details",
+      findings,
+      rounds
+    )
+  end
+
+  # bd-9bnw16: no reviewer ran; the implementer for the round could not be spawned.
+  defp format_review_gate_note(:no_verdict, findings, rounds, :implementer_unstartable, _task_id) do
+    build_review_gate_note(
+      "ReviewGate parked: the implementer for the fix round could not be spawned " <>
+        "(infrastructure; no reviewer verdict involved)",
       "see the coordinator escalation mail for details",
       findings,
       rounds
