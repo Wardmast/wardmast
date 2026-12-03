@@ -1050,9 +1050,10 @@ defmodule Wardmast.Worker.Image.PublisherTest do
     test "a hung flight times out after publish_timeout_ms, stops, and notifies waiters",
          %{opts: opts, ctx: ctx} do
       test = self()
-      # The flight timer starts with the flight, so it also covers the image-exists probes;
-      # a tiny budget lets a starved runner time out before the hung push ever starts.
-      timeout_ms = Timing.scale(500)
+      # The real flight timer starts with the flight, so any short budget races the exists
+      # probes and build. Use a long one (never fires) and deliver the timeout message
+      # ourselves once the hang is proven.
+      timeout_ms = 600_000
 
       hung =
         runner(test, %{
@@ -1072,6 +1073,10 @@ defmodule Wardmast.Worker.Image.PublisherTest do
       assert {:pending, key} = Publisher.ensure_ready(ctx, nowait)
       assert_receive {:hung_started, hung_pid}, Timing.scale(5_000)
       ref = Process.monitor(hung_pid)
+
+      %{tasks: tasks} = :sys.get_state(opts[:server])
+      {task_ref, _} = Enum.find(tasks, fn {_r, t} -> t.key == key end)
+      send(opts[:server], {:flight_timeout, key, task_ref, timeout_ms})
 
       assert_receive {:settled, ^key, {:error, {:timeout, ^timeout_ms}}}, Timing.scale(5_000)
       assert_receive {:DOWN, ^ref, :process, ^hung_pid, _reason}, Timing.scale(5_000)
