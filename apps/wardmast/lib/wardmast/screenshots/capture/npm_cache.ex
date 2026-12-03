@@ -421,7 +421,7 @@ defmodule Wardmast.Screenshots.Capture.NpmCache do
 
   # No write bit anywhere in it: the boots only read it (they see it read-only as well).
   defp readonly(path) do
-    case ReleaseEnv.cmd("chmod", ["-R", "a-w", "--", path], stderr_to_stdout: true) do
+    case ReleaseEnv.cmd("chmod", ["-R", "a-w", path], stderr_to_stdout: true) do
       {_, 0} -> :ok
       {output, _} -> {:error, "could not make the npm cache read-only: #{tail(output)}"}
     end

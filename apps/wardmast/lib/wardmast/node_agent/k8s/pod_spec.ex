@@ -115,7 +115,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
     "/etc",
     "/run/arbiter"
   ]
-  @reserved_env ~w(ARB_BOOT_NONCE ARB_BRIDGE_ADDR ARB_BRIDGES ARB_GATE_ADDR ARB_GATE_TIMEOUT_S ARB_SNAPSHOT_INTERVAL_S ARB_RUN ARB_WORKTREE ARB_WORK_LIMIT_BYTES ARB_CONFIG_DIR)
+  @reserved_env ~w(ARB_BOOT_NONCE ARB_BRIDGE_ADDR ARB_BRIDGES ARB_GATE_ADDR ARB_GATE_TIMEOUT_S ARB_SNAPSHOT_INTERVAL_S ARB_TERMINATION_GRACE_S ARB_RUN ARB_WORKTREE ARB_WORK_LIMIT_BYTES ARB_CONFIG_DIR)
   # Fields whose *contents* are data (a prompt may discuss `spc_t`); their keys are still not scanned.
   @data_keys ~w(env secrets command worker_env files content ready)
 
@@ -760,6 +760,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
             "ARB_RUN" => run.run,
             "ARB_WORKTREE" => worktree(run),
             "ARB_SNAPSHOT_INTERVAL_S" => Integer.to_string(run.interval),
+            "ARB_TERMINATION_GRACE_S" => Integer.to_string(cfg.timeouts["grace_s"]),
             "ARB_WORK_LIMIT_BYTES" => Integer.to_string(work_limit_bytes(cfg)),
             "HOME" => mount_path(run, "home") || "/tmp"
           }

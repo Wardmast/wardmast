@@ -77,8 +77,8 @@ controller:
     value: 1000
     preemptionPolicy: PreemptLowerPriority
   resources:
-    requests: {cpu: 250m, memory: 256Mi}
-    limits: {cpu: "1", memory: 512Mi}
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
 
 concurrency:
   # max_concurrent in controller.yaml: the node's worker-pod ceiling. quota.hard below is
@@ -186,10 +186,10 @@ quota:
   hard:
     pods: "4"
     requests.cpu: 2675m
-    requests.memory: 5Gi
+    requests.memory: 5376Mi
     requests.ephemeral-storage: 12544Mi
     limits.cpu: 6300m
-    limits.memory: 11008Mi
+    limits.memory: 11520Mi
     limits.ephemeral-storage: 24Gi
 
 limitRange:

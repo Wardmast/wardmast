@@ -57,6 +57,9 @@ impl Shell {
     /// Start supervising the release. `api_token` is the bearer token used to
     /// read the drain state on Quit (see `quit`).
     pub fn start(config: Config, api_token: Option<String>) -> Shell {
+        if let Some(ref data_home) = config.data_home {
+            crate::crash_reporting::flush_pending_async(data_home.clone());
+        }
         Shell {
             supervisor: Supervisor::start(config),
             api_token,

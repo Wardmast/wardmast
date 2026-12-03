@@ -564,3 +564,19 @@ config :wardmast, :log_rotation, enabled: false
 # to exercise listing, kill and streaming, so the cap is lifted here; the
 # tests that assert it (`CoordinatorDefaultsTest`) set it explicitly.
 config :wardmast, :sessions_coordinator_defaults, max_per_workspace: nil
+
+# Crash reporting (PKG 17): never touch the host's ~/.wardmast under test, and
+# keep the global reporter from auto-attaching/querying DB on boot in :test.
+config :wardmast,
+       :crash_reports_dir,
+       Path.join(System.tmp_dir!(), "arbiter-test-crash-reports-#{test_db_partition}")
+
+config :wardmast,
+       :crash_reporting_state_path,
+       Path.join(System.tmp_dir!(), "arbiter-test-crash-reporting-#{test_db_partition}.json")
+
+config :wardmast, :crash_reporting,
+  endpoint: "https://appsignal-endpoint.net/errors",
+  api_key: nil,
+  auto_attach: false,
+  read_persisted_state?: false

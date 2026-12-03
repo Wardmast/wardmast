@@ -39,7 +39,7 @@ defmodule WardmastWeb.TaskDetailBudgetTest do
     task
   end
 
-  defp spend!(task_id, ws, cost) do
+  defp spend!(task_id, ws, cost, at \\ nil) do
     {:ok, ev} =
       Ash.create(Event, %{
         task_id: task_id,
@@ -48,7 +48,7 @@ defmodule WardmastWeb.TaskDetailBudgetTest do
         step: :work,
         role: "base",
         workspace_id: ws.id,
-        occurred_at: now(),
+        occurred_at: at || now(),
         cost_usd: cost
       })
 
@@ -56,11 +56,17 @@ defmodule WardmastWeb.TaskDetailBudgetTest do
   end
 
   # n=10 closed D2 features costing $1..$10 → p25 $3, median $5, p75 $8, p90 $9.
+  #
+  # All ten events share ONE timestamp: the estimate is recency weighted, so
+  # events stamped by a per-call clock drift apart on a slow runner (macOS CI),
+  # the weights stop being equal and nearest-rank p90 slips from $9 to $10.
   defp history!(ws) do
+    at = now()
+
     Enum.each(1..10, fn n ->
       issue = task!(ws, %{difficulty: 2, issue_type: :feature})
       {:ok, closed} = Ash.update(issue, %{close_upstream: false}, action: :close)
-      spend!(closed.id, ws, n * 1.0)
+      spend!(closed.id, ws, n * 1.0, at)
     end)
   end
 

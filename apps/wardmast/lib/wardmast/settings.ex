@@ -1061,6 +1061,57 @@ defmodule Wardmast.Settings do
 
   def set_nodes_registry_pull_password(_), do: {:error, :invalid_value}
 
+  @doc "Persisted opt-in crash reporting flag (`nil` / `false` = off by default)."
+  @spec crash_reporting_enabled() :: boolean() | nil
+  def crash_reporting_enabled, do: read_setting(:crash_reporting_enabled)
+
+  @doc "True only when the operator has explicitly opted into crash reporting."
+  @spec crash_reporting_enabled?() :: boolean()
+  def crash_reporting_enabled?, do: read_setting(:crash_reporting_enabled) == true
+
+  @doc "Set the opt-in crash reporting flag (`true`, `false`, or `nil`)."
+  @spec set_crash_reporting_enabled(boolean() | nil) ::
+          {:ok, boolean() | nil} | {:error, term()}
+  def set_crash_reporting_enabled(v) when is_nil(v) or is_boolean(v),
+    do: write_setting(:crash_reporting_enabled, v)
+
+  def set_crash_reporting_enabled(_), do: {:error, :invalid_value}
+
+  @doc "The random per-install ID attached to opt-in crash reports, or `nil` if not yet generated."
+  @spec crash_reporting_install_id() :: String.t() | nil
+  def crash_reporting_install_id, do: read_setting(:crash_reporting_install_id)
+
+  @doc "Set or clear the random per-install crash reporting ID."
+  @spec set_crash_reporting_install_id(String.t() | nil) ::
+          {:ok, String.t() | nil} | {:error, term()}
+  def set_crash_reporting_install_id(nil), do: write_setting(:crash_reporting_install_id, nil)
+
+  def set_crash_reporting_install_id(id)
+      when is_binary(id) and byte_size(id) > 0 and byte_size(id) <= 128 do
+    if String.match?(id, ~r/\A[A-Za-z0-9._-]+\z/) do
+      write_setting(:crash_reporting_install_id, id)
+    else
+      {:error, :invalid_value}
+    end
+  end
+
+  def set_crash_reporting_install_id(_), do: {:error, :invalid_value}
+
+  @doc "Return the persisted per-install crash reporting ID, generating and persisting a fresh UUIDv4 if unset."
+  @spec ensure_crash_reporting_install_id() :: {:ok, String.t()} | {:error, term()}
+  def ensure_crash_reporting_install_id do
+    case crash_reporting_install_id() do
+      id when is_binary(id) and id != "" -> {:ok, id}
+      _ -> set_crash_reporting_install_id(Ash.UUID.generate())
+    end
+  end
+
+  @doc "Generate and persist a new random per-install crash reporting ID."
+  @spec reset_crash_reporting_install_id() :: {:ok, String.t()} | {:error, term()}
+  def reset_crash_reporting_install_id do
+    set_crash_reporting_install_id(Ash.UUID.generate())
+  end
+
   # ---- singleton plumbing --------------------------------------------------
 
   # Reads never raise: a missing table (not-yet-migrated install) or any other
