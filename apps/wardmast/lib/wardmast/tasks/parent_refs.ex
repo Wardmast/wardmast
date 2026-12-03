@@ -161,12 +161,15 @@ defmodule Wardmast.Tasks.ParentRefs do
   defp gating_pairs([]), do: []
 
   defp gating_pairs(sibling_ids) do
-    Dependency
-    |> Ash.Query.filter(
-      type in ^@gating_types and
-        (from_issue_id in ^sibling_ids or to_issue_id in ^sibling_ids)
-    )
-    |> Ash.read!()
+    sibling_ids
+    |> Wardmast.Tasks.IdChunks.flat_map(fn chunk ->
+      Dependency
+      |> Ash.Query.filter(
+        type in ^@gating_types and (from_issue_id in ^chunk or to_issue_id in ^chunk)
+      )
+      |> Ash.read!()
+    end)
+    |> Enum.uniq_by(& &1.id)
     |> Enum.map(fn
       %Dependency{type: :depends_on} = dep -> {dep.from_issue_id, dep.to_issue_id}
       %Dependency{type: :blocks} = dep -> {dep.to_issue_id, dep.from_issue_id}
