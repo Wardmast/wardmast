@@ -90,6 +90,9 @@ defmodule WardmastCli.Main do
       ward repo list
       ward repo show       <name>
 
+      ward tracker migrate-epics [--apply | --rollback <manifest>] [--ref R] [--old-story archive|close]
+                           [--manifest PATH] [--plan-out PATH] [--workspace <id|name>] [--dry-run] [--json]
+
       ward skill list
       ward skill show      <id|name>
       ward skill create    <name> [--body ... | --body-file PATH | -] [--metadata JSON]

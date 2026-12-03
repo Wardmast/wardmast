@@ -225,6 +225,16 @@ If a migration run must be reverted (partial failure or operator decision), run 
 3. **Old story (`sc-1409`):** `PUT /api/v3/stories/1409` with `"archived" => false` and original `workflow_state_id`, and post a rollback note comment.
 4. **New native epic (`epic-<new_epic_id>`):** Archive it (`PUT /api/v3/epics/<new_id>` with `"archived" => true`, or delete if zero un-migrated stories were added after migration) and log the manifest state as `rolled_back`.
 
+### 3.5 As Implemented (Ticket 3)
+
+`Wardmast.Trackers.EpicMigration` (`plan/1`, `apply/1`, `rollback/2`), reached through `mix wardmast.migrate_epics`, `Wardmast.Release.migrate_epics/1` and `arb tracker migrate-epics` (`POST /api/tracker/migrate_epics`, coordinator tier; no MCP twin by design — a one-shot operator migration whose manifest the operator keeps).
+
+* **Shortcut only.** Epics on other trackers are listed under `"skipped"` (`unsupported_tracker`).
+* **Dry-run is the default** and issues `GET`s only. `--apply` writes the manifest (`--manifest`, default `migration-manifest-<timestamp>.json`) after every candidate. `--rollback <manifest>` acts immediately (add `--dry-run` to preview) and rewrites the manifest with each entry's status.
+* **Idempotency:** a migrated epic's ref is `epic-<id>`, so it is no longer a candidate; an interrupted run is resumed by finding the already-created epic via its `[migrated-from:<old_ref>]` description marker (a reused epic is not archived on rollback); rollback skips `rolled_back` entries.
+* **Not done:** `--scan-upstream`, `--mint-children`, `--adopt-linked-stories`, `--strip-prefix`, and label copy. Context-only children only have `tracker_context_ref` re-pointed. A child unreadable upstream blocks its epic (`proposed_action: "blocked"`) rather than being skipped.
+* Local re-pointing uses the internal `Issue :repoint_tracker` action (no `SyncFields` echo upstream).
+
 ---
 
 ## 4. Cross-Cutting Interactions

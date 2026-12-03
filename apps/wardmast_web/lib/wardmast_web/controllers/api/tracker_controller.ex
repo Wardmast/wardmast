@@ -32,8 +32,10 @@ defmodule WardmastWeb.Api.TrackerController do
 
   use WardmastWeb, :controller
 
+  alias Wardmast.Params
   alias Wardmast.Tasks.AssigneeCompat
   alias Wardmast.Trackers
+  alias Wardmast.Trackers.EpicMigration
 
   action_fallback WardmastWeb.Api.FallbackController
 
@@ -64,6 +66,46 @@ defmodule WardmastWeb.Api.TrackerController do
       conn
       |> put_status(:created)
       |> json(maybe_put_warnings(body, AssigneeCompat.warnings(params)))
+    end
+  end
+
+  @doc """
+  `POST /api/tracker/migrate_epics` — `Wardmast.Trackers.EpicMigration`.
+
+  Body: `mode` (`"plan"` default | `"apply"` | `"rollback"`), optional
+  `workspace`, `ref`, `old_story` (`"archive"` | `"close"`), and for a rollback
+  the `manifest` map returned by an earlier apply (plus `dry_run`). Replies
+  `200` with the plan / manifest; a run where some entry failed replies `207`
+  with the (partial) manifest so the caller can still persist and roll it back.
+  """
+  def migrate_epics(conn, params) do
+    opts =
+      [workspace: params["workspace"], ref: params["ref"], old_story: params["old_story"]]
+      |> Enum.reject(fn {_k, v} -> is_nil(v) or v == "" end)
+
+    with {:ok, dry_run?} <- params |> Params.fetch_bool("dry_run", false) |> Params.to_rest() do
+      run_epic_migration(conn, Map.get(params, "mode", "plan"), opts, params, dry_run?)
+    end
+  end
+
+  defp run_epic_migration(conn, mode, opts, params, dry_run?) do
+    result =
+      case mode do
+        "plan" -> EpicMigration.plan(opts)
+        "apply" -> EpicMigration.apply(opts)
+        "rollback" -> EpicMigration.rollback(params["manifest"], dry_run: dry_run?)
+        other -> {:error, {:invalid_mode, other}}
+      end
+
+    case result do
+      {:ok, doc} ->
+        json(conn, doc)
+
+      {:error, {:partial, doc}} ->
+        conn |> put_status(207) |> json(doc)
+
+      {:error, reason} ->
+        conn |> put_status(:unprocessable_entity) |> json(%{error: inspect(reason)})
     end
   end
 

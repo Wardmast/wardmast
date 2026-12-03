@@ -402,6 +402,8 @@ defmodule WardmastWeb.Router do
     post("/workspaces/:workspace_id/sync", ClaimController, :sync)
     get("/workspaces/:workspace_id/tracker/issues", TrackerController, :issues)
     post("/workspaces/:workspace_id/tracker/tickets", TrackerController, :create_ticket)
+    # Legacy "Epic:" story -> native Shortcut Epic migration (dry-run unless mode=apply|rollback).
+    post("/tracker/migrate_epics", TrackerController, :migrate_epics)
 
     # Messages (inter-agent queue: notifications + mailboxes)
     get("/messages", MessageController, :index)

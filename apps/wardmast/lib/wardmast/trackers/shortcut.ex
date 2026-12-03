@@ -450,6 +450,7 @@ defmodule Wardmast.Trackers.Shortcut do
     payload =
       %{"name" => title}
       |> maybe_put_description(pluck(attrs, [:description, "description"]))
+      |> maybe_put_owner_ids(pluck(attrs, [:owner_ids, "owner_ids"]))
 
     case pluck(attrs, [:status, "status"]) do
       status when status in [nil, :open] ->
@@ -574,6 +575,9 @@ defmodule Wardmast.Trackers.Shortcut do
       end
     end)
   end
+
+  defp maybe_put_owner_ids(payload, [_ | _] = ids), do: Map.put(payload, "owner_ids", ids)
+  defp maybe_put_owner_ids(payload, _), do: payload
 
   defp maybe_put_description(payload, nil), do: payload
   defp maybe_put_description(payload, ""), do: payload
@@ -926,6 +930,97 @@ defmodule Wardmast.Trackers.Shortcut do
       fun.()
     after
       if prev, do: Config.put_active(prev), else: Config.clear()
+    end
+  end
+
+  # ---- Epic migration helpers ----------------------------------------------
+  #
+  # Not `Tracker` callbacks: Shortcut-specific primitives used by
+  # `Wardmast.Trackers.EpicMigration` (legacy `"Epic:"` story → native Epic).
+
+  @bulk_chunk 50
+
+  @doc """
+  Set (or, with `nil`, clear) the native epic of many stories at once via
+  `PUT /stories/bulk`, in chunks of #{@bulk_chunk} so a large epic stays well
+  under Shortcut's rate limit. `story_ids` are integer story ids.
+  """
+  @spec bulk_set_epic([pos_integer()], pos_integer() | nil) :: :ok | {:error, term()}
+  def bulk_set_epic(story_ids, epic_id) when is_list(story_ids) do
+    with {:ok, cfg} <- Config.resolve() do
+      story_ids
+      |> Enum.chunk_every(@bulk_chunk)
+      |> Enum.reduce_while(:ok, fn chunk, :ok ->
+        payload = %{"story_ids" => chunk, "epic_id" => epic_id}
+
+        case request(cfg, :put, "/stories/bulk", json: payload) do
+          {:ok, %Req.Response{status: status_code}} when status_code in 200..299 ->
+            {:cont, :ok}
+
+          {:ok, %Req.Response{status: status_code, body: body}} ->
+            {:halt, {:error, http_error(status_code, body)}}
+
+          {:error, exception} ->
+            {:halt, {:error, transport_error(exception)}}
+        end
+      end)
+    end
+  end
+
+  @doc """
+  `PUT` a raw field map onto a story or (`"epic-<id>"`) epic — e.g.
+  `%{"archived" => true}` or `%{"archived" => false, "workflow_state_id" => 7}`.
+  """
+  @spec put_item(String.t(), map()) :: :ok | {:error, term()}
+  def put_item(ref, payload) when is_binary(ref) and is_map(payload) do
+    with {:ok, cfg} <- Config.resolve() do
+      case request(cfg, :put, item_path(ref), json: payload) do
+        {:ok, %Req.Response{status: status_code}} when status_code in 200..299 ->
+          :ok
+
+        {:ok, %Req.Response{status: status_code, body: body}} ->
+          {:error, http_error(status_code, body)}
+
+        {:error, exception} ->
+          {:error, transport_error(exception)}
+      end
+    end
+  end
+
+  @doc "The comments on a story or epic (`GET /<item>/comments`)."
+  @spec item_comments(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def item_comments(ref) when is_binary(ref), do: list_comments(ref)
+
+  @doc """
+  Find a native epic a previous (interrupted) migration already created for the
+  story `old_ref`: an epic named `title` whose description carries the
+  `[migrated-from:<old_ref>]` marker. `{:ok, nil}` when none exists.
+  """
+  @spec find_migrated_epic(String.t(), String.t()) :: {:ok, map() | nil} | {:error, term()}
+  def find_migrated_epic(old_ref, title) when is_binary(old_ref) and is_binary(title) do
+    marker = "[migrated-from:#{old_ref}]"
+    escaped = String.replace(title, "\"", "\\\"")
+
+    with {:ok, cfg} <- Config.resolve() do
+      params = [query: "\"#{escaped}\"", page_size: 25]
+
+      case request(cfg, :get, "/search/epics", params: params) do
+        {:ok, %Req.Response{status: status_code, body: %{"data" => epics}}}
+        when status_code in 200..299 and is_list(epics) ->
+          {:ok,
+           Enum.find(epics, fn epic ->
+             is_binary(epic["description"]) and String.contains?(epic["description"], marker)
+           end)}
+
+        {:ok, %Req.Response{status: status_code}} when status_code in 200..299 ->
+          {:ok, nil}
+
+        {:ok, %Req.Response{status: status_code, body: body}} ->
+          {:error, http_error(status_code, body)}
+
+        {:error, exception} ->
+          {:error, transport_error(exception)}
+      end
     end
   end
 

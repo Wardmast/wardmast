@@ -106,6 +106,17 @@
       status: :full
     },
     %{
+      id: "tickets/migrate_legacy_epic_stories_to_native_epics",
+      title: "Migrate legacy \"Epic:\" stories to native Shortcut Epics (dry-run default, apply, rollback)",
+      mcp: nil,
+      cli: ["arb tracker migrate-epics"],
+      rest: ["POST /api/tracker/migrate_epics"],
+      status: :full,
+      absent: %{
+        mcp: {:intentional, "One-shot operator migration with a rollback manifest the operator keeps on disk; not an agent-time operation. Also runnable host-side as `mix wardmast.migrate_epics`."}
+      }
+    },
+    %{
       id: "tickets/update_ticket_fields",
       title: "Update ticket fields",
       mcp: ["ticket_update", "task_update"],

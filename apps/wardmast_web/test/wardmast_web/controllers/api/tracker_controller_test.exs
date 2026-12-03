@@ -182,4 +182,79 @@ defmodule WardmastWeb.Api.TrackerControllerTest do
       refute Map.has_key?(body, "warnings")
     end
   end
+
+  describe "POST /api/tracker/migrate_epics" do
+    setup do
+      System.put_env("WARDMAST_EPIC_MIG_CTRL_TOKEN", "tok")
+
+      {:ok, ws} =
+        Ash.create(Workspace, %{
+          name: "tracker-ctrl-sc",
+          prefix: "tcsc",
+          config: %{
+            "tracker" => %{
+              "type" => "shortcut",
+              "config" => %{"credentials_ref" => "env:WARDMAST_EPIC_MIG_CTRL_TOKEN"}
+            }
+          }
+        })
+
+      epic =
+        Ash.create!(Wardmast.Tasks.Issue, %{
+          title: "Epic: legacy",
+          description: "d",
+          workspace_id: ws.id,
+          issue_type: :epic,
+          tracker_type: :shortcut,
+          tracker_ref: "1409"
+        })
+
+      test_pid = self()
+
+      Req.Test.stub(Wardmast.Trackers.Shortcut.HTTP, fn conn ->
+        send(test_pid, {:req, conn.method, conn.request_path})
+
+        Req.Test.json(conn, %{"id" => 1409, "name" => "Epic: legacy", "archived" => false})
+      end)
+
+      on_exit(fn ->
+        Wardmast.Trackers.Shortcut.Config.clear()
+        System.delete_env("WARDMAST_EPIC_MIG_CTRL_TOKEN")
+      end)
+
+      {:ok, ws: ws, epic: epic}
+    end
+
+    test "defaults to a read-only plan", %{conn: conn, ws: ws, epic: epic} do
+      conn = post(conn, "/api/tracker/migrate_epics", %{"workspace" => ws.name})
+
+      assert %{"mode" => "dry_run", "candidates" => [c]} = json_response(conn, 200)
+      assert c["local_epic_id"] == epic.id
+      assert c["proposed_action"] == "migrate"
+
+      assert_received {:req, "GET", "/api/v3/stories/1409"}
+      refute_received {:req, "POST", _}
+      refute_received {:req, "PUT", _}
+      assert Ash.get!(Wardmast.Tasks.Issue, epic.id).tracker_ref == "1409"
+    end
+
+    test "rejects an unknown mode and a rollback without a manifest", %{conn: conn} do
+      assert %{"error" => _} =
+               conn
+               |> post("/api/tracker/migrate_epics", %{"mode" => "nuke"})
+               |> json_response(422)
+
+      assert %{"error" => _} =
+               conn
+               |> post("/api/tracker/migrate_epics", %{"mode" => "rollback"})
+               |> json_response(422)
+    end
+
+    test "a junk dry_run is a 400, not silently false", %{conn: conn} do
+      conn =
+        post(conn, "/api/tracker/migrate_epics", %{"mode" => "rollback", "dry_run" => "maybe"})
+
+      assert json_response(conn, 400)
+    end
+  end
 end

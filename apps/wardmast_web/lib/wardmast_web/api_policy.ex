@@ -267,6 +267,7 @@ defmodule WardmastWeb.ApiPolicy do
     {:post, "/api/workspaces/:workspace_id/sync"} => :coordinator,
     {:get, "/api/workspaces/:workspace_id/tracker/issues"} => :coordinator,
     {:post, "/api/workspaces/:workspace_id/tracker/tickets"} => :coordinator,
+    {:post, "/api/tracker/migrate_epics"} => :coordinator,
 
     # ---- messages -----------------------------------------------------------
     {:get, "/api/messages"} => :mailbox,

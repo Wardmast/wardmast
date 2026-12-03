@@ -866,6 +866,96 @@ defmodule Wardmast.Release do
   end
 
   @doc """
+  Migrate legacy `"Epic:"` stories to native Shortcut Epics
+  (`Wardmast.Trackers.EpicMigration`, `docs/design/native-tracker-epics.md` §3).
+
+  **Dry-run by default** — read-only, writes nothing upstream or locally.
+
+      bin/wardmast eval 'Wardmast.Release.migrate_epics()'
+      bin/wardmast eval 'Wardmast.Release.migrate_epics(apply?: true, workspace: "emricare")'
+      bin/wardmast eval 'Wardmast.Release.migrate_epics(rollback: "migration-manifest-20260101T000000Z.json")'
+
+  Options: `:workspace`, `:ref`, `:old_story` (`:archive` | `:close`),
+  `:apply?`, `:rollback` (a manifest path; restores immediately, `:dry_run?`
+  previews), `:manifest_path` (`apply?` default
+  `migration-manifest-<timestamp>.json`), `:plan_out`, `:json?` (print the full
+  JSON instead of the summary). Returns `{:ok, map}` / `{:error, reason}`.
+  Starts only Ash + the Repo.
+  """
+  @spec migrate_epics(keyword()) :: {:ok, map()} | {:error, term()}
+  def migrate_epics(opts \\ []) do
+    start_release_repo!()
+    {:ok, _} = Application.ensure_all_started(:req)
+
+    take = Keyword.take(opts, [:workspace, :ref, :old_story, :plan_out])
+
+    result =
+      cond do
+        is_binary(opts[:rollback]) ->
+          Wardmast.Trackers.EpicMigration.rollback(opts[:rollback],
+            dry_run: Keyword.get(opts, :dry_run?, false)
+          )
+
+        Keyword.get(opts, :apply?, false) ->
+          path = opts[:manifest_path] || default_manifest_path()
+          Wardmast.Trackers.EpicMigration.apply([manifest_path: path] ++ take)
+
+        true ->
+          Wardmast.Trackers.EpicMigration.plan(take)
+      end
+
+    emit_epic_migration(result, opts)
+    result
+  end
+
+  defp default_manifest_path do
+    stamp = DateTime.utc_now() |> Calendar.strftime("%Y%m%dT%H%M%SZ")
+    "migration-manifest-#{stamp}.json"
+  end
+
+  defp emit_epic_migration({:error, {:partial, doc}}, opts) do
+    emit_epic_migration({:ok, doc}, opts)
+
+    IO.puts("\nSome entries FAILED — see status/error above; the manifest records what was done.")
+  end
+
+  defp emit_epic_migration({:ok, doc}, opts) do
+    if Keyword.get(opts, :json?, false) do
+      IO.puts(Jason.encode!(doc, pretty: true))
+    else
+      IO.puts("Epic migration (#{doc["mode"]}):")
+      Enum.each(doc["candidates"] || [], &IO.puts("  " <> epic_candidate_line(&1)))
+      Enum.each(doc["entries"] || [], &IO.puts("  " <> epic_entry_line(&1)))
+
+      for s <- doc["skipped"] || [],
+          do: IO.puts("  skipped #{s["local_epic_id"]}: #{s["reason"]}")
+
+      if doc["summary"], do: IO.puts("  summary: #{inspect(doc["summary"])}")
+
+      if doc["mode"] == "dry_run",
+        do: IO.puts("\nDry run — nothing was written. Re-run with --apply to migrate.")
+    end
+  end
+
+  defp emit_epic_migration({:error, reason}, _opts),
+    do: IO.puts(:stderr, "Epic migration failed: #{inspect(reason)}")
+
+  defp epic_candidate_line(c) do
+    "#{c["old_tracker_ref"]} → #{c["local_epic_id"]} #{inspect(c["title"])}: " <>
+      "#{c["proposed_action"]}, #{length(c["child_tasks"] || [])} child stories, " <>
+      "target #{c["target_state"]}#{blockers_suffix(c)}"
+  end
+
+  defp epic_entry_line(e) do
+    "#{e["old_tracker_ref"]} → #{e["new_tracker_ref"] || "-"} (#{e["local_epic_id"]}): " <>
+      "#{e["status"]}#{if e["error"], do: " — #{e["error"]}", else: ""}"
+  end
+
+  defp blockers_suffix(%{"blockers" => [_ | _] = b}), do: " (blocked: #{Enum.join(b, "; ")})"
+  defp blockers_suffix(%{"reason" => r}) when is_binary(r), do: " (#{r})"
+  defp blockers_suffix(_), do: ""
+
+  @doc """
   Load config and start only Ash + `Wardmast.Repo` (`pool_size: 1`), never
   the full `Wardmast.Application` tree — no endpoint, no Autopilot, no
   patrols. Shared by every `backfill/2` clause and safe to call repeatedly

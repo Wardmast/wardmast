@@ -535,6 +535,22 @@ defmodule Wardmast.Tasks.Issue do
              end)
     end
 
+    # Legacy "Epic:" story → native epic migration
+    # (`Wardmast.Trackers.EpicMigration`): re-points (or, on rollback,
+    # restores) the tracker linkage and its snapshot. Like
+    # `:record_tracker_sync` it is not `:update`, so nothing echoes back to the
+    # tracker — the migration has already written the upstream side itself.
+    # Not reachable from REST/MCP/CLI.
+    update :repoint_tracker do
+      require_atomic? false
+      accept [:tracker_ref, :tracker_context_type, :tracker_context_ref, :tracker_snapshot]
+
+      change after_action(fn _changeset, issue, _ ->
+               Wardmast.Tasks.Issue.broadcast_lifecycle(:updated, issue)
+               {:ok, issue}
+             end)
+    end
+
     update :set_pending_merge do
       require_atomic? false
       accept [:pending_merge]
