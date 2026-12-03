@@ -8,6 +8,7 @@ defmodule Wardmast.Worker.Image.PublisherTest do
 
   use ExUnit.Case, async: true
 
+  alias Wardmast.Test.Timing
   alias Wardmast.Worker.CliSet
   alias Wardmast.Worker.CliSetFixture
   alias Wardmast.Worker.Image.Builder
@@ -1049,6 +1050,9 @@ defmodule Wardmast.Worker.Image.PublisherTest do
     test "a hung flight times out after publish_timeout_ms, stops, and notifies waiters",
          %{opts: opts, ctx: ctx} do
       test = self()
+      # The flight timer starts with the flight, so it also covers the image-exists probes;
+      # a tiny budget lets a starved runner time out before the hung push ever starts.
+      timeout_ms = Timing.scale(500)
 
       hung =
         runner(test, %{
@@ -1062,16 +1066,16 @@ defmodule Wardmast.Worker.Image.PublisherTest do
         opts
         |> Keyword.put(:runner, hung)
         |> Keyword.put(:wait, false)
-        |> Keyword.put(:flight_timeout_ms, 60)
+        |> Keyword.put(:flight_timeout_ms, timeout_ms)
         |> Keyword.put(:on_done, fn key, result -> send(test, {:settled, key, result}) end)
 
       assert {:pending, key} = Publisher.ensure_ready(ctx, nowait)
-      assert_receive {:hung_started, hung_pid}, 2_000
+      assert_receive {:hung_started, hung_pid}, Timing.scale(5_000)
       ref = Process.monitor(hung_pid)
 
-      assert_receive {:settled, ^key, {:error, {:timeout, 60}}}, 2_000
-      assert_receive {:DOWN, ^ref, :process, ^hung_pid, _reason}, 2_000
-      assert {:error, {:timeout, 60}} = Publisher.ensure_ready(ctx, nowait)
+      assert_receive {:settled, ^key, {:error, {:timeout, ^timeout_ms}}}, Timing.scale(5_000)
+      assert_receive {:DOWN, ^ref, :process, ^hung_pid, _reason}, Timing.scale(5_000)
+      assert {:error, {:timeout, ^timeout_ms}} = Publisher.ensure_ready(ctx, nowait)
     end
 
     test "fallback/2 follows worker.placement" do
