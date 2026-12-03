@@ -58,6 +58,8 @@ defmodule WardmastWeb.Api.ReleaseDeployController do
   def error({:cli_missing, path}),
     do: {:conflict, "the arb CLI is not installed at #{path}; install it first"}
 
+  def error({:managed_elsewhere, message}), do: {:conflict, message}
+
   def error({:launch_failed, message}),
     do: {:conflict, "could not launch the deploy: #{message}"}
 end

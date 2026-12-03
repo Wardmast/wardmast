@@ -157,3 +157,218 @@ mv ~/.wardmast/arbiter.sqlite3{,-wal,-shm} ~/.wardmast/snapshots/ 2>/dev/null
 cp ~/.wardmast/snapshots/wardmast-pre-<tag>-<utc>.sqlite3 ~/.wardmast/arbiter.sqlite3
 arb server deploy --version <prior-tag> --force
 ```
+
+## The desktop app's updater (`arb server deploy --app-update`)
+
+PKG 14 (bd-4sx1tl). The desktop app (macOS `.app`, Linux AppImage; see
+[desktop-shell.md](desktop-shell.md)) updates its server release in place by the
+same pipeline as above, fed by a **signed update manifest** instead of an
+unauthenticated tarball. Everything from the swap on is the code in this
+document, not a copy of it: the integrity-checked database backup, the atomic
+`current` swap, the health check, the rollback and the database restore when
+migrations ran, the prune, and `deploy-status.json`. Only *where the release
+comes from* and *what is verified before anything is unpacked* are new.
+
+### The flow
+
+1. **Check.** `Wardmast.Release.UpdateCheck` polls the configured feed (every ~6 h
+   and from the dashboard's check button) and shows the usual banner when a newer
+   **stable** version exists. Prereleases are ignored.
+2. **The user starts it.** The banner's **Update to vX.Y.Z** button (the dashboard
+   is the app's window) confirms first. If workers are live the button reads
+   **Update anyway** and says how many will be interrupted and auto-resumed: that
+   is the existing live-worker prompt, unchanged. Nothing is downloaded or
+   installed without that click, and the CLI itself refuses to run over live
+   workers unless `--allow-active-workers` (what the prompt passes) is given.
+3. **Verify, then unpack.** `arb server deploy --app-update` fetches the manifest
+   and refuses, *before any disk state changes*, an update that fails any of:
+   the Ed25519 **signature** against a key pinned in this build; the **checksum**
+   (and size) of the downloaded artifact, which are inside the signed statement;
+   the **platform** (the release must carry an artifact for this OS/arch); the
+   **version** (older is refused as a downgrade, equal as already installed);
+   and **stability** (a prerelease is never installed). Each refusal prints a
+   plain message and is recorded in `deploy-status.json`, which the banner shows.
+4. **Back up, swap, restart, health-check.** As [What a deploy does](#what-a-deploy-does),
+   with one difference: the desktop shell owns the release process. The updater
+   stops the old release (SIGTERM, so workers drain) and **the shell relaunches**
+   it from `<data-home>/current` — the updater never starts a second server.
+5. **Roll back if it does not come back green.** As [Rollback](#rollback-and-restoring-the-backup):
+   no migrations → re-point `current` only; migrations ran → stop, restore the
+   backup (the failed database is kept aside), re-point `current`, restart. While
+   the database file is replaced the updater writes
+   `<data-home>/desktop-update.hold`; the shell does not relaunch while it exists
+   (its writer's pid alive and under 15 minutes old), so nothing can open a
+   half-restored database. The hold covers only stop → restore → re-point
+   `current`; it is released *before* the prior release is restarted and waited
+   on, because on a desktop install the shell is what launches it. A release that
+   crashed at boot makes the shell give up and wait for a click on Retry, so after
+   every rollback the updater also writes `<data-home>/desktop-update.retry`,
+   which the shell treats as that click.
+
+The release the app **ships** (inside the `.app` / AppImage) is never modified.
+The first update points `current` at it, so the rollback has a prior to return
+to; thereafter the shell runs `current` as long as it is at least as new as the
+bundle, and the bundle once the app itself is upgraded past it. The update
+replaces the **server release** (Elixir, assets, the bundled `ward` CLI); the
+Tauri shell binary itself changes only with a new package.
+
+### Installs the updater will not touch
+
+The shell records how it was installed in `<data-home>/desktop-install.json`
+(`kind`, `exe`, `release_dir`, and its own `shell_pid` / `shell_start`) at every
+launch. The server and the CLI both read it, and an install managed another way
+is **refused, with how to update it**. The file is never removed, and on Linux the
+shell shares `~/.wardmast` with a CLI-started server, so it is not proof that a
+shell is running: `arb restart`, `arb update` and `arb server deploy` treat the
+server as shell-supervised (stop only, let the shell relaunch) only while
+`shell_pid` is alive and is the same process (`shell_start`); otherwise they start
+the server themselves as usual.
+
+| Install | In-app updater | What it says |
+|---|---|---|
+| macOS `.app` (`macos-app`), Linux AppImage (`appimage`) | yes | |
+| Linux `.deb` (`deb`) | **no** | `sudo apt install ./Arbiter-<tag>-linux-x86_64.deb` (the banner shows this instead of a button) |
+| a server run by `wardmast.service` (systemd) or a launchd job | **no** | update with `arb server deploy` or the dashboard button of that install |
+| no record (not started by the desktop app) | **no** | `arb server deploy` |
+| any other `kind` (e.g. `portable`) | **no** | download the package from the release page |
+
+### The feed
+
+`WARDMAST_UPDATE_FEED` (read by the server's update check, passed on to the
+updater, and read by the CLI):
+
+| Value | Meaning |
+|---|---|
+| unset | the public GitHub Releases of **`Wardmast/wardmast`** (default) |
+| `github:owner/repo` | the public Releases of another repo (a fork, a mirror) |
+| `https://host/path/latest.json` | a signed manifest served from anywhere, e.g. our own site. `http://` is accepted for `localhost` only. |
+
+Anything else is an error, never a silent fallback to the default. The feed is
+public: **no token is ever sent** to it, and a private feed is out of scope here
+(license-checked distribution belongs to the Team tier, bd-264xun).
+
+Changing the feed changes where updates come from, **not who may sign them**: a
+manifest from any feed is still refused unless a key pinned in the app signed it.
+That is what lets a manifest on our own site replace GitHub by configuration
+later, with no app change.
+
+**Turning checking off.** `WARDMAST_UPDATE_CHECK=0` (or `false`) in the app's
+environment stops the poll and the banner. The updater only ever runs on the
+user's click, so with checking off nothing contacts the feed at all.
+
+#### Manifest format (`schema: 1`)
+
+One manifest describes one release. On GitHub it is the release asset
+`arbiter-<tag>-update.json` (the feed reads `releases/latest`, which GitHub
+defines as the newest non-draft, non-prerelease release, then that asset); on a
+URL feed it is the document itself, and then each artifact needs a `url`.
+
+```json
+{
+  "schema": 1,
+  "tag": "v1.4.0",
+  "prerelease": false,
+  "artifacts": [
+    {
+      "platform": "linux-x86_64",
+      "asset": "arbiter-v1.4.0-linux.tar.gz",
+      "url": "https://updates.example.com/wardmast/arbiter-v1.4.0-linux.tar.gz",
+      "sha256": "<64 hex>",
+      "size": 123456789,
+      "key_id": "k1",
+      "signature": "<base64 of the 64-byte Ed25519 signature>"
+    }
+  ]
+}
+```
+
+`platform` is `linux-x86_64`, `darwin-arm64` or `darwin-x86_64`. `url` is optional
+on GitHub (the asset of that name in the same release is used) and may be
+relative to the feed URL. `url` is **not** signed — it only says where to fetch
+bytes, and the signed checksum decides whether those bytes are accepted.
+
+**What is signed** is this exact text, per artifact (not JSON, so there is
+nothing to canonicalise, and nothing — the tag included — can change without
+breaking it; an old signed artifact replayed under a newer tag fails):
+
+```
+wardmast-update/v1
+tag=v1.4.0
+platform=linux-x86_64
+asset=arbiter-v1.4.0-linux.tar.gz
+sha256=<hex>
+size=123456789
+```
+
+`scripts/sign-update-manifest.sh` (run by the release workflow's
+`update-manifest` job) produces it, and `AppUpdate.Manifest.statement/2` builds
+the same text to verify. A test runs the real script and verifies its output with
+the Elixir verifier, so the two cannot drift.
+
+### The signing key
+
+The **private key is never in the repo.** The release workflow reads it from the
+repository secret `UPDATE_SIGNING_KEY`; the **public** key is pinned in the app,
+in `apps/wardmast_cli/priv/update_public_keys.txt`, compiled into the `ward`
+escript (nothing at run time can add a key).
+
+**Creating it (one time, operator):**
+
+```sh
+# 1. Generate an Ed25519 key. Keep this file off the repo and off shared disks.
+openssl genpkey -algorithm ed25519 -out update-signing.pem
+
+# 2. The public half, as base64 of the raw 32 bytes (44 characters):
+openssl pkey -in update-signing.pem -pubout -outform DER | tail -c 32 | base64
+
+# 3. Pin it: add one line to apps/wardmast_cli/priv/update_public_keys.txt
+#      k1 <the 44 characters from step 2>
+#    commit it, and ship a release that contains it.
+
+# 4. Give CI the private half (repo Wardmast/wardmast):
+gh secret set UPDATE_SIGNING_KEY < update-signing.pem
+#    optional: a repository *variable* naming the key, if not k1
+gh variable set UPDATE_SIGNING_KEY_ID --body k1
+
+# 5. Put update-signing.pem in the password manager / offline backup, then
+shred -u update-signing.pem   # or `rm -P` on macOS
+```
+
+Order matters: an app can only verify a key it was **built with**. The first
+release that carries the pinned line is installed by hand (package download);
+releases signed after it update in place. Until the secret is set the workflow
+publishes everything else and logs a warning: *Update artifacts not signed*.
+
+**Rotating.** (1) Generate a new key `k2`; (2) add `k2 <public>` **next to** `k1`
+in `update_public_keys.txt` and ship a release signed with `k1` (apps now trust
+both); (3) set `UPDATE_SIGNING_KEY` to the new key and
+`UPDATE_SIGNING_KEY_ID=k2` and sign from then on; (4) once the releases that only
+know `k1` are old enough, delete the `k1` line in a later release. Apps that
+skipped step 2's release cannot verify `k2` and must update by package once. If
+`k1` is **compromised**, delete its line, ship a release (by package: an update
+signed by the old key must not be the carrier), and rotate the secret at once —
+anyone still holding a build that pins `k1` trusts whatever `k1` signs, which is
+why the line is removed rather than the key merely replaced.
+
+### Configuration
+
+| Variable | Meaning |
+|---|---|
+| `WARDMAST_UPDATE_FEED` | The feed (above). Default: public GitHub Releases of `Wardmast/wardmast`. |
+| `WARDMAST_UPDATE_CHECK` | `0` / `false` turns the check off. |
+| `WARDMAST_UPDATE_CHECK_INTERVAL_HOURS` | Poll interval (default 6). |
+| `UPDATE_SIGNING_KEY` (CI secret) | Ed25519 PEM private key the workflow signs with. |
+| `UPDATE_SIGNING_KEY_ID` (CI variable) | Key id written into the manifest (default `k1`). |
+
+### Known limits
+
+* Only the **server release** is updated in place; a new Tauri shell needs a new
+  package. The shell side of this (running `current`, the install record, the
+  relaunch hold) is Rust that CI compiles and tests; it was not built or run in
+  the environment that wrote it.
+* The desktop-shell restart is the shell's relaunch after SIGTERM: if the new
+  release never boots, the shell's own boot-failure rule (3 attempts) applies
+  until the updater's green-wait times out and rolls back. After a rollback that
+  left the shell on the failure screen, *Try again* relaunches the prior release.
+* On a first update the success line reads "was <bundle dir>" (the bundled
+  release's directory name) rather than a version.

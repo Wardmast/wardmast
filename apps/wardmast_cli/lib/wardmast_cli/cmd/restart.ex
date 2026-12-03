@@ -43,6 +43,7 @@ defmodule WardmastCli.Cmd.Restart do
   """
 
   alias WardmastCli.{ArgParser, Client, Cmd.Doctor, Cmd.Start, Output, RunLabel, Supervisor}
+  alias WardmastCli.Cmd.ReleaseDeploy.AppUpdate.InstallGuard
 
   @switches [json: :boolean, timeout: :integer, force: :boolean]
 
@@ -127,7 +128,15 @@ defmodule WardmastCli.Cmd.Restart do
 
         :unmanaged ->
           port = api_port()
-          [stop_phoenix(port), Start.start_phoenix(root)]
+
+          if desktop_supervised?() do
+            # The desktop shell owns the release process and relaunches it from
+            # `<data-home>/current` when it exits, so starting a second one here
+            # would race it for the port. Stopping is all that is needed.
+            [stop_phoenix(port)]
+          else
+            [stop_phoenix(port), Start.start_phoenix(root)]
+          end
       end
 
     if Enum.any?(actions, &match?({:systemd_restart, :down, _}, &1)) do
@@ -226,6 +235,12 @@ defmodule WardmastCli.Cmd.Restart do
   end
 
   defp probe_systemd, do: Supervisor.impl().service_state()
+
+  # The release is supervised by the desktop shell only while a shell is running:
+  # `desktop-install.json` outlives it (and on Linux shares `~/.wardmast` with a
+  # CLI-started server), so the shell's recorded pid has to be alive.
+  defp desktop_supervised?,
+    do: InstallGuard.shell_running?()
 
   defp refuse_if_unit_file_on_disk! do
     unit_file = Supervisor.impl().unit_file_name()

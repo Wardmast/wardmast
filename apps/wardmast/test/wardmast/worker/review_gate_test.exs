@@ -274,6 +274,21 @@ defmodule Wardmast.Worker.ReviewGateTest do
     end
   end
 
+  describe "note_no_verdict_cause/4 entry-wrapper lines (bd-1wb8k1)" do
+    test "an `arbiter entry:` line the event feed carries fills ended_by" do
+      # newest-first, as the gate keeps `state.lines`
+      lines = [
+        "arbiter entry: the command ended by signal 15 (exit 143)",
+        "⏵ Bash(mix test)"
+      ]
+
+      state = ReviewGate.note_no_verdict_cause(%{task_id: "t1"}, 0, lines, nil)
+      [cause] = state.no_verdict_causes
+
+      assert cause.text =~ "Ended by: arbiter entry: the command ended by signal 15 (exit 143)"
+    end
+  end
+
   # ---- cap/2 truncation (escalation payload safety) ------------------------
 
   describe "cap/2" do

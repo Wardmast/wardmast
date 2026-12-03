@@ -33,7 +33,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSeedLayerTest do
     File.mkdir_p!(wt)
 
     System.cmd(H.shell(), [Path.join(bin, "seed-layer"), built.layer, wt, runs_at],
-      env: [{"ARB_BIN_DIR", bin}, {"LANG", "C.UTF-8"}] ++ env,
+      env: H.scrub_pod_env() ++ [{"ARB_BIN_DIR", bin}, {"LANG", "C.UTF-8"}] ++ env,
       stderr_to_stdout: true
     )
   end

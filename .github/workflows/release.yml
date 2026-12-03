@@ -1109,3 +1109,77 @@ jobs:
             echo
             echo "First release only: check the three packages are public (Package settings, Change visibility)."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Signed update manifest for the desktop app's in-app updater (bd-4sx1tl, PKG 14,
+  # docs/self-update.md "Feed format and signing"). Fetches the server tarballs the
+  # build jobs attached to the release, signs each one's (tag, platform, asset,
+  # sha256, size) with the Ed25519 key in the UPDATE_SIGNING_KEY repository secret,
+  # and attaches arbiter-<tag>-update.json.
+  #
+  # The signing key is read from the secret only; it is never in the repo. With the
+  # secret absent this job warns and publishes nothing: the release itself is
+  # unaffected (nothing needs this job, and it does not need to succeed for the
+  # tarballs, packages or images to be published). The public half belongs in
+  # apps/wardmast_cli/priv/update_public_keys.txt.
+  update-manifest:
+    name: Signed update manifest
+    needs: [build, build-macos, build-macos-intel]
+    # Run when the Linux build succeeded even if a macOS job failed or was skipped:
+    # the manifest lists whichever tarballs exist.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    permissions:
+      contents: write
+
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+      UPDATE_SIGNING_KEY_ID: ${{ vars.UPDATE_SIGNING_KEY_ID }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign the update artifacts
+        run: |
+          mkdir -p "${RUNNER_TEMP}/assets"
+          if [ -z "${UPDATE_SIGNING_KEY}" ]; then
+            scripts/sign-update-manifest.sh "${TAG}" "${RUNNER_TEMP}/assets" "${RUNNER_TEMP}/update.json"
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # `|| true`: a platform whose build failed simply has no tarball; the
+          # script warns and leaves it out of the manifest.
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir "${RUNNER_TEMP}/assets" \
+            --pattern "arbiter-${TAG}-linux.tar.gz" \
+            --pattern "arbiter-${TAG}-darwin-arm64.tar.gz" \
+            --pattern "arbiter-${TAG}-darwin-x86_64.tar.gz" || true
+          scripts/sign-update-manifest.sh "${TAG}" "${RUNNER_TEMP}/assets" "${RUNNER_TEMP}/update.json"
+          if [ -f "${RUNNER_TEMP}/update.json" ]; then
+            cp "${RUNNER_TEMP}/update.json" "arbiter-${TAG}-update.json"
+            echo "SIGNED=true" >> "$GITHUB_ENV"
+          else
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Publish the update manifest
+        if: env.SIGNED == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          files: arbiter-${{ needs.build.outputs.tag }}-update.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Summary
+        run: |
+          {
+            if [ "${SIGNED}" = "true" ]; then
+              echo "### Update manifest for ${TAG}: signed"
+            else
+              echo "### Update manifest for ${TAG}: NOT signed"
+              echo "The \`UPDATE_SIGNING_KEY\` secret is not set (or no tarball was found), so no in-app update is offered for this release. See docs/self-update.md, \"Signing key\"."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

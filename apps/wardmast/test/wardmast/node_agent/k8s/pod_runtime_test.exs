@@ -59,7 +59,11 @@ defmodule Wardmast.NodeAgent.K8s.PodRuntimeTest do
   end
 
   defp sh(script, env),
-    do: System.cmd(H.shell(), [H.script(script)], env: env, stderr_to_stdout: true)
+    do:
+      System.cmd(H.shell(), [H.script(script)],
+        env: H.scrub_pod_env() ++ env,
+        stderr_to_stdout: true
+      )
 
   test "seed redeems the nonce and builds the private-clone layout", ctx do
     assert {out, 0} = sh("seed", ctx.env)
@@ -363,10 +367,55 @@ defmodule Wardmast.NodeAgent.K8s.PodRuntimeTest do
 
       assert {"s3cret\n", 0} =
                System.cmd(H.shell(), [script, "sh", "-c", ~S(echo "$TOKEN")],
-                 stderr_to_stdout: true
+                 stderr_to_stdout: true,
+                 env: H.scrub_pod_env()
                )
 
       refute File.exists?(env_file)
+    end
+
+    # bd-1wb8k1: on a cluster pod this suite runs *inside* a worker whose own entry wrapper
+    # is shipping the agent's event feed (ARB_EVENTS=1, ARB_EVENTS_DIR=...). The wrapper under
+    # test inherited that environment, took the event-feed branch and `rm -f`'d, truncated and
+    # re-created the REAL pod's events.ndjson and fifo (and posted to its controller).
+    test "leaves the real event feed alone when the pod env vars are set", ctx do
+      assert {_, 0} = sh("seed", ctx.env)
+      env_file = Path.join(ctx.dirs.run, "env")
+
+      real = Path.join(ctx.tmp_dir, "real-pod-events")
+      File.mkdir_p!(real)
+      ndjson = Path.join(real, "events.ndjson")
+      fifo = Path.join(real, "events.fifo")
+      File.write!(ndjson, ~s({"type":"real"}\n))
+      {_, 0} = System.cmd("mkfifo", [fifo])
+      %{inode: fifo_inode} = File.stat!(fifo)
+
+      pod_env = %{
+        "ARB_EVENTS" => "1",
+        "ARB_EVENTS_DIR" => real,
+        "ARB_RUN_DIR" => Path.join(ctx.tmp_dir, "real-run"),
+        "ARB_BRIDGE_ADDR" => "203.0.113.1",
+        "ARB_EVENTS_FINAL_TRIES" => "1"
+      }
+
+      previous = Map.new(pod_env, fn {k, _} -> {k, System.get_env(k)} end)
+      System.put_env(pod_env)
+
+      on_exit(fn ->
+        for {k, v} <- previous, do: if(v, do: System.put_env(k, v), else: System.delete_env(k))
+      end)
+
+      script = Path.join(ctx.tmp_dir, "entry.sh")
+      File.write!(script, String.replace(PodScripts.entry(), PodScripts.env_file(), env_file))
+
+      assert {"s3cret\n", 0} =
+               System.cmd(H.shell(), [script, "sh", "-c", ~S(echo "$TOKEN")],
+                 stderr_to_stdout: true,
+                 env: H.scrub_pod_env()
+               )
+
+      assert File.read!(ndjson) == ~s({"type":"real"}\n)
+      assert File.stat!(fifo).inode == fifo_inode
     end
   end
 
@@ -503,7 +552,7 @@ defmodule Wardmast.NodeAgent.K8s.PodRuntimeTest do
         :exit_status,
         :stderr_to_stdout,
         args: [H.script("snapshotter")],
-        env: for({k, v} <- env, do: {String.to_charlist(k), String.to_charlist(v)})
+        env: H.port_env(H.scrub_pod_env() ++ env)
       ])
 
     {:os_pid, os_pid} = Port.info(port, :os_pid)
