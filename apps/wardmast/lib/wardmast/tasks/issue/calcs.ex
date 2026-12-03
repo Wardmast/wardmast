@@ -32,9 +32,11 @@ defmodule Wardmast.Tasks.Issue.Calcs do
       ids = Enum.map(issues, & &1.id)
 
       edges =
-        Wardmast.Tasks.Dependency
-        |> Ash.Query.filter(type == ^parent_of and from_issue_id in ^ids)
-        |> Ash.read!()
+        Wardmast.Tasks.IdChunks.flat_map(ids, fn chunk ->
+          Wardmast.Tasks.Dependency
+          |> Ash.Query.filter(type == ^parent_of and from_issue_id in ^chunk)
+          |> Ash.read!()
+        end)
 
       counts = Enum.frequencies_by(edges, & &1.from_issue_id)
       {:ok, Enum.map(issues, fn i -> Map.get(counts, i.id, 0) end)}
@@ -51,14 +53,28 @@ defmodule Wardmast.Tasks.Issue.Calcs do
       ids = Enum.map(issues, & &1.id)
 
       edges =
-        Wardmast.Tasks.Dependency
-        |> Ash.Query.filter(type == ^parent_of and from_issue_id in ^ids)
-        |> Ash.Query.load(:to_issue)
-        |> Ash.read!()
+        Wardmast.Tasks.IdChunks.flat_map(ids, fn chunk ->
+          Wardmast.Tasks.Dependency
+          |> Ash.Query.filter(type == ^parent_of and from_issue_id in ^chunk)
+          |> Ash.read!()
+        end)
+
+      # Not `Ash.Query.load(:to_issue)`: that is one `id = ? OR …` chain over
+      # every child edge (bd-cnqr2e).
+      closed =
+        edges
+        |> Enum.map(& &1.to_issue_id)
+        |> Wardmast.Tasks.IdChunks.flat_map(fn chunk ->
+          Wardmast.Tasks.Issue
+          |> Ash.Query.filter(id in ^chunk and state == :closed)
+          |> Ash.Query.select([:id])
+          |> Ash.read!()
+        end)
+        |> MapSet.new(& &1.id)
 
       closed_counts =
         edges
-        |> Enum.filter(fn e -> e.to_issue && e.to_issue.state == :closed end)
+        |> Enum.filter(&MapSet.member?(closed, &1.to_issue_id))
         |> Enum.frequencies_by(& &1.from_issue_id)
 
       {:ok, Enum.map(issues, fn i -> Map.get(closed_counts, i.id, 0) end)}
