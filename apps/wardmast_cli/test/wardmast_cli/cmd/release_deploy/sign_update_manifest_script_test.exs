@@ -98,6 +98,30 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.SignUpdateManifestScriptTest do
     refute File.exists?(out)
   end
 
+  test "an openssl without pkeyutl -rawin fails with a message naming the requirement",
+       %{dir: dir, pem: pem} do
+    fake = Path.join(dir, "fake-openssl")
+    File.write!(fake, "#!/bin/sh\necho 'pkeyutl: Option unknown option -rawin' >&2\nexit 1\n")
+    File.chmod!(fake, 0o755)
+    File.write!(Path.join(dir, "arbiter-v3.0.0-linux.tar.gz"), "x")
+
+    # PATH's only openssl is the fake; the Homebrew fallbacks are absent on a Linux host.
+    bin = Path.join(dir, "bin")
+    File.mkdir_p!(bin)
+    File.cp!(fake, Path.join(bin, "openssl"))
+
+    {text, code, out} =
+      run_script(dir, "v3.0.0", [
+        {"UPDATE_SIGNING_KEY", pem},
+        {"OPENSSL", fake},
+        {"PATH", "#{bin}:/usr/bin:/bin"}
+      ])
+
+    assert code == 1
+    assert text =~ "-rawin"
+    refute File.exists?(out)
+  end
+
   test "a malformed key fails loudly instead of publishing something unsigned", %{dir: dir} do
     File.write!(Path.join(dir, "arbiter-v3.0.0-linux.tar.gz"), "x")
     {text, code, _} = run_script(dir, "v3.0.0", [{"UPDATE_SIGNING_KEY", "not a key"}])

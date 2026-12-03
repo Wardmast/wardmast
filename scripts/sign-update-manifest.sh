@@ -45,6 +45,22 @@ if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
   exit 0
 fi
 
+# Ed25519 signing needs `pkeyutl -rawin` (OpenSSL 3.x). macOS's /usr/bin/openssl
+# is LibreSSL and rejects it, so look for a capable one: $OPENSSL, PATH, Homebrew.
+openssl_bin=""
+for cand in "${OPENSSL:-}" openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+  [ -n "$cand" ] || continue
+  if "$cand" pkeyutl -help 2>&1 | grep -q -- '-rawin'; then
+    openssl_bin="$cand"
+    break
+  fi
+done
+if [ -z "$openssl_bin" ]; then
+  echo "sign-update-manifest: needs an openssl whose pkeyutl supports -rawin (OpenSSL 3.x; macOS's LibreSSL does not). Install one (brew install openssl@3) or set OPENSSL=/path/to/openssl" >&2
+  exit 1
+fi
+openssl() { command "$openssl_bin" "$@"; }
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 umask 077
