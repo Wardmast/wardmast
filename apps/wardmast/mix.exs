@@ -77,7 +77,7 @@ defmodule Wardmast.MixProject do
       {:ash_phoenix, "~> 2.0"},
       {:ash_paper_trail, "~> 0.5"},
       {:ash_sqlite, "~> 0.2"},
-      {:ash, "~> 3.0"},
+      {:ash, "~> 3.39"},
 
       # Encrypt sensitive Workspace attributes (tracker/merger secrets) at rest.
       # ash_cloak wires the Cloak vault into the Ash resource; cloak provides the

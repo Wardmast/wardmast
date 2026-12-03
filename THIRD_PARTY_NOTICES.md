@@ -6,7 +6,7 @@ do not edit it by hand.
 
 | Package | Version | License(s) |
 | --- | --- | --- |
-| ash | 3.31.3 | MIT |
+| ash | 3.39.0 | MIT |
 | ash_cloak | 0.2.1 | MIT |
 | ash_paper_trail | 0.6.0 | MIT |
 | ash_phoenix | 2.3.24 | MIT |
@@ -18,12 +18,12 @@ do not edit it by hand.
 | cloak | 1.1.4 | MIT |
 | credo | 1.7.19 | MIT |
 | crontab | 1.2.0 | MIT |
-| crux | 0.1.4 | MIT |
+| crux | 0.1.5 | MIT |
 | db_connection | 2.10.2 | Apache-2.0 |
-| decimal | 3.1.1 | Apache-2.0 |
+| decimal | 3.2.0 | Apache-2.0 |
 | dialyxir | 1.4.7 | Apache-2.0 |
 | dns_cluster | 0.2.0 | MIT |
-| ecto | 3.14.1 | Apache-2.0 |
+| ecto | 3.14.3 | Apache-2.0 |
 | ecto_sql | 3.14.0 | Apache-2.0 |
 | ecto_sqlite3 | 0.24.1 | MIT |
 | elixir_make | 0.10.0 | Apache-2.0 |
@@ -49,7 +49,7 @@ do not edit it by hand.
 | mime | 2.0.7 | Apache-2.0 |
 | mint | 1.9.3 | Apache-2.0 |
 | mint_web_socket | 1.0.6 | Apache-2.0 |
-| multigraph | 0.16.1-mg.4 | MIT |
+| multigraph | 0.16.1-mg.5 | MIT |
 | nimble_options | 1.1.1 | Apache-2.0 |
 | nimble_parsec | 1.4.2 | Apache-2.0 |
 | nimble_pool | 1.1.0 | Apache-2.0 |
@@ -61,20 +61,20 @@ do not edit it by hand.
 | phoenix_live_view | 1.1.33 | MIT |
 | phoenix_pubsub | 2.2.0 | MIT |
 | phoenix_template | 1.0.4 | MIT |
-| plug | 1.20.3 | Apache-2.0 |
-| plug_crypto | 2.2.0 | Apache-2.0 |
+| plug | 1.20.4 | Apache-2.0 |
+| plug_crypto | 2.2.1 | Apache-2.0 |
 | quantum | 3.5.3 | Apache-2.0 |
-| reactor | 1.0.6 | MIT |
+| reactor | 1.0.8 | MIT |
 | req | 0.7.3 | Apache-2.0 |
 | rustler | 0.38.0 | MIT, Apache-2.0 |
 | rustler_precompiled | 0.9.0 | Apache-2.0 |
 | sobelow | 0.15.0 | Apache-2.0 |
-| sourceror | 1.12.2 | Apache-2.0 |
-| spark | 2.7.2 | MIT |
-| splode | 0.3.2 | MIT |
+| sourceror | 1.13.0 | Apache-2.0 |
+| spark | 2.7.10 | MIT |
+| splode | 0.3.3 | MIT |
 | stream_data | 1.4.0 | Apache-2.0 |
 | tailwind | 0.4.1 | MIT |
-| telemetry | 1.4.2 | Apache-2.0 |
+| telemetry | 1.4.3 | Apache-2.0 |
 | telemetry_metrics | 1.1.0 | Apache-2.0 |
 | telemetry_poller | 1.3.0 | Apache-2.0 |
 | telemetry_registry | 0.3.2 | Apache-2.0 |
