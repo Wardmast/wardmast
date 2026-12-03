@@ -111,7 +111,8 @@ defmodule Wardmast.Settings.Installation do
     :worker_cli_set_hold,
     :worker_image_local_published,
     :dashboard_dismissed_update_version,
-    :dashboard_dismissed_deploy
+    :dashboard_dismissed_deploy,
+    :first_run_wizard
   ]
 
   actions do
@@ -281,6 +282,13 @@ defmodule Wardmast.Settings.Installation do
       allow_nil? true
 
       description "dashboard.dismissed_deploy: key (tag + finish time) of the deploy-outcome banner the operator dismissed; nil = none."
+    end
+
+    attribute :first_run_wizard, :string do
+      public? true
+      allow_nil? true
+
+      description "first_run_wizard: how the first-run wizard ended, `completed` or `skipped` (`Wardmast.FirstRun`); nil = not yet finished or skipped."
     end
 
     attribute :nodes_public_url, :string do

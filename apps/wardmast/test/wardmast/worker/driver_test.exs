@@ -175,11 +175,57 @@ defmodule Wardmast.Worker.DriverTest do
 
       on_exit(fn -> if Process.alive?(worker_pid), do: GenServer.stop(worker_pid, :normal) end)
 
-      {:ok, worker_pid: worker_pid, machine_pid: machine_pid, driver_pid: driver_pid}
+      # Monitor from the moment the driver exists, then wait for it to have
+      # handled its first `:check_worker`. The tests below kill the machine and
+      # assert the driver's exit reason; had the driver already gone (a
+      # worker/machine DOWN, a sweep of the global supervisors) a monitor made
+      # in the test body would report `:noproc` and hide which exit it was.
+      # Failing here, with the real reason, keeps that out of the test body
+      # (#1712).
+      driver_ref = Process.monitor(driver_pid)
+      # A dead driver makes `:sys.get_state/1` exit with `:noproc`, so catch it
+      # and read the DOWN message, which carries the real exit reason.
+      try do
+        :sys.get_state(driver_pid)
+      catch
+        :exit, _ -> :ok
+      end
+
+      receive do
+        {:DOWN, ^driver_ref, :process, _pid, reason} ->
+          # Every Driver stop path is `{:stop, :normal, _}`, so the reason alone
+          # cannot say which one ran. Liveness of the worker and machine, the
+          # worker's snapshot and the stopping flag tell the candidates apart:
+          # worker DOWN (worker dead), machine DOWN (machine dead), or a first
+          # check that saw the worker :finished (both alive, snapshot shows it).
+          worker_snapshot =
+            try do
+              Worker.state(worker_pid)
+            catch
+              :exit, why -> {:exit, why}
+            end
+
+          flunk(
+            "driver exited during setup, before the test acted: #{inspect(reason)}; " <>
+              "worker_alive=#{Process.alive?(worker_pid)} " <>
+              "machine_alive=#{Process.alive?(machine_pid)} " <>
+              "node_stopping=#{inspect(Worker.node_stopping?())} " <>
+              "override=#{inspect(Application.get_env(:wardmast, :worker_node_stopping_override))} " <>
+              "worker=#{inspect(worker_snapshot)}"
+          )
+      after
+        0 -> :ok
+      end
+
+      {:ok,
+       worker_pid: worker_pid,
+       machine_pid: machine_pid,
+       driver_pid: driver_pid,
+       driver_ref: driver_ref}
     end
 
     test "a :shutdown exit leaves the worker for its own terminate/2", ctx do
-      ref = Process.monitor(ctx.driver_pid)
+      ref = ctx.driver_ref
 
       :ok =
         DynamicSupervisor.terminate_child(Wardmast.Workflows.MachineSupervisor, ctx.machine_pid)
@@ -199,7 +245,7 @@ defmodule Wardmast.Worker.DriverTest do
         end
       end)
 
-      ref = Process.monitor(ctx.driver_pid)
+      ref = ctx.driver_ref
       # A machine that overran its shutdown budget is killed, not shut down.
       Process.exit(ctx.machine_pid, :kill)
 

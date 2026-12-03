@@ -3469,10 +3469,16 @@ defmodule Wardmast.Worker.ReviewGate do
         # bd-56z2wz: under `sandbox.backend: auto` the round runs where the checkout lives
         policy = GitLayout.concretize(policy, Map.get(state, :worktree_path))
 
-        if fix_round_container?(policy, state, provider),
-          do: policy,
-          else: SecurityPolicy.for_review_spawn(policy)
+        fix_round_policy(policy, state, provider)
     end
+  end
+
+  # The policy a fix round's implementer spawns under: the implement backend when it
+  # keeps podman on the private clone it stands in, else the review backend.
+  defp fix_round_policy(policy, state, provider) do
+    if fix_round_container?(policy, state, provider),
+      do: policy,
+      else: SecurityPolicy.for_review_spawn(policy)
   end
 
   # bd-49l0eo: whether a fix round keeps the workspace's podman backend: `policy`
@@ -3506,11 +3512,26 @@ defmodule Wardmast.Worker.ReviewGate do
   # resolved: does this round's implementer run in a container? An unsupported
   # provider on a podman repo is held before it ever spawns, so the answer
   # does not depend on it.
-  defp container_fix_round?(state) do
+  #
+  # bd-9bnw16: a linked worktree (a local Gemini or Claude implementer's layout) is
+  # not exempt. It runs under `sandbox.review_backend` (`fix_round_policy/3`), and
+  # when that is podman the round IS a container round: `ContainerSpawn.prepare/1`
+  # converts a clean, pushed linked worktree to a private clone first. So the
+  # prompts, the push decision and the placement layout read the same backend the
+  # spawn does, rather than calling that round "not a container".
+  @doc false
+  def container_fix_round?(state) do
     ws = load_workspace(Map.get(state, :workspace_id))
     policy = SecurityPolicy.resolve(ws, %{}, Map.get(state, :repo))
 
-    ContainerSpawn.podman?(policy) and PrivateClone.clone?(Map.get(state, :worktree_path))
+    if PrivateClone.clone?(Map.get(state, :worktree_path)) do
+      ContainerSpawn.podman?(policy)
+    else
+      policy
+      |> GitLayout.concretize(Map.get(state, :worktree_path))
+      |> SecurityPolicy.for_review_spawn()
+      |> ContainerSpawn.podman?()
+    end
   end
 
   # A containerised fix round the host pushes for: no scoped credential to push with.
@@ -5020,12 +5041,15 @@ defmodule Wardmast.Worker.ReviewGate do
   #     behind it. No reviewer rejected the head and no round row exists, so
   #     delivering REQUEST_CHANGES invented a verdict, put the gate's thread in as
   #     its findings ("not converged after N round(s)") and, identical on the next
-  #     resume, read as "not converging". It is reported as what it is, an
-  #     inconclusive gate (`{:no_verdict, _}`: parked, escalated, no fix round, no
-  #     findings digest), naming the failure.
+  #     resume, read as "not converging". It is reported as what it is: parked
+  #     (`{:parked, :implementer_unstartable, _}`: escalated, no fix round, no
+  #     findings digest), naming the failure. Not as `{:no_verdict, _}`, whose
+  #     escalation says the reviewer produced no parseable VERDICT line, which is
+  #     false here: no reviewer ran (bd-9bnw16).
   defp unstartable_verdict(%{revise_source: source} = state, reason, findings)
        when source in [:ci, :screenshots, :conflict],
-       do: {:no_verdict, unstartable_payload(state, source, reason, findings)}
+       do:
+         {:parked, :implementer_unstartable, unstartable_payload(state, source, reason, findings)}
 
   defp unstartable_verdict(state, _reason, _findings), do: terminal_reject_verdict(state)
 
@@ -8557,15 +8581,17 @@ defmodule Wardmast.Worker.ReviewGate do
     end
   end
 
-  defp fix_round_layout(state, ws, provider) do
+  @doc false
+  def fix_round_layout(state, ws, provider) do
     policy =
       ws
       |> SecurityPolicy.resolve(%{}, Map.get(state, :repo))
       |> GitLayout.concretize(Map.get(state, :worktree_path))
 
-    if fix_round_container?(policy, state, provider),
-      do: GitLayout.for_policy(policy),
-      else: :linked_worktree
+    # bd-9bnw16: the layout of the backend the spawn runs under (`fix_round_policy/3`),
+    # so a linked worktree on a podman `review_backend` is placed as the container
+    # round it is, and one on bwrap stays a linked worktree.
+    policy |> fix_round_policy(state, provider) |> GitLayout.for_policy()
   end
 
   defp placement_provider(state, ws) do

@@ -98,6 +98,7 @@ defmodule WardmastWeb.SessionIndexLive do
   alias Wardmast.Sessions.AccountCredentials
   alias Wardmast.Sessions.DisplayName
   alias Wardmast.Sessions.LaunchProviders
+  alias Wardmast.Sessions.Resume
   alias Wardmast.Tasks.Workspace
   alias WardmastWeb.CoreComponents.Core
   alias WardmastWeb.CoreComponents.Data
@@ -149,6 +150,7 @@ defmodule WardmastWeb.SessionIndexLive do
       |> assign(:launch_remote_control?, true)
       |> assign(:workspaces, [])
       |> assign(:sessions, [])
+      |> assign(:resume_offers, MapSet.new())
       |> assign(:running_count, 0)
       |> assign(:usage_by_session, %{})
       |> assign(:sessions_loaded?, false)
@@ -209,6 +211,28 @@ defmodule WardmastWeb.SessionIndexLive do
      assign(socket, :kill_candidate, Enum.find(socket.assigns.sessions, &(&1.id == id)))}
   end
 
+  # bd-avph78 (HC T12): relaunch an ended coordinator session, resuming its
+  # provider session where it can. A cold-start fallback is said out loud — the
+  # flash carries `resume_note`, and the row keeps it.
+  def handle_event("relaunch", %{"id" => id}, socket) do
+    case Sessions.relaunch(id) do
+      {:ok, session} ->
+        {:noreply,
+         socket
+         |> put_flash(relaunch_flash_kind(session), relaunch_flash(session))
+         |> refresh()
+         |> open_in_dock(session.id)}
+
+      {:error, reason} ->
+        Logger.error("SessionIndexLive: relaunch #{id} failed: #{inspect(reason)}")
+
+        {:noreply,
+         socket
+         |> put_flash(:error, "Could not relaunch that session: #{describe(reason)}")
+         |> refresh()}
+    end
+  end
+
   def handle_event("retry_sessions", _params, socket) do
     {:noreply, socket |> assign(:sessions_error, nil) |> refresh()}
   end
@@ -263,6 +287,7 @@ defmodule WardmastWeb.SessionIndexLive do
 
     socket
     |> assign(:sessions, sessions)
+    |> assign(:resume_offers, resume_offers(sessions))
     |> assign(:running_count, running_count)
     |> assign(:sessions_loaded?, true)
     |> assign(:sessions_error, nil)
@@ -718,7 +743,36 @@ defmodule WardmastWeb.SessionIndexLive do
     do: Wardmast.Sessions.CoordinatorDefaults.describe_refusal(details)
 
   def describe({:launch_failed, status, _out}), do: "the launch command exited #{status}"
+  # bd-avph78: relaunch refusals.
+  def describe(:still_running), do: "it is still running — end it first"
+  def describe(:not_relaunchable), do: "only coordinator sessions can be relaunched"
+
+  def describe({:already_relaunched, child_id}),
+    do: "it was already relaunched (#{short_id(child_id)} is still running)"
+
   def describe(reason), do: inspect(reason)
+
+  # The most recent ended coordinator rows get their resume offer worked out
+  # (one transcript lookup each); older history just offers a plain Relaunch,
+  # which still resumes or says why it could not.
+  @resume_offer_limit 20
+
+  defp resume_offers(sessions) do
+    sessions
+    |> Enum.filter(&Resume.relaunchable?/1)
+    |> Enum.take(@resume_offer_limit)
+    |> Enum.filter(&Resume.offer?/1)
+    |> MapSet.new(& &1.id)
+  end
+
+  defp relaunch_flash_kind(%{resume_mode: :cold}), do: :error
+  defp relaunch_flash_kind(_session), do: :info
+
+  defp relaunch_flash(%{resume_mode: :cold, resume_note: note}),
+    do: "Relaunched cold. #{note}"
+
+  defp relaunch_flash(%{resume_note: note}) when is_binary(note), do: "Relaunched. #{note}"
+  defp relaunch_flash(_session), do: "Relaunched."
 
   @impl true
   def render(assigns) do
@@ -861,6 +915,15 @@ defmodule WardmastWeb.SessionIndexLive do
                 {session.end_reason}
               </span>
 
+              <span
+                :if={session.resume_mode}
+                id={"session-#{session.id}-resume-note"}
+                data-resume-mode={session.resume_mode}
+                class="text-[11px] text-[var(--text-label)] italic"
+              >
+                {session.resume_note}
+              </span>
+
               <span class="ml-auto flex items-center gap-2">
                 <%!-- Not a navigation: the window opens in the dock, on this
                       page. An ended session opens too, and since bd-3tf4oo its
@@ -879,6 +942,21 @@ defmodule WardmastWeb.SessionIndexLive do
                   phx-value-id={session.id}
                 >
                   {if session.status == :running, do: "Open in dock", else: "View transcript"}
+                </Core.button>
+
+                <%!-- bd-avph78: an ended coordinator session can be relaunched.
+                      "Resume" when its provider session is still on disk, a
+                      plain "Relaunch" (which says why if it has to start cold)
+                      when it is not. --%>
+                <Core.button
+                  :if={Resume.relaunchable?(session)}
+                  id={"relaunch-session-#{session.id}"}
+                  size="sm"
+                  variant="secondary"
+                  phx-click="relaunch"
+                  phx-value-id={session.id}
+                >
+                  {if MapSet.member?(@resume_offers, session.id), do: "Resume", else: "Relaunch"}
                 </Core.button>
 
                 <Core.button

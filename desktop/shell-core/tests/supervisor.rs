@@ -1,9 +1,11 @@
 mod common;
 
 use arbiter_shell_core::http;
-use arbiter_shell_core::supervisor::{State, StopOutcome, Supervisor};
+use arbiter_shell_core::supervisor::{CredentialCheck, State, StopOutcome, Supervisor};
 use common::{Fake, WAIT};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 fn running(s: &State) -> bool {
@@ -195,4 +197,47 @@ fn stop_during_backoff_does_not_relaunch() {
     sup.stop();
     assert_eq!(sup.state(), State::Stopped);
     assert_eq!(fake.starts(), 1);
+}
+
+#[test]
+fn unreachable_keychain_fails_without_boot_loop_and_recovers_on_retry() {
+    let mut fake = Fake::new("cred-unavail", &[]);
+    let reachable = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&reachable);
+    fake.config.prepare_credentials = Some(CredentialCheck(Arc::new(move || {
+        if flag.load(Ordering::SeqCst) {
+            Ok(vec![(
+                "WARDMAST_CLOAK_KEY_REF".into(),
+                "keychain:dev.arbiter.wardmast#cloak-key".into(),
+            )])
+        } else {
+            Err("the OS keychain is not reachable for item dev.arbiter.wardmast#cloak-key".into())
+        }
+    })));
+
+    let sup = Supervisor::start(fake.config.clone());
+    let events = sup.subscribe();
+    let state = sup
+        .wait_for(WAIT, |s| matches!(s, State::BootFailed { .. }))
+        .expect("boot failed immediately");
+    match state {
+        State::BootFailed { reason, .. } => {
+            assert!(reason.contains("not reachable"), "{reason}");
+            assert!(reason.contains("cloak-key"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fake.starts(), 0, "must not spawn or boot-loop the release");
+    let seen: Vec<State> = events.try_iter().collect();
+    assert!(
+        !seen.iter().any(|s| matches!(s, State::Restarting { .. })),
+        "must not enter Restarting backoff loop: {seen:?}"
+    );
+
+    reachable.store(true, Ordering::SeqCst);
+    sup.retry();
+    sup.wait_for(WAIT, running)
+        .expect("starts once keychain is reachable");
+    assert_eq!(fake.starts(), 1);
+    sup.stop();
 }

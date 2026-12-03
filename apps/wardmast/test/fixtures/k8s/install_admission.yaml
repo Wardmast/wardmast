@@ -44,11 +44,11 @@ spec:
   hard:
     limits.cpu: 5700m
     limits.ephemeral-storage: 35Gi
-    limits.memory: 9984Mi
+    limits.memory: 10496Mi
     pods: '5'
     requests.cpu: 2325m
     requests.ephemeral-storage: 16768Mi
-    requests.memory: 4416Mi
+    requests.memory: 4672Mi
 
 ---
 apiVersion: v1
@@ -452,6 +452,10 @@ spec:
               value: mesaana-k3s
             - name: ARB_K8S_SELF_UPGRADE
               value: 'false'
+            - name: RELEASE_MODE
+              value: interactive
+            - name: ERL_AFLAGS
+              value: +S 2:2
             - name: ARB_POD_IP
               valueFrom:
                 fieldRef:
@@ -465,10 +469,10 @@ spec:
           resources:
             limits:
               cpu: '1'
-              memory: 512Mi
+              memory: 1Gi
             requests:
               cpu: 250m
-              memory: 256Mi
+              memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

@@ -294,6 +294,8 @@ defmodule Wardmast.NodeAgent.K8s.HelmChartTest do
       env = controller_env(find!(docs, "Deployment", "wardmast-controller"))
       assert env["ARB_K8S_SELF_UPGRADE"] == "false"
       assert env["ARB_INSTALL_METHOD"] == "helm"
+      assert env["RELEASE_MODE"] == "interactive"
+      assert env["ERL_AFLAGS"] == "+S 2:2"
       assert env["ARB_HELM_RELEASE"] == "mesaana"
       assert env["ARB_NODE_NAME"] == "mesaana"
       assert env["ARB_PRIMARY_URL"] == "https://arbiter.example.test"

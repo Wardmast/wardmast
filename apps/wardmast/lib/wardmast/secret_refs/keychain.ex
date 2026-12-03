@@ -92,6 +92,10 @@ defmodule Wardmast.SecretRefs.Keychain do
         "autolaunch",
         "org.freedesktop.secrets",
         "cannot connect",
+        "could not connect",
+        "connection refused",
+        "not provided by any .service",
+        "serviceunknown",
         "no such interface",
         "dbus",
         "d-bus"

@@ -218,6 +218,182 @@ defmodule Wardmast.Worker.Worktree do
     end
   end
 
+  @doc """
+  Rebuild the linked worktree (layout A) at `path` as a private clone (layout B)
+  of the same branch at the same head, so a container can be given it: a
+  container is never handed a linked worktree (`PrivateClone.mounts/1` refuses
+  one). A local Gemini implementer leaves exactly that, and a fix, conflict or CI
+  pass routed to a container must still start.
+
+  Only when nothing can be lost: the worktree is clean, on a branch, not
+  mid-operation, and its HEAD is on `origin`'s copy of that branch (the same sha,
+  or an ancestor of it). The branch and its commits live in the main repo, so the
+  clone is cut from them (`PrivateClone.create/4`). The old worktree is MOVED
+  ASIDE to a sibling `<path>.linked-<time>-<n>` (never deleted: `git status` does
+  not see ignored files, which may be the only copy of something) and unregistered
+  from the main repo, once the clone exists; its ledger and identity records are
+  dropped, so the tamper check (`PrivateClone.verify/1`, `settle/1`) accepts the new
+  clone. A clone that cannot be built puts the original tree back. Ignored build
+  output in the old tree (`deps/`, `_build/`) is not carried over; the clone is
+  seeded afresh. The aside copy is the operator's to delete.
+
+  Anything else is refused as `{:error, {:linked_worktree_not_converted, path,
+  why}}` with the tree untouched: `:not_a_linked_worktree`, `:detached_head`,
+  `:operation_in_progress`, `:uncommitted_changes`, `:head_not_pushed`,
+  `:wrong_leaf`, or `{:git_failed, _}` when git could not say. A path that is
+  already a private clone is returned as it is.
+
+  Options: `:base` (the target branch whose `origin/<base>` the clone carries;
+  default `"main"`), `:seed_paths` / `:seed` as for `create/4`.
+  """
+  @spec convert_linked_to_clone(path(), keyword()) :: {:ok, path()} | {:error, term()}
+  def convert_linked_to_clone(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    if PrivateClone.clone?(path) do
+      {:ok, path}
+    else
+      with {:ok, repo, branch} <- convertible_linked(path),
+           :ok <- PathGuard.case_collision(worktree_path(branch)) do
+        base = Keyword.get(opts, :base) || "main"
+        Logger.info("Worktree: converting the linked worktree at #{path} to a private clone")
+
+        rebuild_as_clone(path, repo, branch, base, seed_paths(opts))
+      end
+    end
+  end
+
+  # bd-9bnw16: the old tree is moved aside, never deleted. `git status` does not see
+  # ignored files (an `.env`, local config, scratch output), so a "clean" worktree can
+  # still hold work nothing else has. Order: move it (still registered, so a failure can
+  # put it straight back), cut the clone at the leaf, and only once that has succeeded
+  # unregister the aside copy so its checked-out branch no longer blocks the clone's
+  # sync-back. A clone that cannot be built puts the original tree back as it was.
+  defp rebuild_as_clone(path, repo, branch, base, seeds) do
+    aside = aside_path(path)
+
+    with :ok <- move_linked(repo, path, aside),
+         :ok <- PrivateClone.drop_stale_records(path, repo) do
+      case PrivateClone.create(repo, branch, base, seeds) do
+        {:ok, clone} ->
+          unregister_aside(repo, aside)
+          Logger.info("Worktree: the previous linked worktree is kept at #{aside}")
+          {:ok, clone}
+
+        {:error, _} = err ->
+          restore_linked(repo, path, aside)
+          err
+      end
+    end
+  end
+
+  defp aside_path(path),
+    do:
+      "#{Path.expand(path)}.linked-#{System.os_time(:second)}-#{System.unique_integer([:positive])}"
+
+  defp move_linked(repo, path, aside) do
+    case run_git(["worktree", "move", path, aside], cd: repo) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, {:linked_worktree_not_converted, path, reason}}
+    end
+  end
+
+  # Take the aside copy off the main repo's worktree list without touching a file in
+  # it: `.git` is renamed (its content kept), and prune drops the registration of a
+  # worktree whose `.git` is gone.
+  defp unregister_aside(repo, aside) do
+    dot_git = Path.join(aside, ".git")
+    _ = File.rename(dot_git, Path.join(aside, ".git.linked-worktree"))
+    _ = run_git(["worktree", "prune"], cd: repo)
+    :ok
+  end
+
+  # A clone that failed half-way is removed (nothing in it is the only copy: the branch
+  # lives in the main repo), then the original tree is moved back, still registered.
+  defp restore_linked(repo, path, aside) do
+    _ = File.rm_rf(path)
+    _ = PrivateClone.drop_stale_records(path, repo)
+
+    case run_git(["worktree", "move", aside, path], cd: repo) do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error(
+          "Worktree: could not restore #{path} from #{aside} after a failed conversion: " <>
+            inspect(reason)
+        )
+
+        {:error, reason}
+    end
+  end
+
+  defp convertible_linked(path) do
+    refuse = fn why -> {:error, {:linked_worktree_not_converted, path, why}} end
+
+    with {:ok, %File.Stat{type: :regular}} <- File.lstat(Path.join(path, ".git")),
+         # Records an older private clone left at this leaf make `guard/1` refuse
+         # git in it, so no check below could run. Only the records `stale_record?/1`
+         # recognises are dropped (a `.git` file naming the main repo's own
+         # `.git/worktrees/<name>`, never a worker-chosen one); with none, a refusal
+         # changes nothing at all. They describe a clone that is gone, so a refused
+         # worktree losing them is no loss: the tree stays byte-identical.
+         _ = PrivateClone.clear_stale_linked_records(path),
+         repo when is_binary(repo) <- common_dir_repo(path) do
+      case checked_out_branch(path) do
+        {:ok, "HEAD"} -> refuse.(:detached_head)
+        {:ok, branch} -> convertible_branch(path, repo, branch, refuse)
+        {:error, reason} -> refuse.(reason)
+      end
+    else
+      _ -> refuse.(:not_a_linked_worktree)
+    end
+  end
+
+  defp convertible_branch(path, repo, branch, refuse) do
+    with :ok <- check_no_operation(path),
+         :ok <- check_clean(path),
+         :ok <- check_pushed(path, branch),
+         :ok <- check_leaf(path, branch) do
+      {:ok, repo, branch}
+    else
+      {:error, why} -> refuse.(why)
+    end
+  end
+
+  defp check_no_operation(path),
+    do: if(in_progress_operation(path) == nil, do: :ok, else: {:error, :operation_in_progress})
+
+  defp check_clean(path) do
+    case has_uncommitted?(path) do
+      {:ok, false} -> :ok
+      {:ok, true} -> {:error, :uncommitted_changes}
+      {:error, _} = err -> err
+    end
+  end
+
+  # HEAD is on origin's copy of `branch`: the same sha, or an ancestor of it.
+  # Read live (`remote_head/2`), not from a local tracking ref. A branch origin
+  # lacks, or a remote that cannot be reached, is not pushed.
+  defp check_pushed(path, branch) do
+    with {:ok, head} <- run_git(["rev-parse", "HEAD"], cd: path),
+         head = String.trim(head),
+         remote when is_binary(remote) <- remote_head(path, branch),
+         true <-
+           remote == head or
+             match?({:ok, _}, run_git(["merge-base", "--is-ancestor", head, remote], cd: path)) do
+      :ok
+    else
+      {:error, _} = err -> err
+      _ -> {:error, :head_not_pushed}
+    end
+  end
+
+  defp check_leaf(path, branch),
+    do:
+      if(Path.expand(path) == Path.expand(worktree_path(branch)),
+        do: :ok,
+        else: {:error, :wrong_leaf}
+      )
+
   defp replaceable_linked?(path, branch_name) do
     match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join(path, ".git"))) and
       checked_out_branch(path) == {:ok, branch_name} and
