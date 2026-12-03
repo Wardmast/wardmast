@@ -198,7 +198,12 @@ comes from* and *what is verified before anything is unpacked* are new.
    the database file is replaced the updater writes
    `<data-home>/desktop-update.hold`; the shell does not relaunch while it exists
    (its writer's pid alive and under 15 minutes old), so nothing can open a
-   half-restored database.
+   half-restored database. The hold covers only stop → restore → re-point
+   `current`; it is released *before* the prior release is restarted and waited
+   on, because on a desktop install the shell is what launches it. A release that
+   crashed at boot makes the shell give up and wait for a click on Retry, so after
+   every rollback the updater also writes `<data-home>/desktop-update.retry`,
+   which the shell treats as that click.
 
 The release the app **ships** (inside the `.app` / AppImage) is never modified.
 The first update points `current` at it, so the rollback has a prior to return
@@ -210,8 +215,14 @@ Tauri shell binary itself changes only with a new package.
 ### Installs the updater will not touch
 
 The shell records how it was installed in `<data-home>/desktop-install.json`
-(`kind`, `exe`, `release_dir`) at every launch. The server and the CLI both read
-it, and an install managed another way is **refused, with how to update it**:
+(`kind`, `exe`, `release_dir`, and its own `shell_pid` / `shell_start`) at every
+launch. The server and the CLI both read it, and an install managed another way
+is **refused, with how to update it**. The file is never removed, and on Linux the
+shell shares `~/.wardmast` with a CLI-started server, so it is not proof that a
+shell is running: `arb restart`, `arb update` and `arb server deploy` treat the
+server as shell-supervised (stop only, let the shell relaunch) only while
+`shell_pid` is alive and is the same process (`shell_start`); otherwise they start
+the server themselves as usual.
 
 | Install | In-app updater | What it says |
 |---|---|---|

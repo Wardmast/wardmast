@@ -422,7 +422,9 @@ this is how the shell takes part.
   restart. This is the "stop-and-relaunch path" item 6 below left open.
 * **`install_kind.rs`: how the app was installed.** At every launch the shell
   writes `<data home>/desktop-install.json` (`kind` = `macos-app`, `appimage`,
-  `deb` or `portable`; the executable; the bundle's `release_dir`). `appimage` and
+  `deb` or `portable`; the executable; the bundle's `release_dir`; the shell's own
+  `shell_pid` and `shell_start`, so the CLI can tell a running shell from a record
+  a past launch left behind). `appimage` and
   `macos-app` are updated in place. A **`.deb` is never overwritten by the
   updater**: the banner and the CLI say `sudo apt install ./Arbiter-<tag>-linux-x86_64.deb`.
   A server managed by `wardmast.service` (or a launchd job) is refused too, with
@@ -431,7 +433,11 @@ this is how the shell takes part.
   restores the pre-update database writes `<data home>/desktop-update.hold`
   (`{"pid","at"}`); `claim` waits while its writer is alive and it is under 15
   minutes old (a Stop stays answerable), so the shell can never reopen a
-  half-restored database.
+  half-restored database. The updater releases the hold before it restarts the
+  prior release. After any rollback it also writes `<data home>/desktop-update.retry`
+  (`{"at"}`); `wait_boot_failed` polls for it and treats a fresh one (under 15
+  minutes) as `Retry`, so a release that crashed at boot and was rolled back comes
+  back without a click.
 * **Secrets for the backup.** The backup runs the release's own `eval`, which needs
   the secret references the shell hands the release (`SECRET_KEY_BASE_REF`,
   `WARDMAST_CLOAK_KEY_REF`, keychain refs, never values). The server passes those
