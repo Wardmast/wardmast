@@ -119,16 +119,18 @@ defmodule Wardmast.NodeAgent.MemoryReport do
   # ---- measuring ---------------------------------------------------------------------
 
   defp cgroup(dir) do
-    with {:ok, current} <- read_int(Path.join(dir, "memory.current")) do
-      max =
-        case read_int(Path.join(dir, "memory.max")) do
-          {:ok, max} -> max
-          :error -> nil
-        end
+    case read_int(Path.join(dir, "memory.current")) do
+      {:ok, current} ->
+        max =
+          case read_int(Path.join(dir, "memory.max")) do
+            {:ok, max} -> max
+            :error -> nil
+          end
 
-      %{current: current, max: max}
-    else
-      :error -> nil
+        %{current: current, max: max}
+
+      :error ->
+        nil
     end
   end
 
