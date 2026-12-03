@@ -177,6 +177,7 @@ defmodule Wardmast.NodeAgent.K8s.BootTest do
              Wardmast.NodeAgent.TaskSupervisor,
              Wardmast.NodeAgent.Status,
              Wardmast.NodeAgent.Bridge,
+             Wardmast.NodeAgent.MemoryReport,
              Wardmast.NodeAgent.K8s.TreeSupervisor,
              Wardmast.NodeAgent.K8s.Boot
            ]
