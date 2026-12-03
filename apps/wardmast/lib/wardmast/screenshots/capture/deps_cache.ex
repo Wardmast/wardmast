@@ -929,7 +929,7 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
           stderr_to_stdout: true
         )
 
-      chmod = ReleaseEnv.cmd("chmod", ["-R", "u+rwX", "--", to], stderr_to_stdout: true)
+      chmod = ReleaseEnv.cmd("chmod", ["-R", "u+rwX", to], stderr_to_stdout: true)
 
       case {copied, chmod} do
         {{_, 0}, {_, 0}} -> :ok
