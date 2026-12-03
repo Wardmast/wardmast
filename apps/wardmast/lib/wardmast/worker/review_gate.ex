@@ -5020,12 +5020,15 @@ defmodule Wardmast.Worker.ReviewGate do
   #     behind it. No reviewer rejected the head and no round row exists, so
   #     delivering REQUEST_CHANGES invented a verdict, put the gate's thread in as
   #     its findings ("not converged after N round(s)") and, identical on the next
-  #     resume, read as "not converging". It is reported as what it is, an
-  #     inconclusive gate (`{:no_verdict, _}`: parked, escalated, no fix round, no
-  #     findings digest), naming the failure.
+  #     resume, read as "not converging". It is reported as what it is: parked
+  #     (`{:parked, :implementer_unstartable, _}`: escalated, no fix round, no
+  #     findings digest), naming the failure. Not as `{:no_verdict, _}`, whose
+  #     escalation says the reviewer produced no parseable VERDICT line, which is
+  #     false here: no reviewer ran (bd-9bnw16).
   defp unstartable_verdict(%{revise_source: source} = state, reason, findings)
        when source in [:ci, :screenshots, :conflict],
-       do: {:no_verdict, unstartable_payload(state, source, reason, findings)}
+       do:
+         {:parked, :implementer_unstartable, unstartable_payload(state, source, reason, findings)}
 
   defp unstartable_verdict(state, _reason, _findings), do: terminal_reject_verdict(state)
 
