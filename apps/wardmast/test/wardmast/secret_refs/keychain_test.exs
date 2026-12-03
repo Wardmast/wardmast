@@ -132,15 +132,17 @@ defmodule Wardmast.SecretRefs.KeychainTest do
     end
 
     test "no Secret Service on the bus is unavailable" do
-      stub(
-        :linux,
-        {"secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY", 1}
-      )
+      for msg <- [
+            "secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY",
+            "secret-tool: Could not connect: No such file or directory"
+          ] do
+        stub(:linux, {msg, 1})
 
-      assert {:error, {:keychain, :unavailable, _} = reason} =
-               External.resolve("keychain:dev.arbiter#cloak-key")
+        assert {:error, {:keychain, :unavailable, _} = reason} =
+                 External.resolve("keychain:dev.arbiter#cloak-key")
 
-      assert External.describe_error(reason) =~ "Secret Service"
+        assert External.describe_error(reason) =~ "Secret Service"
+      end
     end
 
     test "a missing `secret-tool` binary is unavailable" do

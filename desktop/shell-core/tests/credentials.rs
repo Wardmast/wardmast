@@ -345,6 +345,26 @@ fn only_an_unambiguous_missing_answer_is_none() {
         Err(StoreError::Unavailable)
     );
     assert_eq!(
+        classify_get(
+            Os::Linux,
+            &out(
+                1,
+                "secret-tool: Could not connect: No such file or directory"
+            )
+        ),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        classify_get(
+            Os::Linux,
+            &out(
+                1,
+                "secret-tool: The name org.freedesktop.secrets was not provided by any .service files"
+            )
+        ),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
         classify_get(Os::Linux, &out(2, "something odd")),
         Err(StoreError::Failed)
     );
@@ -470,4 +490,18 @@ fn only_one_operator_ref_set_still_manages_both_through_the_keychain() {
     let set = |name: &str| (name == "SECRET_KEY_BASE_REF").then(|| "file:/k/skb".to_string());
 
     assert_eq!(prepare_with(&store, &d, &rand, &set), ref_env());
+}
+
+#[test]
+fn linux_store_could_not_connect_is_unavailable() {
+    let (store, _) = stub(Os::Linux, |_, _| {
+        fail(
+            1,
+            "secret-tool: Could not connect: No such file or directory",
+        )
+    });
+    assert_eq!(
+        store.set(SERVICE, "cloak-key", "v"),
+        Err(StoreError::Unavailable)
+    );
 }
