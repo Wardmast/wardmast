@@ -42,6 +42,8 @@ defmodule Wardmast.Tasks.Lifecycle.Attention do
   | `:run_asked_question` | | coordinator | `:answer` |
   | `:awaiting_verification` | | coordinator | `:verification` |
   | `:tracker_sync_failed` | | coordinator | `:tracker_sync` |
+  | `:screenshot_hosting_blocked` | | coordinator | `:screenshot_hosting` |
+  | `:screenshot_public_repo_blocked` | | coordinator | `:screenshot_hosting` |
   | `:no_eligible_model` | | coordinator | `:guardrail` |
   | `:permission_requested` | | coordinator | `:permission_grant` |
 
@@ -140,6 +142,10 @@ defmodule Wardmast.Tasks.Lifecycle.Attention do
            "merged — waiting on a restart-and-observe"},
           {:tracker_sync_failed, nil, :coordinator, :tracker_sync,
            "its external tracker could not be synced"},
+          {:screenshot_hosting_blocked, nil, :coordinator, :screenshot_hosting,
+           "its UI screenshots could not be hosted on the forge, so the PR carries none"},
+          {:screenshot_public_repo_blocked, nil, :coordinator, :screenshot_hosting,
+           "its UI screenshots were not posted: the repo is public (or its visibility is unknown) and `hosting.public_repo_ok` is off"},
           {:no_eligible_model, nil, :coordinator, :guardrail,
            "no attached model is eligible for it under the guardrail profiles"},
           {:permission_requested, nil, :coordinator, :permission_grant,

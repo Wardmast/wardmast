@@ -28,6 +28,7 @@ use crate::backoff::Backoff;
 use crate::http;
 use crate::port::pick_port;
 use crate::release_lock::{self, LaunchLock, Record};
+use crate::systemd;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
@@ -56,6 +57,20 @@ impl ReleaseSpec {
             args: vec!["start".into()],
             env: vec![],
         }
+    }
+}
+
+/// Pre-launch hook (e.g. PKG 9 keychain setup) run right before spawning a
+/// fresh release. Returning `Err(reason)` surfaces `State::BootFailed`
+/// immediately without spawning or boot-looping the release.
+#[derive(Clone)]
+pub struct CredentialCheck(
+    pub Arc<dyn Fn() -> Result<Vec<(String, String)>, String> + Send + Sync>,
+);
+
+impl std::fmt::Debug for CredentialCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CredentialCheck(..)")
     }
 }
 
@@ -89,6 +104,10 @@ pub struct Config {
     /// release of a different version is stopped and replaced; `None` adopts
     /// whatever version is running.
     pub expected_version: Option<String>,
+    /// Optional pre-launch credential preparation.
+    pub prepare_credentials: Option<CredentialCheck>,
+    /// Override `systemctl` binary path for tests (`None` uses `"systemctl"` on Linux).
+    pub systemctl: Option<PathBuf>,
 }
 
 impl Config {
@@ -110,6 +129,8 @@ impl Config {
             log_lines: 200,
             data_home: None,
             expected_version: None,
+            prepare_credentials: None,
+            systemctl: None,
         }
     }
 }
@@ -265,10 +286,15 @@ struct Release {
 }
 
 impl Release {
-    fn spawn(config: &Config, port: u16) -> std::io::Result<Release> {
+    fn spawn(
+        config: &Config,
+        port: u16,
+        extra_env: &[(String, String)],
+    ) -> std::io::Result<Release> {
         let mut cmd = Command::new(&config.release.program);
         cmd.args(&config.release.args)
             .envs(config.release.env.iter().map(|(k, v)| (k, v)))
+            .envs(extra_env.iter().map(|(k, v)| (k, v)))
             .env(&config.port_env, port.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -279,6 +305,17 @@ impl Release {
         if let Some(home) = &config.data_home {
             // The release must use the very directory the pidfile lives in.
             cmd.env("WARDMAST_DATA_HOME", home);
+            // Installed .deb (/usr/lib/Arbiter/release) and AppImage FUSE mounts
+            // are read-only, so give Mix a writable RELEASE_TMP under data_home
+            // unless the operator already set one.
+            let has_release_tmp = config.release.env.iter().any(|(k, _)| k == "RELEASE_TMP")
+                || extra_env.iter().any(|(k, _)| k == "RELEASE_TMP")
+                || std::env::var_os("RELEASE_TMP").is_some_and(|v| !v.is_empty());
+            if !has_release_tmp {
+                let tmp = home.join("tmp");
+                let _ = std::fs::create_dir_all(&tmp);
+                cmd.env("RELEASE_TMP", tmp);
+            }
         }
         let mut child = cmd.spawn()?;
         let log: LogBuf = Arc::new(Mutex::new(VecDeque::new()));
@@ -483,6 +520,9 @@ fn claim(config: &Config, shared: &Shared, rx: &Receiver<Cmd>) -> Claim {
 
     let Some(rec) = release_lock::read(home) else {
         release_lock::remove(home); // unreadable record: nothing to honour
+        if let Some(reason) = systemd::check_conflict(home, config.systemctl.as_deref()) {
+            return Claim::Refused(reason);
+        }
         return Claim::Fresh(Some(lock));
     };
 
@@ -494,6 +534,9 @@ fn claim(config: &Config, shared: &Shared, rx: &Receiver<Cmd>) -> Claim {
             // Dead, or the pid now belongs to an unrelated process (reused):
             // either way no release holds the data home.
             release_lock::remove(home); // stale
+            if let Some(reason) = systemd::check_conflict(home, config.systemctl.as_deref()) {
+                return Claim::Refused(reason);
+            }
             return Claim::Fresh(Some(lock));
         }
         if let Ok(r) = http::get(
@@ -664,12 +707,11 @@ fn run(config: Config, shared: Arc<Shared>, rx: Receiver<Cmd>) {
                 return;
             }
             Claim::Refused(reason) => {
-                if let Some(reply) = give_up_or_wait(
+                if let Some(reply) = wait_boot_failed(
                     &shared,
                     &rx,
                     &mut boot_failures,
                     &mut backoff,
-                    &config,
                     reason,
                     vec![],
                 ) {
@@ -712,6 +754,28 @@ fn run(config: Config, shared: Arc<Shared>, rx: Receiver<Cmd>) {
             }
         };
 
+        let extra_env = match &config.prepare_credentials {
+            Some(check) => match (check.0)() {
+                Ok(vars) => vars,
+                Err(reason) => {
+                    drop(lock);
+                    if let Some(reply) = wait_boot_failed(
+                        &shared,
+                        &rx,
+                        &mut boot_failures,
+                        &mut backoff,
+                        reason,
+                        vec![],
+                    ) {
+                        finish(&shared, reply, StopOutcome::NotRunning);
+                        return;
+                    }
+                    continue;
+                }
+            },
+            None => Vec::new(),
+        };
+
         let preferred = last_port.unwrap_or(config.preferred_port);
         let port = match pick_port(preferred) {
             Ok(p) => p,
@@ -735,7 +799,7 @@ fn run(config: Config, shared: Arc<Shared>, rx: Receiver<Cmd>) {
         };
         shared.publish(State::Starting { port, attempt });
 
-        let mut release = match Release::spawn(&config, port) {
+        let mut release = match Release::spawn(&config, port, &extra_env) {
             Ok(r) => r,
             Err(e) => {
                 drop(lock);
@@ -871,6 +935,18 @@ fn give_up_or_wait(
             Slept::Elapsed => None,
         };
     }
+    wait_boot_failed(shared, rx, boot_failures, backoff, reason, log_tail)
+}
+
+/// Publish `State::BootFailed` immediately and wait for `Retry` or `Stop`.
+fn wait_boot_failed(
+    shared: &Shared,
+    rx: &Receiver<Cmd>,
+    boot_failures: &mut u32,
+    backoff: &mut Backoff,
+    reason: String,
+    log_tail: Vec<String>,
+) -> Option<Sender<StopOutcome>> {
     shared.publish(State::BootFailed { reason, log_tail });
     loop {
         match rx.recv() {

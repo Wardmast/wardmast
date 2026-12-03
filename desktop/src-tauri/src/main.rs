@@ -22,7 +22,7 @@ use arbiter_shell_core::quit::{self, LiveWork, QuitPrompt};
 use arbiter_shell_core::shell::{CloseAction, ExitAction, QuitOutcome, Shell};
 use arbiter_shell_core::single_instance::{self, Acquired};
 use arbiter_shell_core::status_page;
-use arbiter_shell_core::supervisor::{Config, ReleaseSpec, State};
+use arbiter_shell_core::supervisor::{Config, CredentialCheck, ReleaseSpec, State};
 use arbiter_shell_core::tray_icon;
 use std::sync::{Arc, Mutex};
 use tauri::image::Image;
@@ -145,17 +145,28 @@ fn release_dir(context: &tauri::Context) -> std::path::PathBuf {
         .join("release")
 }
 
-/// The "Start at login" agent, macOS only (a launchd plist, see `login_item`).
+/// The "Start at login" entry (macOS launchd plist or Linux XDG autostart).
 fn login_item() -> Option<LoginItem> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    let program = std::env::current_exe().ok()?;
-    Some(LoginItem::new(
-        LoginItem::agents_dir(std::path::Path::new(&home)),
-        program,
-    ))
+    if cfg!(target_os = "macos") {
+        let program = std::env::current_exe().ok()?;
+        Some(LoginItem::new(
+            LoginItem::agents_dir(std::path::Path::new(&home)),
+            program,
+        ))
+    } else if cfg!(target_os = "linux") {
+        let program = arbiter_shell_core::login_item::linux_program(
+            std::env::var_os("APPIMAGE").as_deref(),
+            std::env::current_exe().ok(),
+        )?;
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
+        Some(LoginItem::xdg(
+            LoginItem::autostart_dir(xdg.as_deref(), std::path::Path::new(&home)),
+            program,
+        ))
+    } else {
+        None
+    }
 }
 
 fn main() {
@@ -200,14 +211,9 @@ fn main() {
     let release_dir = release_dir(&context);
     // PKG 9: first run generates the Cloak key and SECRET_KEY_BASE into the OS
     // keychain; the release gets refs (`keychain:<service>#<account>`), never
-    // values. A locked/missing item is not regenerated: the release fails its
-    // boot with a message naming the item, and the status page shows it.
-    let mut release = ReleaseSpec::for_release_dir(&release_dir);
-    release.env.extend(credentials::prepare(
-        &credentials::OsStore::new(),
-        &credentials::default_data_dir(),
-        &credentials::os_random,
-    ));
+    // values. An unreachable or locked keychain surfaces BootFailed immediately
+    // instead of boot-looping, and "Try again" re-runs the check.
+    let release = ReleaseSpec::for_release_dir(&release_dir);
     let mut config = Config::new(release);
     // Pin the port the shell tries first (the smoke test picks a free one).
     if let Some(port) = std::env::var("SHELL_PREFERRED_PORT")
@@ -220,6 +226,21 @@ fn main() {
     // on the same database (docs/desktop-shell.md, "Orphaned release").
     config.data_home = arbiter_shell_core::release_lock::resolve_data_home();
     config.expected_version = arbiter_shell_core::release_lock::bundled_version(&release_dir);
+    let cred_data_dir = config
+        .data_home
+        .clone()
+        .unwrap_or_else(credentials::default_data_dir);
+    config.prepare_credentials = Some(CredentialCheck(Arc::new(move || {
+        credentials::prepare_checked(
+            &credentials::OsStore::new(),
+            &cred_data_dir,
+            &credentials::os_random,
+        )
+        .map_err(|e| {
+            eprintln!("arbiter-shell: {e}");
+            e.to_string()
+        })
+    })));
     let shell = Arc::new(Shell::start(config, None));
     *shell_slot.lock().unwrap() = Some(Arc::clone(&shell));
 
@@ -251,8 +272,9 @@ fn main() {
                 let quit = MenuItem::with_id(app, "quit", "Quit Arbiter", true, None::<&str>)?;
                 let sep = PredefinedMenuItem::separator(app)?;
 
-                // Login-item toggle (macOS). A moved or updated app repoints the
-                // agent at itself on every launch while the toggle is on.
+                // Login-item toggle (macOS launchd / Linux XDG autostart). A moved
+                // or updated app/AppImage repoints the entry on every launch
+                // while the toggle is on.
                 let login = login_item();
                 let login_check = match &login {
                     Some(item) => {

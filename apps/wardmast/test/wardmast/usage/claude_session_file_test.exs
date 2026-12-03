@@ -33,6 +33,48 @@ defmodule Wardmast.Usage.ClaudeSessionFileTest do
     path
   end
 
+  describe "read_context/1" do
+    defp ctx_path do
+      path = Path.join(System.tmp_dir!(), "ctx-#{System.unique_integer([:positive])}.jsonl")
+      ExUnit.Callbacks.on_exit(fn -> File.rm(path) end)
+      path
+    end
+
+    test "reports the latest turn's context size and counts compaction boundaries" do
+      path = ctx_path()
+
+      lines = [
+        ~s({"type":"assistant","message":{"id":"m1","model":"claude-opus-4-8","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50}}}),
+        ~s({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":150000}}),
+        ~s({"type":"assistant","message":{"id":"m2","model":"claude-opus-4-8","usage":{"input_tokens":4,"output_tokens":9,"cache_read_input_tokens":20,"cache_creation_input_tokens":6}}}),
+        "not json"
+      ]
+
+      File.write!(path, Enum.join(lines, "\n") <> "\n")
+
+      assert {:ok, ctx} = SessionFile.read_context(path)
+      assert ctx.compactions == 1
+      assert ctx.context_tokens == 4 + 20 + 6
+      assert ctx.context_window == 200_000
+    end
+
+    test "a 1m model has a 1M window; a file with no turns has nil context" do
+      path = ctx_path()
+
+      File.write!(
+        path,
+        ~s({"type":"assistant","message":{"id":"m1","model":"claude-opus-4-8[1m]","usage":{"input_tokens":1,"output_tokens":1}}}) <>
+          "\n"
+      )
+
+      assert {:ok, %{context_window: 1_000_000}} = SessionFile.read_context(path)
+
+      File.write!(path, "")
+      assert {:ok, %{context_tokens: nil, compactions: 0}} = SessionFile.read_context(path)
+      assert {:error, _} = SessionFile.read_context(path <> ".missing")
+    end
+  end
+
   describe "project_slug/1" do
     test "replaces every non-alphanumeric char with a dash (Claude Code's rule)" do
       assert SessionFile.project_slug("/home/ryan/dev/arbiter-worktrees/feature-967") ==

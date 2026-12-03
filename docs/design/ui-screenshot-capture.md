@@ -1093,10 +1093,16 @@ is a seeds-review problem, and `seed_cmd` comes from the repo or config, never f
   `<data home>/attachments`, overridable with `config :wardmast, :attachments, root: …` and the
   limits above by key). Hand attaches (`ticket_attach` MCP, `POST /api/issues/:task_id/attachments`)
   carry `source` `worker`/`coordinator`/`operator` derived from the caller's tier; `arbiter-capture`
-  is written only by `Attachments.create_capture/2`. Not yet enforced here, because they belong to
-  the capture pass that rejects a capture whole: the per-capture caps (40 images, 24 MiB) and the
-  "latest 2 head sets" rule. The 2 MiB re-encode/downscale ladder is likewise the capture pass's;
-  the store simply refuses an over-limit image.
+  is written only by `Attachments.create_capture/2`.
+* **Implemented (bd-2al7ft).** `Wardmast.Screenshots.Delivery`, run by the ReviewGate's screenshot
+  step after a successful capture, joins the capture result, `Poster.post/4` and
+  `Attachments.create_capture/2`: the data-safety scan gate (an image publishes only with
+  `scan: :clean` and an unchanged hash; a missing, unknown or failed scan result uploads nothing),
+  `Screenshots.ImageGuard` (magic number, dimensions, size, and a container rewrite that drops
+  metadata and trailing bytes; no codec, so an over-limit image is refused rather than run down the
+  WebP/downscale ladder), the per-capture caps (rejected whole) and
+  `Attachments.prune_capture_sets/2` ("latest 2 head sets"). The `screenshot_hosting_blocked` and
+  `screenshot_public_repo_blocked` attention causes report a PR that could not get its images.
 * **Deleting a ticket.** The app never destroys a ticket (its paper-trail history references it, so
   `Ash.destroy` fails); a ticket leaves by closing, and the **retention rule above** applies:
   blobs go 90 days after `closed_at`, rows stay with `pruned_at`. A ticket removed out of band

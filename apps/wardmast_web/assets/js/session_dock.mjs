@@ -408,3 +408,33 @@ export const SessionDock = {
     if (this.resizeTimer) clearTimeout(this.resizeTimer)
   }
 }
+
+function compactTokens(n) {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+  return String(n)
+}
+
+// The HUD's context-pressure and compaction segment (HC T13), built from a
+// `usage` event's `context_tokens` / `context_window` / `compactions`. Pure so
+// it runs under `node --test`. `level` drives the colour: ok, warn (>=70%),
+// critical (>=90%). Text is "" when the stream reports neither figure.
+export function formatContextHud(payload) {
+  const parts = []
+  let level = "ok"
+  const tokens = payload && payload.context_tokens
+  const win = payload && payload.context_window
+
+  if (typeof tokens === "number" && typeof win === "number" && win > 0) {
+    const pct = Math.round((tokens / win) * 100)
+    parts.push(`ctx ${pct}% (${compactTokens(tokens)}/${compactTokens(win)})`)
+    level = pct >= 90 ? "critical" : pct >= 70 ? "warn" : "ok"
+  }
+
+  const compactions = payload && payload.compactions
+  if (typeof compactions === "number" && compactions > 0) {
+    parts.push(`compacted ×${compactions}`)
+  }
+
+  return { text: parts.join(" · "), level }
+}
