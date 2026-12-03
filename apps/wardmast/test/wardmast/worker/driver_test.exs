@@ -183,10 +183,20 @@ defmodule Wardmast.Worker.DriverTest do
       # Failing here, with the real reason, keeps that out of the test body
       # (#1712).
       driver_ref = Process.monitor(driver_pid)
-      _ = :sys.get_state(driver_pid)
+      # A dead driver makes `:sys.get_state/1` exit with `:noproc`, so catch it
+      # and read the DOWN message, which carries the real exit reason.
+      try do
+        :sys.get_state(driver_pid)
+      catch
+        :exit, _ -> :ok
+      end
 
-      refute_received {:DOWN, ^driver_ref, :process, _pid, _reason},
-                      "driver exited during setup, before the test acted"
+      receive do
+        {:DOWN, ^driver_ref, :process, _pid, reason} ->
+          flunk("driver exited during setup, before the test acted: #{inspect(reason)}")
+      after
+        0 -> :ok
+      end
 
       {:ok,
        worker_pid: worker_pid,
