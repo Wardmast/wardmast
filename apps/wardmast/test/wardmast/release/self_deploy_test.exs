@@ -350,7 +350,11 @@ defmodule Wardmast.Release.SelfDeployTest do
     defp desktop_record(home, kind, bundle) do
       File.write!(
         Path.join(home, "desktop-install.json"),
-        Jason.encode!(%{kind: kind, release_dir: bundle})
+        Jason.encode!(%{
+          kind: kind,
+          release_dir: bundle,
+          shell_pid: String.to_integer(System.pid())
+        })
       )
     end
 
@@ -419,6 +423,24 @@ defmodule Wardmast.Release.SelfDeployTest do
       assert {:error, {:managed_elsewhere, message}} = SelfDeploy.start("v1.2.3")
       assert message =~ "sudo apt install ./Arbiter-v1.2.3-linux-x86_64.deb"
       refute_received {:cmd, "systemd-run", _, _}
+    end
+
+    test "a stale desktop record (its shell is gone) keeps the server-install behaviour",
+         %{home: home, bundle: bundle, arb: arb} do
+      for kind <- ["appimage", "deb"] do
+        File.write!(
+          Path.join(home, "desktop-install.json"),
+          Jason.encode!(%{kind: kind, release_dir: bundle, shell_pid: 4_194_999})
+        )
+
+        stub_cmds(arb)
+        assert {:ok, _} = SelfDeploy.start("v1.2.3")
+        assert_received {:cmd, "systemd-run", args, _}
+        refute "--app-update" in args
+        # the default `arb`, not the bundled `ward`
+        assert Path.join(bundle, "bin/ward") not in args
+        assert arb in args
+      end
     end
 
     test "no desktop record keeps the server-install behaviour", %{arb: arb} do

@@ -41,8 +41,8 @@ fi
 
 # Only plain vX.Y.Z tags are signed: a pre-release is never offered by the updater.
 if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-  echo "sign-update-manifest: $tag is not a plain vX.Y.Z tag; not signing" >&2
-  exit 1
+  echo "::notice title=Prerelease not signed::$tag is not a plain vX.Y.Z tag, so it gets no signed update manifest (sign-update-manifest: not a plain vX.Y.Z tag; not signing). The updater never offers a prerelease."
+  exit 0
 fi
 
 work="$(mktemp -d)"

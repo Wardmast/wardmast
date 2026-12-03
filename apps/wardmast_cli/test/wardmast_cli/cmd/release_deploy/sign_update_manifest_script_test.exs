@@ -90,10 +90,10 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.SignUpdateManifestScriptTest do
     refute File.exists?(out)
   end
 
-  test "a prerelease tag is never signed", %{dir: dir, pem: pem} do
+  test "a prerelease tag is never signed, and is not a failure", %{dir: dir, pem: pem} do
     File.write!(Path.join(dir, "arbiter-v3.0.0-rc1-linux.tar.gz"), "x")
     {text, code, out} = run_script(dir, "v3.0.0-rc1", [{"UPDATE_SIGNING_KEY", pem}])
-    assert code == 1
+    assert code == 0
     assert text =~ "not a plain vX.Y.Z tag"
     refute File.exists?(out)
   end

@@ -22,8 +22,11 @@ defmodule Wardmast.Release.InstallKindTest do
     {:ok, home: home}
   end
 
-  defp record(home, map),
-    do: File.write!(Path.join(home, "desktop-install.json"), Jason.encode!(map))
+  # A record as the live shell writes it: its own pid (here the test BEAM's).
+  defp record(home, map) do
+    map = Map.put_new(map, :shell_pid, String.to_integer(System.pid()))
+    File.write!(Path.join(home, "desktop-install.json"), Jason.encode!(map))
+  end
 
   test "no record: not a desktop install", %{home: _} do
     assert InstallKind.kind() == nil
@@ -54,6 +57,29 @@ defmodule Wardmast.Release.InstallKindTest do
     record(home, %{kind: "flatpak"})
     refute InstallKind.in_app_updatable?()
     assert InstallKind.update_instructions("v2.0.0") =~ "flatpak"
+  end
+
+  test "a record of a shell that is gone, or that never wrote a pid, is no desktop install",
+       %{home: home} do
+    # A pid no process has (above the kernel's pid_max).
+    for map <- [
+          %{kind: "appimage", shell_pid: 4_194_999},
+          %{kind: "deb", shell_pid: 4_194_999},
+          %{kind: "appimage", shell_pid: nil},
+          %{kind: "deb", shell_pid: "x"}
+        ] do
+      File.write!(Path.join(home, "desktop-install.json"), Jason.encode!(map))
+      assert InstallKind.kind() == nil
+      refute InstallKind.desktop?()
+      refute InstallKind.in_app_updatable?()
+      assert InstallKind.update_instructions("v2.0.0") == nil
+    end
+  end
+
+  test "a live pid with a different start time is a reused pid, not the shell", %{home: home} do
+    record(home, %{kind: "appimage", shell_start: "not-the-start-time"})
+    refute InstallKind.in_app_updatable?()
+    assert InstallKind.kind() == nil
   end
 
   test "an unreadable record is no record", %{home: home} do
