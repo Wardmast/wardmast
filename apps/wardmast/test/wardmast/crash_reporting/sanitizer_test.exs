@@ -217,4 +217,30 @@ defmodule Wardmast.CrashReporting.SanitizerTest do
       assert :ok = Schema.validate_payload(payload)
     end
   end
+
+  describe "exit-reason names and frame paths" do
+    test "non-identifier or sensitive exit atoms are sent as a generic name" do
+      weird = String.to_atom("has spaces /home/alice secret")
+      assert Sanitizer.sanitize_error(weird, [])["name"] == "exit:error"
+      assert Sanitizer.sanitize_error({:EXIT, weird}, [])["name"] == "exit:error"
+      assert Sanitizer.sanitize_error({weird, []}, [])["name"] == "exit:error"
+
+      assert Sanitizer.sanitize_error(:shutdown, [])["name"] == "exit:shutdown"
+
+      assert Sanitizer.sanitize_error(:acme_corp_exit, [], sensitive_strings: ["acme_corp"])[
+               "name"
+             ] == "exit:error"
+    end
+
+    test "frame paths are cut at the last known source prefix" do
+      assert Sanitizer.sanitize_frame_path("/home/a/lib/secret-repo/lib/foo/bar.ex") ==
+               "lib/foo/bar.ex"
+
+      assert Sanitizer.sanitize_frame_path("/home/a/src/secret-repo/apps/w/lib/x.ex") ==
+               "apps/w/lib/x.ex"
+
+      assert Sanitizer.sanitize_frame_path("/home/a/src/secret-repo/deps/jason/lib/j.ex") ==
+               "lib/j.ex"
+    end
+  end
 end
