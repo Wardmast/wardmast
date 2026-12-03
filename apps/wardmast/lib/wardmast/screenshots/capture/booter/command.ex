@@ -107,6 +107,8 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
     end
   end
 
+  def ready(_spec, _handle), do: :ok
+
   # A port that went down after boot gets the ready timeout again to come back (the real server
   # may still be booting behind a setup step that briefly held the port), not the goto retries.
   defp reprobe(process, url, expect, reach, handle, detail) do
@@ -132,8 +134,6 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
       end
     end
   end
-
-  def ready(_spec, _handle), do: :ok
 
   @impl true
   def log_tail(_spec, %{process: process}) do
