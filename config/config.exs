@@ -271,6 +271,12 @@ config :wardmast, :memory_checker,
   initial_delay_ms: 30_000,
   max_age_ms: 24 * 60 * 60_000
 
+# Opt-in crash reporting (PKG 17, bd-8j363w). Off by default, and inert/hidden
+# whenever :api_key is nil. Never ship a key here.
+config :wardmast, :crash_reporting,
+  endpoint: "https://appsignal-endpoint.net/errors",
+  api_key: nil
+
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
 import_config "#{config_env()}.exs"

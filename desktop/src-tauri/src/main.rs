@@ -170,6 +170,10 @@ fn login_item() -> Option<LoginItem> {
 }
 
 fn main() {
+    arbiter_shell_core::crash_reporting::install_panic_hook(
+        arbiter_shell_core::release_lock::resolve_data_home(),
+        None,
+    );
     let socket = single_instance::default_socket_path();
     if quit_requested_by_argv() {
         match single_instance::request_quit(&socket) {

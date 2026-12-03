@@ -321,6 +321,8 @@ spec:
           value: run-0123456789abcdef
         - name: ARB_SNAPSHOT_INTERVAL_S
           value: '300'
+        - name: ARB_TERMINATION_GRACE_S
+          value: '120'
         - name: ARB_WORKTREE
           value: /home/arbiter/worktrees/bd-1nfuq5
         - name: ARB_WORK_LIMIT_BYTES

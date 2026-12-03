@@ -496,11 +496,48 @@ defmodule Wardmast.NodeAgent.K8s.PodRuntimeTest do
       refute_received {:primary, "checkout", _, _}
     end
 
-    test "exits 1 when the controller refuses the final upload", ctx do
+    # bd-1gtdk3: a controller restart (container restart, BEAM boot, informer sync, the pod
+    # channel adopting the run again) takes far longer than the 2 tries a second apart the final
+    # upload used to get. Here the channel forgets the run (every PUT is refused), the pod is
+    # SIGTERMed, and the channel takes it back from its record a few seconds later, as a
+    # restarted controller does.
+    test "the final upload retries through a channel that is down for several seconds", ctx do
+      {:ok, record} = Runs.channel_record(ctx.channel.runs, "run-1")
+      snap = start_snapshotter(put_env(ctx.snap_env, "ARB_TERMINATION_GRACE_S", "60"))
       :ok = Runs.release(ctx.channel.runs, "run-1")
-      snap = start_snapshotter(ctx.snap_env)
+
+      {_, 0} = System.cmd("kill", ["-TERM", Integer.to_string(snap.os_pid)])
+      log = await_log(snap.port, "PUT /checkpoint failed", snap.log)
+      # well past the old 2 tries a second apart
+      Process.sleep(4_000)
+      refute_received {:pod_channel_upload, _, _, _}
+
+      assert {:ok, :adopted} = Runs.adopt(ctx.channel.runs, "run-1", record)
+      :ok = Runs.bind_pod_ip(ctx.channel.runs, "run-1", {127, 0, 0, 1})
+
+      assert {0, log} = collect(snap.port, log)
+      assert log =~ "final snapshot done"
+      assert_received {:pod_channel_upload, "run-1", :checkpoint, {:ok, 200}}
+      assert_received {:pod_channel_upload, "run-1", :transcripts, {:ok, 200}}
+      assert_received {:primary, "checkout", "run-1", _bundle}
+    end
+
+    test "exits 1 when the controller refuses the final upload until the termination grace is spent",
+         ctx do
+      :ok = Runs.release(ctx.channel.runs, "run-1")
+
+      env =
+        ctx.snap_env
+        |> put_env("ARB_TERMINATION_GRACE_S", "4")
+        |> put_env("ARB_FINAL_MARGIN_S", "1")
+
+      snap = start_snapshotter(env)
+      started = System.monotonic_time(:second)
       assert {1, log} = terminate(snap)
       assert log =~ "FAILED"
+
+      assert (System.monotonic_time(:second) - started) in 2..15,
+             "the window is grace minus margin"
     end
   end
 

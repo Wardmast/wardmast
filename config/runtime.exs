@@ -98,6 +98,26 @@ jail_unmask =
 
 config :wardmast, :worker_jail_unmask, jail_unmask
 
+# Opt-in crash reporting (PKG 17, bd-8j363w). Front-end API key and optional
+# endpoint override; with no key configured the feature stays hidden and inert.
+crash_endpoint = Wardmast.Env.get("WARDMAST_CRASH_REPORTING_ENDPOINT")
+crash_api_key = Wardmast.Env.get("WARDMAST_CRASH_REPORTING_API_KEY")
+
+if crash_endpoint || crash_api_key do
+  existing = Application.get_env(:wardmast, :crash_reporting, [])
+
+  updated =
+    existing
+    |> then(fn cfg ->
+      if crash_endpoint, do: Keyword.put(cfg, :endpoint, crash_endpoint), else: cfg
+    end)
+    |> then(fn cfg ->
+      if crash_api_key, do: Keyword.put(cfg, :api_key, crash_api_key), else: cfg
+    end)
+
+  config :wardmast, :crash_reporting, updated
+end
+
 # The dashboard's auth model is "a loopback peer is trusted; there is no
 # login" (see WardmastWeb.Loopback) — bind loopback-only by default (bd-1c4pg3).
 # WARDMAST_BIND_ADDRESS overrides it explicitly; WardmastWeb.Application logs a

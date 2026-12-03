@@ -3,6 +3,7 @@
 //! See `docs/desktop-shell.md` for the decisions this encodes.
 
 pub mod backoff;
+pub mod crash_reporting;
 pub mod credentials;
 pub mod data_home;
 pub mod http;
