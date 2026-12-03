@@ -468,13 +468,13 @@ defmodule WardmastWeb.UpdateAvailableTest do
 
     test "a stale desktop record (its shell is gone) shows the Update button, not instructions",
          %{conn: conn, home: home} do
+      start_checker(%{"tag_name" => "v99.0.0", "html_url" => "https://example.test/r"}, "0.2.0")
+
       for kind <- ["deb", "appimage"] do
         File.write!(
           Path.join(home, "desktop-install.json"),
           Jason.encode!(%{kind: kind, shell_pid: 4_194_999})
         )
-
-        start_checker(%{"tag_name" => "v99.0.0", "html_url" => "https://example.test/r"}, "0.2.0")
 
         doc = conn |> get(~p"/about") |> html_response(200) |> LazyHTML.from_fragment()
 
