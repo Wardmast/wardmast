@@ -10,7 +10,7 @@ defmodule Wardmast.Screenshots.Poster do
 
   An image that could not be hosted never disappears: its cell carries the
   reason (`_upload failed: …_`), the failure comes back in `failures`, and it is
-  recorded through `opts[:record]` (default: the task's `:tracker_sync_failed`
+  recorded through `opts[:record]` (default: the task's `:screenshot_hosting_blocked`, `:screenshot_public_repo_blocked` or `:tracker_sync_failed`
   attention cause when `opts[:task_id]` is set). A UI change never ends in
   silence (`docs/design/ui-screenshot-capture.md` §8).
 
@@ -43,12 +43,27 @@ defmodule Wardmast.Screenshots.Poster do
 
     case write(adapter, mr_ref, Section.render(rows)) do
       :ok ->
-        record(failures, "some screenshots could not be hosted", mr_ref, opts)
+        record(
+          failures,
+          "some screenshots could not be hosted",
+          mr_ref,
+          opts,
+          hosting_cause(failures)
+        )
+
         {:ok, %{rows: length(rows), failures: failures}}
 
       {:error, reason} ->
         failed = [%{name: "description", reason: describe(reason)}]
-        record(failed, "the screenshots table could not be written", mr_ref, opts)
+
+        record(
+          failed,
+          "the screenshots table could not be written",
+          mr_ref,
+          opts,
+          :tracker_sync_failed
+        )
+
         {:error, reason}
     end
   end
@@ -117,16 +132,24 @@ defmodule Wardmast.Screenshots.Poster do
     e -> {:error, Exception.message(e)}
   end
 
-  defp record([], _what, _mr_ref, _opts), do: :ok
+  # A public (or unreadable) repo is its own cause: the fix is the operator's one-line opt-in, not
+  # a forge repair. Every other hosting failure is `:screenshot_hosting_blocked`.
+  defp hosting_cause(failures) do
+    if Enum.any?(failures, &(&1.reason =~ "public_repo_blocked")),
+      do: :screenshot_public_repo_blocked,
+      else: :screenshot_hosting_blocked
+  end
 
-  defp record(failures, what, mr_ref, opts) do
+  defp record([], _what, _mr_ref, _opts, _cause), do: :ok
+
+  defp record(failures, what, mr_ref, opts, cause) do
     reasons = failures |> Enum.map(& &1.reason) |> Enum.uniq() |> Enum.join("; ")
     detail = "screenshots for #{mr_ref}: #{what}: #{reasons}"
     Logger.warning("Screenshots.Poster: #{detail}")
 
     case opts do
       %{record: fun} when is_function(fun, 1) -> fun.(detail)
-      %{task_id: id} when is_binary(id) -> Attention.raise_cause(id, :tracker_sync_failed, detail)
+      %{task_id: id} when is_binary(id) -> Attention.raise_cause(id, cause, detail)
       _ -> :ok
     end
 
@@ -135,6 +158,12 @@ defmodule Wardmast.Screenshots.Poster do
 
   defp describe(%{message: message}) when is_binary(message), do: message
   defp describe(reason) when is_binary(reason), do: reason
+
+  defp describe(:public_repo_blocked),
+    do:
+      "public_repo_blocked (the repository is public or its visibility could not be read; " <>
+        "set hosting.public_repo_ok to post images)"
+
   defp describe(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp describe(reason), do: inspect(reason)
 end

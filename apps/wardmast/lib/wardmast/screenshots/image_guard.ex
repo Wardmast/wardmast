@@ -149,7 +149,7 @@ defmodule Wardmast.Screenshots.ImageGuard do
     header_len = len - 2
 
     case rest do
-      <<_header::binary-size(header_len), scan::binary>> ->
+      <<_header::binary-size(^header_len), scan::binary>> ->
         header = binary_part(seg, 0, 4 + header_len)
         {:ok, Enum.reverse([cut_after_eoi(scan), header | acc])}
 
@@ -163,7 +163,7 @@ defmodule Wardmast.Screenshots.ImageGuard do
     body_len = len - 2
 
     case rest do
-      <<_body::binary-size(body_len), next::binary>> ->
+      <<_body::binary-size(^body_len), next::binary>> ->
         whole = binary_part(seg, 0, 4 + body_len)
         jpeg_segments(next, if(keep_jpeg_segment?(marker), do: [whole | acc], else: acc))
 
