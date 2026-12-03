@@ -26,6 +26,8 @@ defmodule Wardmast.CrashReporting.Reporter do
 
   @active_table :wardmast_crash_reporting_active
   @max_queue_size 50
+  # Re-read workspace/repo names this often so one added after boot is known.
+  @context_refresh_ms 60_000
 
   defstruct [
     :name,
@@ -38,6 +40,7 @@ defmodule Wardmast.CrashReporting.Reporter do
     queue: :queue.new(),
     in_flight: nil,
     retry_timer: nil,
+    context_timer: nil,
     send_timestamps: []
   ]
 
@@ -155,6 +158,7 @@ defmodule Wardmast.CrashReporting.Reporter do
     }
 
     state = if active?, do: load_persisted_reports(state), else: state
+    state = schedule_context_refresh(state)
     {:ok, maybe_dispatch(state)}
   end
 
@@ -217,6 +221,7 @@ defmodule Wardmast.CrashReporting.Reporter do
 
     state =
       if active? do
+        refresh_context_if_persisted(state)
         maybe_dispatch(state)
       else
         clear_pending(state)
@@ -259,11 +264,23 @@ defmodule Wardmast.CrashReporting.Reporter do
         active?: active?
     }
 
-    state = if active?, do: maybe_dispatch(state), else: clear_pending(state)
+    state =
+      if active? do
+        refresh_context_if_persisted(state)
+        maybe_dispatch(state)
+      else
+        clear_pending(state)
+      end
+
     {:noreply, state}
   end
 
   def handle_info({:installation_settings_changed, _field}, state), do: {:noreply, state}
+
+  def handle_info(:refresh_context, state) do
+    if state.active?, do: refresh_context_if_persisted(state)
+    {:noreply, schedule_context_refresh(%{state | context_timer: nil})}
+  end
 
   def handle_info(:retry_dispatch, state) do
     {:noreply, maybe_dispatch(%{state | retry_timer: nil})}
@@ -324,10 +341,20 @@ defmodule Wardmast.CrashReporting.Reporter do
     |> :queue.to_list()
     |> Enum.each(&delete_report_file(&1.path))
 
-    if state.in_flight, do: delete_report_file(state.in_flight.path)
+    cancel_in_flight(state.in_flight)
     StateFile.delete_unsent_reports(state.config.reports_dir)
 
     %{state | queue: :queue.new(), retry_timer: nil, in_flight: nil}
+  end
+
+  # Opt-out must stop a send that is already on the wire: kill the task so it
+  # cannot complete after the user withdrew consent, and drop its report file.
+  defp cancel_in_flight(nil), do: :ok
+
+  defp cancel_in_flight(%{ref: ref, pid: pid, path: path}) do
+    Process.demonitor(ref, [:flush])
+    _ = Task.Supervisor.terminate_child(Wardmast.TaskSupervisor, pid)
+    delete_report_file(path)
   end
 
   defp load_persisted_reports(state) do
@@ -375,7 +402,7 @@ defmodule Wardmast.CrashReporting.Reporter do
             config.transport.send_report(item.payload, config)
           end)
 
-        in_flight = Map.put(item, :ref, task.ref)
+        in_flight = item |> Map.put(:ref, task.ref) |> Map.put(:pid, task.pid)
         %{state | queue: rest, in_flight: in_flight}
     end
   end
@@ -400,7 +427,7 @@ defmodule Wardmast.CrashReporting.Reporter do
 
     if next_attempts <= state.config.max_retries do
       delay = retry_delay_ms(state.config.retry_backoff_ms, item.attempts)
-      requeued = %{Map.delete(item, :ref) | attempts: next_attempts}
+      requeued = %{item | attempts: next_attempts} |> Map.drop([:ref, :pid])
       queue = :queue.in_r(requeued, state.queue)
       timer = Process.send_after(self(), :retry_dispatch, delay)
       %{state | queue: queue, retry_timer: timer}
@@ -457,6 +484,18 @@ defmodule Wardmast.CrashReporting.Reporter do
   rescue
     _ -> :ok
   end
+
+  defp schedule_context_refresh(%{config: %{read_persisted_state?: true}} = state) do
+    timer = Process.send_after(self(), :refresh_context, @context_refresh_ms)
+    %{state | context_timer: timer}
+  end
+
+  defp schedule_context_refresh(state), do: state
+
+  defp refresh_context_if_persisted(%{config: %{read_persisted_state?: true}}),
+    do: refresh_sensitive_context()
+
+  defp refresh_context_if_persisted(_state), do: :ok
 
   # Populate known workspace/repo names so Sanitizer drops messages carrying them.
   defp refresh_sensitive_context do

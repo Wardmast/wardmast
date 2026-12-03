@@ -5,6 +5,10 @@ defmodule Wardmast.CrashReporting.SanitizerTest do
   alias Wardmast.CrashReporting.Sanitizer
   alias Wardmast.CrashReporting.Schema
 
+  defmodule FreeTextError do
+    defexception [:message]
+  end
+
   @repo_root Path.expand("../../../../..", __DIR__)
   @schema_doc Path.join(@repo_root, "docs/crash-reporting-schema.md")
 
@@ -130,6 +134,43 @@ defmodule Wardmast.CrashReporting.SanitizerTest do
       assert sanitized["message"] in [nil, "no match of right hand side value"]
       refute Jason.encode!(sanitized) =~ "sk-ant-"
       refute Jason.encode!(sanitized) =~ "secret prompt"
+    end
+
+    test "plain-English free text in RuntimeError/ArgumentError/custom exceptions is never sent" do
+      free_text = "cannot dispatch Fix payroll for Acme Corp"
+
+      for exc <- [
+            %RuntimeError{message: free_text},
+            %ArgumentError{message: free_text},
+            %Wardmast.CrashReporting.SanitizerTest.FreeTextError{message: free_text}
+          ] do
+        sanitized = Sanitizer.sanitize_error(exc, [])
+        refute Map.has_key?(sanitized, "message")
+        refute Jason.encode!(sanitized) =~ "payroll"
+        refute Jason.encode!(sanitized) =~ "Acme"
+
+        payload = Payload.build(%{reason: exc, stacktrace: []}, install_id: "x")
+        refute Jason.encode!(payload) =~ "payroll"
+        refute Jason.encode!(payload) =~ "Acme"
+      end
+    end
+
+    test "fixed-template exception types still carry their identifier-only message" do
+      assert %{"message" => "key :worker_id not found"} =
+               Sanitizer.sanitize_error(%KeyError{key: :worker_id, term: %{a: "secret"}}, [])
+
+      assert %{"message" => "no function clause matching in Foo.bar/2"} =
+               Sanitizer.sanitize_error(
+                 %FunctionClauseError{module: Foo, function: :bar, arity: 2},
+                 []
+               )
+    end
+
+    test "redaction still runs as a second layer on allowlisted templates" do
+      sanitized =
+        Sanitizer.sanitize_error(%KeyError{key: :worker_id}, [], sensitive_strings: ["worker_id"])
+
+      refute Map.has_key?(sanitized, "message")
     end
 
     test "crashes carrying token, home path, repo name, ticket text and prompt leak none into Payload" do

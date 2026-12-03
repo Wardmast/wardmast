@@ -200,15 +200,36 @@ fn post_via_curl(full_url: &str, report_path: &Path) -> Result<u16, String> {
         .map_err(|_| "unparseable curl http status".to_string())
 }
 
+/// `https://` for any host; plain `http://` only for a loopback host.
 fn is_valid_endpoint(endpoint: &str) -> bool {
-    if let Some(rest) = endpoint
-        .strip_prefix("https://")
-        .or_else(|| endpoint.strip_prefix("http://"))
-    {
-        let authority = rest.split('/').next().unwrap_or("");
-        !authority.is_empty() && !authority.contains('@')
+    let (rest, https) = if let Some(rest) = endpoint.strip_prefix("https://") {
+        (rest, true)
+    } else if let Some(rest) = endpoint.strip_prefix("http://") {
+        (rest, false)
     } else {
-        false
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    https || is_loopback_host(host_of(authority))
+}
+
+fn host_of(authority: &str) -> &str {
+    if let Some(v6) = authority.strip_prefix('[') {
+        return v6.split(']').next().unwrap_or("");
+    }
+    authority.split(':').next().unwrap_or("")
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => false,
     }
 }
 
@@ -252,7 +273,10 @@ fn parse_http_url(url: &str) -> Option<(String, u16, String)> {
 
 #[derive(Debug, Clone)]
 pub struct PanicContext<'a> {
-    pub message: Option<&'a str>,
+    /// Only ever a static string literal panic payload (see
+    /// `extract_panic_payload`). `'static` makes it impossible to pass a
+    /// formatted `String`, whose content can carry runtime data.
+    pub message: Option<&'static str>,
     pub location_file: Option<&'a str>,
     pub location_line: Option<u32>,
     pub backtrace_text: Option<&'a str>,
@@ -722,14 +746,12 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn extract_panic_payload<'a>(info: &'a PanicHookInfo<'_>) -> Option<&'a str> {
-    if let Some(s) = info.payload().downcast_ref::<&str>() {
-        Some(*s)
-    } else if let Some(s) = info.payload().downcast_ref::<String>() {
-        Some(s.as_str())
-    } else {
-        None
-    }
+/// Message allowlist: a panic message is used only when the payload is a
+/// `&'static str` literal. A formatted `String` payload (`panic!("{x}")`,
+/// `expect(..)`, `unwrap()` on an `Err`) can carry runtime data such as ticket
+/// or prompt text, so it yields no message; the kind and frames are still sent.
+fn extract_panic_payload(info: &PanicHookInfo<'_>) -> Option<&'static str> {
+    info.payload().downcast_ref::<&'static str>().copied()
 }
 
 /// Record a panic report to `<data_home>/crash-reports/shell-panic-*.json` ONLY
@@ -877,12 +899,21 @@ pub fn flush_pending_with(
             continue;
         }
 
-        send_with_retries(transport, &config.endpoint, api_key, &path, &body, config);
+        send_with_retries(
+            data_home,
+            transport,
+            &config.endpoint,
+            api_key,
+            &path,
+            &body,
+            config,
+        );
         let _ = fs::remove_file(&path);
     }
 }
 
 fn send_with_retries(
+    data_home: &Path,
     transport: &dyn CrashTransport,
     endpoint: &str,
     api_key: &str,
@@ -891,6 +922,10 @@ fn send_with_retries(
     config: &CrashConfig,
 ) {
     for attempt in 0..=config.max_retries {
+        // Opting out stops a retry loop at once, not only between reports.
+        if !OptInState::read(data_home).enabled {
+            return;
+        }
         match transport.send(endpoint, api_key, path, body) {
             Ok(status) if (200..300).contains(&status) => return,
             Ok(status) if (400..500).contains(&status) && status != 429 => return,
@@ -958,6 +993,9 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::atomic::AtomicUsize;
     use std::sync::{Arc, Mutex};
+
+    // The panic hook is process-global: hook tests must not interleave.
+    static HOOK_LOCK: Mutex<()> = Mutex::new(());
 
     const SCHEMA_DOC: &str = include_str!("../../../docs/crash-reporting-schema.md");
 
@@ -1097,8 +1135,12 @@ mod tests {
         let ticket_text = "Fix VIP payroll export";
         let prompt = "You are an autonomous worker";
 
-        let msg = format!(
-            "panic in {repo_name} at {home_path}: token={token} ticket={ticket_text} prompt={prompt}"
+        // A `'static` literal is the only message type the payload accepts; the
+        // blocklist is a second layer that still drops this one.
+        let msg: &'static str = concat!(
+            "panic in acme/secret-repo at /home/alice/dev/secret-repo: ",
+            "token=ghp_1234567890abcdefghijklmnopqrstuvwxyz ",
+            "ticket=Fix VIP payroll export prompt=You are an autonomous worker"
         );
         let bt = concat!(
             "   0: arbiter_shell_core::shell::start\n",
@@ -1106,7 +1148,7 @@ mod tests {
         );
 
         let payload = build_panic_payload(&PanicContext {
-            message: Some(&msg),
+            message: Some(msg),
             location_file: Some("/home/alice/dev/secret-repo/desktop/shell-core/src/shell.rs"),
             location_line: Some(99),
             backtrace_text: Some(bt),
@@ -1140,8 +1182,7 @@ mod tests {
 
     #[test]
     fn panic_hook_records_report_when_opted_in_and_ignores_when_opted_out() {
-        static HOOK_LOCK: Mutex<()> = Mutex::new(());
-        let _guard = HOOK_LOCK.lock().unwrap();
+        let _guard = HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         let dir_on = temp_home("hook-on");
         write_state(&dir_on, true, Some("inst-hook"));
@@ -1187,6 +1228,128 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir_on);
         let _ = fs::remove_dir_all(&dir_off);
+    }
+
+    #[test]
+    fn formatted_panic_message_is_never_recorded_but_static_literal_is() {
+        let _guard = HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let dir = temp_home("hook-msg-allowlist");
+        write_state(&dir, true, Some("inst-allow"));
+        let cfg = CrashConfig {
+            endpoint: "http://127.0.0.1:1/errors".into(),
+            api_key: Some("fe-key".into()),
+            max_retries: 1,
+            retry_backoff_ms: vec![0],
+            rate_limit_max: 10,
+            rate_limit_window_secs: 300,
+        };
+
+        let dir_clone = dir.clone();
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            record_panic(&dir_clone, &cfg, "0.2.18", info);
+        }));
+
+        // Runtime value so the format string cannot be folded into a literal.
+        let free_text = std::env::var("ARB_TEST_NEVER_SET_CRASH_TEXT")
+            .unwrap_or_else(|_| "Fix payroll for Acme Corp".to_string());
+        let formatted = thread::spawn(move || {
+            panic!("cannot dispatch {free_text}");
+        })
+        .join();
+        let literal = thread::spawn(|| {
+            panic!("shell state invariant violated");
+        })
+        .join();
+        std::panic::set_hook(prev);
+        assert!(formatted.is_err() && literal.is_err());
+
+        let mut bodies: Vec<String> = fs::read_dir(dir.join(REPORTS_DIR))
+            .unwrap()
+            .flatten()
+            .map(|e| fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 2);
+        bodies.sort();
+
+        for b in &bodies {
+            assert!(!b.contains("payroll"), "free text leaked: {b}");
+            assert!(!b.contains("Acme"), "free text leaked: {b}");
+            assert!(!b.contains("cannot dispatch"), "free text leaked: {b}");
+        }
+        let with_message: Vec<_> = bodies
+            .iter()
+            .filter(|b| b.contains("shell state invariant violated"))
+            .collect();
+        assert_eq!(with_message.len(), 1, "static literal message is sent");
+        let parsed: Value = serde_json::from_str(with_message[0]).unwrap();
+        assert_eq!(parsed["error"]["message"], "shell state invariant violated");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plain_http_endpoints_are_accepted_only_for_loopback() {
+        for ok in [
+            "https://appsignal-endpoint.net/errors",
+            "https://collector.example.org/errors",
+            "http://127.0.0.1:4000/errors",
+            "http://localhost:4000/errors",
+            "http://[::1]:4000/errors",
+            "http://127.5.4.3/errors",
+        ] {
+            assert!(is_valid_endpoint(ok), "{ok} should be valid");
+        }
+        for bad in [
+            "http://appsignal-endpoint.net/errors",
+            "http://collector.example.org/errors",
+            "http://10.0.0.5/errors",
+            "http://127.0.0.1.evil.example/errors",
+            "http://localhost.evil.example/errors",
+            "http://user@127.0.0.1/errors",
+            "ftp://appsignal-endpoint.net/errors",
+            "https:///errors",
+        ] {
+            assert!(!is_valid_endpoint(bad), "{bad} should be invalid");
+        }
+    }
+
+    #[test]
+    fn opting_out_mid_retry_stops_further_sends() {
+        struct OptOutOnFirstSend {
+            data_home: PathBuf,
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl CrashTransport for OptOutOnFirstSend {
+            fn send(&self, _: &str, _: &str, _: &Path, _: &str) -> Result<u16, String> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                write_state(&self.data_home, false, Some("inst-x"));
+                Err("transient".into())
+            }
+        }
+
+        let dir = temp_home("optout-mid-retry");
+        write_state(&dir, true, Some("inst-x"));
+        fs::create_dir_all(dir.join(REPORTS_DIR)).unwrap();
+        fs::write(dir.join(REPORTS_DIR).join("shell-panic-1.json"), "{}").unwrap();
+
+        let cfg = CrashConfig {
+            endpoint: "http://127.0.0.1:1/errors".into(),
+            api_key: Some("fe-key".into()),
+            max_retries: 3,
+            retry_backoff_ms: vec![0],
+            rate_limit_max: 10,
+            rate_limit_window_secs: 300,
+        };
+        let transport = OptOutOnFirstSend {
+            data_home: dir.clone(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        flush_pending_with(&dir, &cfg, &transport);
+
+        assert_eq!(transport.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1248,7 +1411,7 @@ mod tests {
 
         for i in 0..4 {
             let payload = build_panic_payload(&PanicContext {
-                message: Some(&format!("err {i}")),
+                message: Some("err"),
                 location_file: None,
                 location_line: None,
                 backtrace_text: None,

@@ -2,7 +2,10 @@ defmodule Wardmast.CrashReporting.Sanitizer do
   @moduledoc """
   Allowlist-only sanitization and fail-closed redaction for Elixir crash reports.
 
-  Every error message goes through `Wardmast.Redaction` (both known secrets and
+  A message is sent only for exception types whose text is a fixed template of
+  identifiers (see `extract_raw_message/1`); every other type sends the error
+  name and frames but no message. As a second layer, any allowlisted message
+  goes through `Wardmast.Redaction` (both known secrets and
   credential shape patterns) plus path, context, and structural checks. If a
   message cannot be proven safe, it is **dropped** rather than sent. Stack
   frames collapse argument lists to integer arity and strip user/worktree/repo
@@ -168,8 +171,9 @@ defmodule Wardmast.CrashReporting.Sanitizer do
   defp safe_atom_or_kind({atom, _}) when is_atom(atom), do: Atom.to_string(atom)
   defp safe_atom_or_kind(_), do: "error"
 
-  # Never call Exception.message/1 on structs whose message interpolates
-  # inspected raw user/state terms (MatchError, CaseClauseError, etc.).
+  # Message allowlist: only exception types whose text is a fixed template built
+  # from identifiers (module/function/arity/atom key). Exception.message/1 is
+  # never called, because it interpolates inspected raw terms or free text.
   defp extract_raw_message(%MatchError{}), do: "no match of right hand side value"
   defp extract_raw_message(%CaseClauseError{}), do: "no case clause matching"
   defp extract_raw_message(%CondClauseError{}), do: "no cond clause evaluated to a truthy value"
@@ -179,8 +183,12 @@ defmodule Wardmast.CrashReporting.Sanitizer do
     "no function clause matching in #{inspect(mod)}.#{fun}/#{arity}"
   end
 
-  defp extract_raw_message(%KeyError{key: key}) when is_atom(key),
-    do: "key #{inspect(key)} not found"
+  defp extract_raw_message(%KeyError{key: key}) when is_atom(key) and not is_nil(key) do
+    # Only plain identifier atoms; a runtime-built atom can carry arbitrary text.
+    if Regex.match?(~r/\A[a-z_][a-zA-Z0-9_]{0,63}[?!]?\z/, Atom.to_string(key)),
+      do: "key #{inspect(key)} not found",
+      else: "key not found"
+  end
 
   defp extract_raw_message(%KeyError{}), do: "key not found"
   defp extract_raw_message(%BadMapError{}), do: "expected a map"
@@ -192,12 +200,9 @@ defmodule Wardmast.CrashReporting.Sanitizer do
     "function #{inspect(mod)}.#{fun}/#{arity} is undefined or private"
   end
 
-  defp extract_raw_message(%{__exception__: true} = exc) do
-    Exception.message(exc)
-  rescue
-    _ -> nil
-  end
-
+  # Allowlist: every other exception type (RuntimeError, ArgumentError, custom
+  # exceptions, ...) carries free text that can quote ticket or prompt text, so
+  # no message is sent for it. The error name and frames are still sent.
   defp extract_raw_message(_), do: nil
 
   # ---- Stack frame formatting ---------------------------------------------

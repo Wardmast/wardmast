@@ -61,7 +61,7 @@ defmodule Wardmast.CrashReporting.Payload do
         "00000000-0000-4000-8000-000000000000"
 
     sample_crash = %{
-      reason: %RuntimeError{message: "upstream request timed out (token [REDACTED])"},
+      reason: %KeyError{key: :worker_id},
       stacktrace: [
         {Wardmast.ExampleWorker, :handle_call, 3,
          [file: ~c"apps/wardmast/lib/wardmast/example_worker.ex", line: 42]}

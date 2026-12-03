@@ -226,6 +226,36 @@ defmodule Wardmast.CrashReporting.ReporterTest do
 
       refute Map.has_key?(decoded["error"], "message")
     end
+
+    test "plain free text raised as RuntimeError never reaches the request body", ctx do
+      port = start_stub_http_server()
+
+      put_app_env(:wardmast, :crash_reporting,
+        endpoint: "http://127.0.0.1:#{port}/errors",
+        api_key: "fe-test-key",
+        reports_dir: ctx.reports_dir,
+        state_path: ctx.state_path
+      )
+
+      reporter = start_supervised!({Reporter, name: :cr_free_text_test, subscribe?: false})
+      {:ok, _} = CrashReporting.opt_in(reporter)
+
+      :ok =
+        Reporter.enqueue(
+          reporter,
+          %RuntimeError{message: "cannot dispatch Fix payroll for Acme Corp"},
+          [{Wardmast.Worker, :perform, 1, [file: ~c"lib/wardmast/worker.ex", line: 9]}]
+        )
+
+      assert_receive {:stub_http_request, req}, 2_000
+      refute req.body =~ "payroll"
+      refute req.body =~ "Acme"
+      refute req.body =~ "cannot dispatch"
+      decoded = Jason.decode!(req.body)
+      assert decoded["error"]["name"] == "RuntimeError"
+      refute Map.has_key?(decoded["error"], "message")
+      assert [_ | _] = decoded["error"]["backtrace"]
+    end
   end
 
   describe "opting out stops sending and deletes unsent reports" do
@@ -268,6 +298,38 @@ defmodule Wardmast.CrashReporting.ReporterTest do
       _ = :sys.get_state(reporter)
       refute_receive {:transport_send, _, _}, 100
       assert Reporter.queue_size(reporter) == 0
+    end
+  end
+
+  describe "opt-out cancels the in-flight send" do
+    test "the running send task is terminated and its report file deleted", ctx do
+      test_pid = self()
+      put_app_env(:wardmast, :crash_reporting_test_pid, test_pid)
+
+      put_app_env(:wardmast, :crash_reporting_test_reply, fn _payload, _config ->
+        send(test_pid, {:in_flight_task, self()})
+        Process.sleep(:infinity)
+      end)
+
+      put_app_env(:wardmast, :crash_reporting,
+        endpoint: "https://appsignal-endpoint.net/errors",
+        api_key: "fe-test-key",
+        transport: StubTransport,
+        reports_dir: ctx.reports_dir,
+        state_path: ctx.state_path
+      )
+
+      reporter = start_supervised!({Reporter, name: :cr_inflight_test, subscribe?: false})
+      {:ok, _} = CrashReporting.opt_in(reporter)
+
+      :ok = Reporter.enqueue(reporter, %KeyError{key: :a}, [])
+      assert_receive {:in_flight_task, task_pid}, 2_000
+      ref = Process.monitor(task_pid)
+
+      :ok = CrashReporting.opt_out(reporter)
+
+      assert_receive {:DOWN, ^ref, :process, ^task_pid, _reason}, 2_000
+      assert File.ls!(ctx.reports_dir) == []
     end
   end
 
@@ -359,7 +421,8 @@ defmodule Wardmast.CrashReporting.ReporterTest do
 
       decoded = Jason.decode!(req.body)
       assert decoded["error"]["name"] == "RuntimeError"
-      assert decoded["error"]["message"] == "boom inside task"
+      refute Map.has_key?(decoded["error"], "message")
+      refute req.body =~ "boom inside task"
       assert :ok = Schema.validate_payload(decoded)
     end
   end

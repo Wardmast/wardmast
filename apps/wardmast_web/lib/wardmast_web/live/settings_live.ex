@@ -675,7 +675,7 @@ defmodule WardmastWeb.SettingsLive do
             </div>
             <p class="m-0 mt-0.5 text-[12px] text-[var(--text-label)]">
               Off by default. When enabled, Arbiter sends only allowlisted crash metadata (error kind,
-              redacted message, stripped stack frames, app version, OS/arch, and a random install ID)
+              a fixed-template message for a few built-in error types only (never free text), stripped stack frames, app version, OS/arch, and a random install ID)
               to the operator-configured AppSignal endpoint. Transcripts, prompts, code, repo names/paths,
               ticket text, usernames, hostnames, env values, and secrets are never sent. Opting out stops
               sending immediately and deletes unsent reports.

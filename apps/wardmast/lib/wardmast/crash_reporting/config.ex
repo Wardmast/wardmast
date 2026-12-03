@@ -71,7 +71,8 @@ defmodule Wardmast.CrashReporting.Config do
   end
 
   @doc """
-  True only when an API key and a valid HTTP(S) endpoint are configured.
+  True only when an API key and a valid endpoint are configured: `https://`,
+  or plain `http://` for a loopback host only.
   When false, crash reporting is hidden from the UI and completely inert.
   """
   @spec configured?(t() | keyword()) :: boolean()
@@ -84,18 +85,26 @@ defmodule Wardmast.CrashReporting.Config do
 
   def configured?(_), do: false
 
+  # https for any host; plain http only for loopback (local stub/collector).
   defp valid_endpoint?(endpoint) when is_binary(endpoint) do
     case URI.parse(endpoint) do
-      %URI{scheme: scheme, host: host}
-      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
-        true
-
-      _ ->
-        false
+      %URI{scheme: "https", host: host} when is_binary(host) and host != "" -> true
+      %URI{scheme: "http", host: host} when is_binary(host) and host != "" -> loopback?(host)
+      _ -> false
     end
   end
 
   defp valid_endpoint?(_), do: false
+
+  defp loopback?("localhost"), do: true
+
+  defp loopback?(host) do
+    case :inet.parse_address(String.to_charlist(host)) do
+      {:ok, {127, _, _, _}} -> true
+      {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} -> true
+      _ -> false
+    end
+  end
 
   defp normalize_blank(val) when is_binary(val) do
     trimmed = String.trim(val)

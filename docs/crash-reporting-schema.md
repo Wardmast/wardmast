@@ -52,7 +52,7 @@ Reports are built exclusively from this allowlist:
 | `namespace` | string | `"server"` (Elixir) or `"desktop-shell"` (Rust). |
 | `revision` | string | Application version and build SHA (when available). |
 | `error.name` | string | Error kind (exception module name, sanitized OTP exit reason, or `"RustPanic"`). |
-| `error.message` | string (optional) | Scrubbed error message after `Wardmast.Redaction` and safety verification. **Omitted** if empty or if it cannot be shown safe. |
+| `error.message` | string (optional) | Present **only** for exception types whose text is a fixed template built from identifiers (for example `key :worker_id not found`, `no function clause matching in Mod.fun/2`, `no match of right hand side value`), and then only after `Wardmast.Redaction` and safety verification. **Omitted** for every other exception type (including `RuntimeError`, `ArgumentError` and custom exceptions), for Rust panics raised with a formatted `String` payload, and whenever it cannot be shown safe. |
 | `error.backtrace` | array of strings | Sanitized stack frames (`module.function/arity (relative_path:line)` or `symbol at relative_path:line`), with user home paths, worktree/repo paths, and function arguments removed. |
 | `tags.schema_version` | string | Always `"1"` for this schema version. |
 | `tags.install_id` | string | Random per-install UUID v4 that the operator can reset at any time on `/settings`. |
@@ -75,16 +75,18 @@ Reports **never** include:
 - Secrets, tokens, API keys, or credentials
 - Request `params`, `environment`, `breadcrumbs`, or `session_data`
 
-## Redaction & Fail-Closed Message Policy
+## Message Allowlist, Redaction & Fail-Closed Policy
 
 1. Stack frames never render argument values: Erlang/Elixir `{mod, fun, args, loc}` tuples always collapse list `args` to integer `arity`, and strip file paths down to relative `apps/...`, `lib/...`, `deps/...`, `src/...`, or basename only.
-2. Error messages pass through `Wardmast.Redaction` (known secrets + credential shape patterns) and path/context scrubbing.
-3. **Fail-closed:** if a message still looks unsafe or ambiguous (e.g. contains filesystem paths, URLs, inspected structs/maps, multiline text, quotes, secret-assignment keys, high-entropy tokens, hostnames, usernames, repo names, or exceeds the short single-line length limit), `error.message` is **dropped** (`omitted` from `error`), never sent.
+2. **Messages are allowlisted, not blocklisted.** Elixir sends a message only for exception types with a fixed template (`MatchError`, `CaseClauseError`, `CondClauseError`, `WithClauseError`, `FunctionClauseError`, `KeyError`, `BadMapError`, `BadBooleanError`, `BadFunctionError`, `BadArityError`, `UndefinedFunctionError`). The template is built from module/function/arity/atom-key identifiers; the exception's own text and its inspected terms are never read. Every other exception type sends the error `name` and frames but **no** message. The Rust shell sends a panic message only when the payload is a static string literal (`&'static str`); a formatted `String` payload (`panic!("... {}", x)`) sends no message.
+3. As a second layer, any allowlisted message still passes through `Wardmast.Redaction` (known secrets + credential shape patterns) and path/context scrubbing.
+4. **Fail-closed:** if an allowlisted message still looks unsafe or ambiguous (e.g. contains filesystem paths, URLs, inspected structs/maps, multiline text, quotes, secret-assignment keys, high-entropy tokens, hostnames, usernames, repo names, or exceeds the short single-line length limit), `error.message` is **dropped** (`omitted` from `error`), never sent.
 
 ## Delivery Guarantees
 
 - **Non-blocking & crash-safe:** sending runs asynchronously in a supervised background task (Elixir) or startup background thread (Rust shell) with bounded HTTP timeouts; failures never crash or block the app.
 - **Rate-limited per install:** bounded sliding window per install prevents crash loops from flooding the aggregator.
+- **Opt-out cancels in-flight sends:** withdrawing consent terminates a send that is already running and deletes its report, not only queued ones.
 - **Bounded retries:** transient delivery failures retry a bounded number of times and are then dropped and deleted.
 - **Rust shell panics:** when opted in and configured, a panic hook writes a sanitized report locally under `<data_home>/crash-reports/` and sends it on next start, only if still opted in.
 
@@ -96,3 +98,4 @@ Reports **never** include:
 4. Supply the Front-end key via release secret / environment:
    - `WARDMAST_CRASH_REPORTING_API_KEY` (required to reveal and activate crash reporting)
    - `WARDMAST_CRASH_REPORTING_ENDPOINT` (optional; defaults to `https://appsignal-endpoint.net/errors`)
+   - Plain `http://` endpoints are accepted only for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`); any other host must use `https://`, otherwise the feature stays hidden and inert.
