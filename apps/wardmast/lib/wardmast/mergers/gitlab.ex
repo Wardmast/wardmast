@@ -2224,7 +2224,7 @@ defmodule Wardmast.Mergers.Gitlab do
             {status, Map.get(latest, "id"), raw, failed_jobs}
 
           [] ->
-            {:pending, nil, nil}
+            {:pending, nil, nil, []}
         end
 
       _ ->
