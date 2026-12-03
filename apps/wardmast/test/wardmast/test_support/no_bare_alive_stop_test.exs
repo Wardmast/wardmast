@@ -37,7 +37,10 @@ defmodule Wardmast.Test.NoBareAliveStopTest do
     for {line, n} <- lines,
         String.contains?(line, "Process.alive?("),
         window = lines |> Enum.slice(n - 1, 4) |> Enum.map_join("\n", &elem(&1, 0)),
-        Regex.match?(~r/Process\.alive\?\((\w+)\)[\s\S]*GenServer\.stop\(\s*\1\b/, window) and
+        Regex.match?(
+          ~r/Process\.alive\?\([\w.]+\)\s*(?:,\s*do:|&&)\s*(?:GenServer|Worker)\.stop\(/,
+          window
+        ) and
           not String.contains?(window, "catch") do
       "#{Path.relative_to(path, @apps_dir)}:#{n}"
     end

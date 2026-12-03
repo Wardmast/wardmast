@@ -41,7 +41,7 @@ defmodule Wardmast.MCP.WorkerNodeTest do
     {:ok, pid} =
       Worker.start(task_id: ctx.ticket.id, repo: "test/repo", workspace_id: ctx.ws.id)
 
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(ctx.ticket.id, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(ctx.ticket.id)) end)
     :ok = Worker.advance(pid, :implement)
 
     assert {:ok, %{workers: [local]}} = Tools.worker_list(ctx.coordinator, %{})

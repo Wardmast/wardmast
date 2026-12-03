@@ -399,7 +399,7 @@ defmodule Wardmast.Worker.AdoptionTest do
   test "a Worker whose remote session opens names the node in its registry entry" do
     task_id = new_task_id()
     {:ok, pid} = Worker.start(task_id: task_id, repo: "arbiter")
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(pid, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid) end)
     assert %{node_id: nil} = registry_entry(task_id)
 
     node_id = Ecto.UUID.generate()

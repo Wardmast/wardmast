@@ -24,7 +24,7 @@ defmodule Wardmast.Worker.PhaseEventsTest do
     Phoenix.PubSub.subscribe(Wardmast.PubSub, Wardmast.Events.pubsub_topic(ws.id))
 
     {:ok, pid} = Worker.start(task_id: task.id, repo: "test/repo", workspace_id: ws.id)
-    on_exit(fn -> if Process.alive?(pid), do: Worker.stop(task.id, :normal) end)
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(Worker.whereis(task.id)) end)
 
     %{ws: ws, task: task, pid: pid}
   end
