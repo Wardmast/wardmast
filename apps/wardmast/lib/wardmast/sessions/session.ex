@@ -158,6 +158,8 @@ defmodule Wardmast.Sessions.Session do
       index [:kind]
       # The ledger join (`usage_events/1`) and the rollover lookup.
       index [:provider_session_id]
+      # The relaunch lineage walk and the "already relaunched" guard (bd-avph78).
+      index [:resumed_from_id]
       # The refine binding (bd-1lszsc): the lookup "is there a live refine
       # session for this issue", and — partial, on the same column — the rule
       # that there can only ever be one.
@@ -310,6 +312,18 @@ defmodule Wardmast.Sessions.Session do
     update :record_provider_session do
       description "Rollover: the CLI moved onto a new session id (§7.5)."
       accept [:provider_session_id]
+      require_atomic? false
+    end
+
+    update :record_resume do
+      description """
+      Relaunch lineage (bd-avph78, RFC §7.5/§12.5): which row this one was
+      relaunched from, whether the provider session was resumed or the launch
+      fell back to a cold start, and why. A resumed row also takes the resumed
+      provider session id as its starting one.
+      """
+
+      accept [:resumed_from_id, :resume_mode, :resume_note, :provider_session_id]
       require_atomic? false
     end
 
@@ -533,6 +547,29 @@ defmodule Wardmast.Sessions.Session do
       public? true
       constraints max_length: 255, trim?: true
       description "Current provider-side session id; joins usage_events.session_id."
+    end
+
+    attribute :resumed_from_id, :uuid do
+      public? true
+
+      description "The earlier session row this one was relaunched from (bd-avph78); nil for a fresh launch."
+    end
+
+    attribute :resume_mode, :atom do
+      public? true
+      constraints one_of: [:resumed, :cold]
+
+      description """
+      `:resumed` when the launch argv carried `--resume <provider session id>`,
+      `:cold` when a relaunch could not resume and started fresh; nil for a
+      fresh (non-relaunch) launch.
+      """
+    end
+
+    attribute :resume_note, :string do
+      public? true
+      constraints max_length: 512, trim?: true
+      description "Operator-readable reason for `resume_mode` — why a relaunch started cold."
     end
 
     attribute :auth_mode, :atom do
