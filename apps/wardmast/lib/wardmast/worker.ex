@@ -9707,6 +9707,15 @@ defmodule Wardmast.Worker do
               "task=#{task_id}: #{inspect(reason)}"
           )
 
+          # bd-9bnjt2: no fix round and no worker would read active/implementing with
+          # attention nil; the coordinator owns this until a resume starts a worker.
+          _ =
+            Wardmast.Tasks.Attention.raise_cause(
+              task_id,
+              :run_crashed,
+              "ReviewGate fix round could not be dispatched: #{inspect(reason)}"
+            )
+
           dispatcher.escalate_exhausted(
             task_id,
             workspace_id,

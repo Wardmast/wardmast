@@ -2445,11 +2445,7 @@ defmodule Wardmast.Worker.Dispatch do
   # refused for an unplaced `local_backend: podman`: placement keeps it local on bwrap
   # (the routing decision says why).
   defp auto_keeps_local_bwrap?(policy, provider, workspace) do
-    SecurityPolicy.auto?(policy) and
-      not Placement.container_capable?(%{
-        provider: provider,
-        agy_credential?: agy_credential?(workspace, provider)
-      })
+    ProviderRouting.auto_local_bwrap?(policy, provider, workspace)
   end
 
   # bd-b2t0kw: does an agy run of this workspace have the service-account key its

@@ -3467,11 +3467,43 @@ defmodule Wardmast.Worker.ReviewGate do
       # as `sandbox.backend: podman` wraps a private clone only and a gate pass
       # under it elsewhere was refused (bd-4rvf98).
       :implementer ->
-        # bd-56z2wz: under `sandbox.backend: auto` the round runs where the checkout lives
-        policy = GitLayout.concretize(policy, Map.get(state, :worktree_path))
-
-        fix_round_policy(policy, state, provider)
+        implementer_pass_policy(policy, ws, state, provider)
     end
+  end
+
+  # The policy a fix round's implementer spawns under, from the workspace's raw `policy`.
+  # bd-56z2wz: under `sandbox.backend: auto` the round runs where the checkout lives.
+  # bd-9bnjt2: and a run `Placement` put on local bwrap because it cannot go in a container
+  # (agy with no service-account key, a provider with no wrap point) stays on bwrap: its
+  # revise must not re-decide that on `sandbox.review_backend`, which would convert the
+  # linked worktree to a private clone and then refuse the provider there.
+  defp implementer_pass_policy(policy, ws, state, provider) do
+    if ProviderRouting.auto_local_bwrap?(policy, provider, ws) do
+      %{policy | sandbox: Map.put(policy.sandbox, :backend, :bwrap)}
+    else
+      policy
+      |> GitLayout.concretize(Map.get(state, :worktree_path))
+      |> fix_round_policy(state, provider)
+    end
+  end
+
+  @doc """
+  Why a fix round's implementer cannot spawn under the backend it resolves to, or `nil`
+  (bd-9bnjt2). Asked by `place_fix_round/1` before anything is placed, so the refusal comes
+  before `ContainerSpawn.prepare/1` replaces the linked worktree with a private clone the
+  provider then cannot run in.
+  """
+  @spec fix_round_refusal(map(), Workspace.t() | nil, atom() | String.t() | nil) ::
+          String.t() | nil
+  def fix_round_refusal(_state, _ws, nil), do: nil
+
+  def fix_round_refusal(state, ws, provider) do
+    policy =
+      ws
+      |> SecurityPolicy.resolve(%{}, Map.get(state, :repo))
+      |> then(&implementer_pass_policy(&1, ws, state, provider))
+
+    ProviderRouting.backend_refusal(policy, provider, ws)
   end
 
   # The policy a fix round's implementer spawns under: the implement backend when it
@@ -8492,7 +8524,8 @@ defmodule Wardmast.Worker.ReviewGate do
   defp place_fix_round(state) do
     ws = load_workspace(Map.get(state, :workspace_id))
 
-    with :remote_possible <- fix_round_remote_possible(state, ws),
+    with :ok <- fix_round_backend_gate(state, ws),
+         :remote_possible <- fix_round_remote_possible(state, ws),
          {:ok, node} <- fix_round_node(state, ws),
          {:ok, node} <- fix_round_image(node, state, ws),
          {:ok, node, seed} <- seed_fix_round(node, state, ws) do
@@ -8501,6 +8534,7 @@ defmodule Wardmast.Worker.ReviewGate do
       :local -> {:ok, %{state | fix_node: nil}}
       {:error, {:no_node_capacity, info}} -> {:error, {:placement_held, info}}
       {:error, {:remote_seed_failed, _}} = failed -> failed
+      {:error, {:sandbox_backend, _, _}} = refused -> refused
     end
   rescue
     e ->
@@ -8509,6 +8543,16 @@ defmodule Wardmast.Worker.ReviewGate do
       )
 
       {:ok, %{state | fix_node: nil}}
+  end
+
+  # bd-9bnjt2: the backend's refusal, before the round is placed or its checkout touched.
+  defp fix_round_backend_gate(state, ws) do
+    provider = fix_round_provider(state, ws)
+
+    case fix_round_refusal(state, ws, provider) do
+      nil -> :ok
+      detail -> {:error, {:sandbox_backend, provider, "held — " <> detail}}
+    end
   end
 
   # A fix round on a scoped repo pushes from its own container (`fix_round_host_pushes?/4`),
@@ -8598,15 +8642,13 @@ defmodule Wardmast.Worker.ReviewGate do
 
   @doc false
   def fix_round_layout(state, ws, provider) do
-    policy =
-      ws
-      |> SecurityPolicy.resolve(%{}, Map.get(state, :repo))
-      |> GitLayout.concretize(Map.get(state, :worktree_path))
-
     # bd-9bnw16: the layout of the backend the spawn runs under (`fix_round_policy/3`),
     # so a linked worktree on a podman `review_backend` is placed as the container
     # round it is, and one on bwrap stays a linked worktree.
-    policy |> fix_round_policy(state, provider) |> GitLayout.for_policy()
+    ws
+    |> SecurityPolicy.resolve(%{}, Map.get(state, :repo))
+    |> then(&implementer_pass_policy(&1, ws, state, provider))
+    |> GitLayout.for_policy()
   end
 
   defp placement_provider(state, ws) do
