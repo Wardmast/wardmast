@@ -45,7 +45,8 @@ defmodule WardmastCli.UserDocsTest do
     known = ["help" | Verbs.known_verbs()]
 
     for page <- @pages,
-        [_, tail] <- Regex.scan(~r/(?:^|[\s`$(])ward ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?/m, read(page)),
+        [_, tail] <-
+          Regex.scan(~r/(?:^|[\s`$(])ward ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?/m, read(page)),
         verb = tail,
         verb not in ["is", "in", "on", "to", "and", "or", "the", "a", "itself", "cannot", "will"] do
       assert verb in known, "#{Path.basename(page)}: `ward #{verb}` is not a verb"
