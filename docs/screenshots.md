@@ -391,7 +391,7 @@ spend the browser's navigation retries).
 **Pitfall: a setup or seed step that binds the port.** A `start_cmd` that first runs a seed
 mix task which briefly serves on `$PORT` (a task that starts the endpoint) answers the probe,
 closes, and only then does the real server boot. Keep the port free until the real server
-starts (run the seed with `server: false` or on another port). If every navigation still dies
+starts (run the seed with `server: false` or on another port). If the first navigation of a side still dies
 with `ERR_EMPTY_RESPONSE` and the host probe finds the socket closed, the capture records
 `boot_failed` ("an unstable server") rather than `shot_failed`.
 
