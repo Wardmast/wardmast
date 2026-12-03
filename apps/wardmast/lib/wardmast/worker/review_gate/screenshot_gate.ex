@@ -226,9 +226,10 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
 
   # Captures boot the base first and stop at the first failure, so a head that fails to boot has a
   # base that booted. A service that did not come up is the host's (podman, the image), whichever
-  # commit it was booting for.
+  # commit it was booting for. An unstable server (it answered the ready probe, then dropped: a
+  # setup step in the shared start script binding the port) is not the change's fault either.
   def classify(%Failure{code: :boot_failed, role: "after", detail: %{phase: phase}})
-      when phase != :services,
+      when phase not in [:services, :unstable],
       do: :change
 
   def classify(%Failure{}), do: :infrastructure

@@ -116,6 +116,7 @@ defmodule Wardmast.Screenshots.Capture.Booter.CommandReadyTest do
         |> Map.put(:ready_timeout_ms, 5_000)
 
       task = Task.async(fn -> Command.ready(%{}, h) end)
+      # Let the waiter fail a few probes first; the 5 s deadline makes the timing non-critical.
       Process.sleep(600)
 
       start_supervised!({Bandit, plug: Wardmast.Test.CdpFixtureApp, port: port, ip: :loopback})

@@ -536,7 +536,7 @@ defmodule Wardmast.Screenshots.Capture do
   # and never the body. With a `login` the marker is not probed here (anonymously it could only
   # be a redirect to sign-in): the shooter checks it in the logged-in session, after login and
   # `post_login_path`, before the shot (bd-ckriya; see `Safety.probe_marker/3`), and its refusal
-  # arrives from `shoot_one/4` as the same `:fixture_marker_mismatch`.
+  # arrives from `shoot_one/5` as the same `:fixture_marker_mismatch`.
   defp probe_fixture(st, spec, target) do
     reach = if target.app, do: st.sandbox.reach(target.app), else: []
 
@@ -638,7 +638,7 @@ defmodule Wardmast.Screenshots.Capture do
     with :ok <- recheck_ready(st, spec, target) do
       Enum.reduce_while(group, {:ok, %{}}, fn entry, {:ok, acc} ->
         with :ok <- check_budget(st),
-             {:ok, outcome} <- shoot_one(st, spec, target, entry) do
+             {:ok, outcome} <- shoot_one(st, spec, target, entry, acc == %{}) do
           {:cont, {:ok, Map.put(acc, key(entry), outcome)}}
         else
           {:error, _} = error -> {:halt, error}
@@ -690,9 +690,9 @@ defmodule Wardmast.Screenshots.Capture do
     end
   end
 
-  # Every goto died at the connection level and the host probe finds the socket closed: the
+  # The side's first goto died at the connection level and the host probe finds the socket closed: the
   # server the ready probe saw is gone, so this is an unstable boot, not a browser problem.
-  defp unstable_server(%{server_log: log} = failure, reason, role) when is_binary(log) do
+  defp unstable_server(%{server_log: log} = failure, reason, role, true) when is_binary(log) do
     if transport_failure?(reason) and
          log =~ ~r/--- host probe ---.*(socket closed|econnrefused|connection refused)/is do
       Failure.new(
@@ -710,7 +710,7 @@ defmodule Wardmast.Screenshots.Capture do
     end
   end
 
-  defp unstable_server(failure, _reason, _role), do: failure
+  defp unstable_server(failure, _reason, _role, _first?), do: failure
 
   defp host_probe(st, spec, target, probe_path) do
     if Code.ensure_loaded?(st.booter) and function_exported?(st.booter, :diagnose, 3) do
@@ -763,7 +763,7 @@ defmodule Wardmast.Screenshots.Capture do
     :exit, _ -> default
   end
 
-  defp shoot_one(st, spec, target, entry) do
+  defp shoot_one(st, spec, target, entry, first?) do
     role = spec.role
     path = if role == "before", do: entry.before_path || entry.path, else: entry.path
     name = "#{entry.id}__#{entry.viewport}-#{entry.theme}__#{role}.png"
@@ -794,23 +794,29 @@ defmodule Wardmast.Screenshots.Capture do
     try do
       st.shooter
       |> call_shooter(shot)
-      |> shot_outcome(st, spec, target, {out_file, name, role, entry, path})
+      |> shot_outcome(st, spec, target, {out_file, name, role, entry, path, first?})
     after
       File.rm_rf(scratch)
     end
   end
 
-  defp shot_outcome(:ok, st, _spec, _target, {out_file, name, role, entry, _path}) do
+  defp shot_outcome(:ok, st, _spec, _target, {out_file, name, role, entry, _path, _first}) do
     # No page text reported: nothing was scanned, so nothing is trusted.
     scanned(st, :unscanned, out_file, name, role, entry)
   end
 
-  defp shot_outcome({:ok, %{text: texts}}, st, _spec, _target, {out_file, name, role, entry, _})
+  defp shot_outcome(
+         {:ok, %{text: texts}},
+         st,
+         _spec,
+         _target,
+         {out_file, name, role, entry, _, _}
+       )
        when is_list(texts) do
     scanned(st, texts, out_file, name, role, entry)
   end
 
-  defp shot_outcome({:error, reason}, st, spec, target, {_out, _name, role, entry, path}) do
+  defp shot_outcome({:error, reason}, st, spec, target, {_out, _name, role, entry, path, first?}) do
     case reason do
       {:http_status, 404} ->
         {:ok, :absent}
@@ -824,7 +830,7 @@ defmodule Wardmast.Screenshots.Capture do
       reason ->
         failure = shot_failure(reason, role, entry, path)
         log = failure_log(st, spec, target, reason, path)
-        {:error, unstable_server(%{failure | server_log: log}, reason, role)}
+        {:error, unstable_server(%{failure | server_log: log}, reason, role, first?)}
     end
   end
 
