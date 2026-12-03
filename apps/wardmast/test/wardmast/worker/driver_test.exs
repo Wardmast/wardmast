@@ -193,7 +193,26 @@ defmodule Wardmast.Worker.DriverTest do
 
       receive do
         {:DOWN, ^driver_ref, :process, _pid, reason} ->
-          flunk("driver exited during setup, before the test acted: #{inspect(reason)}")
+          # Every Driver stop path is `{:stop, :normal, _}`, so the reason alone
+          # cannot say which one ran. Liveness of the worker and machine, the
+          # worker's snapshot and the stopping flag tell the candidates apart:
+          # worker DOWN (worker dead), machine DOWN (machine dead), or a first
+          # check that saw the worker :finished (both alive, snapshot shows it).
+          worker_snapshot =
+            try do
+              Worker.state(worker_pid)
+            catch
+              :exit, why -> {:exit, why}
+            end
+
+          flunk(
+            "driver exited during setup, before the test acted: #{inspect(reason)}; " <>
+              "worker_alive=#{Process.alive?(worker_pid)} " <>
+              "machine_alive=#{Process.alive?(machine_pid)} " <>
+              "node_stopping=#{inspect(Worker.node_stopping?())} " <>
+              "override=#{inspect(Application.get_env(:wardmast, :worker_node_stopping_override))} " <>
+              "worker=#{inspect(worker_snapshot)}"
+          )
       after
         0 -> :ok
       end
