@@ -6,7 +6,12 @@ defmodule Wardmast.NodeAgent.K8s.PodScriptsTest do
 
   @moduletag :tmp_dir
 
-  defp sh(args, env \\ []), do: System.cmd("sh", args, env: env, stderr_to_stdout: true)
+  defp sh(args, env \\ []),
+    do:
+      System.cmd("sh", args,
+        env: Wardmast.NodeAgent.PodRuntimeHarness.scrub_pod_env() ++ env,
+        stderr_to_stdout: true
+      )
 
   test "both scripts parse", %{tmp_dir: dir} do
     for {name, text} <- [seed: PodScripts.seed(), entry: PodScripts.entry()] do
@@ -131,7 +136,14 @@ defmodule Wardmast.NodeAgent.K8s.PodScriptsEventFeedTest do
         {"ARB_BRIDGE_ADDR", "10.0.0.1"}
       ] ++ extra
 
-    System.cmd("sh", [ctx.script | argv], env: env, stderr_to_stdout: true)
+    {out, status} =
+      System.cmd("sh", [ctx.script | argv],
+        env: Wardmast.NodeAgent.PodRuntimeHarness.scrub_pod_env() ++ env,
+        stderr_to_stdout: true
+      )
+
+    # the wrapper narrates its own end on stderr (bd-1wb8k1); the command's bytes are what these assert
+    {String.replace(out, ~r/arbiter entry: [^\n]*\n/, ""), status}
   end
 
   defp received(ctx), do: File.read!(Path.join(ctx.fake, "received"))
@@ -173,23 +185,25 @@ defmodule Wardmast.NodeAgent.K8s.PodScriptsEventFeedTest do
   end
 
   test "SIGTERM reaches the command and the feed still ends", ctx do
-    env =
-      for {k, v} <- [
-            {"PATH", ctx.bin <> ":" <> System.get_env("PATH")},
-            {"FAKE_DIR", ctx.fake},
-            {"ARB_EVENTS", "1"},
-            {"ARB_EVENTS_DIR", Path.join(ctx.home, "ev")},
-            {"ARB_RUN_DIR", ctx.home},
-            {"ARB_BRIDGE_ADDR", "10.0.0.1"}
-          ],
-          do: {String.to_charlist(k), String.to_charlist(v)}
+    raw_env =
+      [
+        {"PATH", ctx.bin <> ":" <> System.get_env("PATH")},
+        {"FAKE_DIR", ctx.fake},
+        {"ARB_EVENTS", "1"},
+        {"ARB_EVENTS_DIR", Path.join(ctx.home, "ev")},
+        {"ARB_RUN_DIR", ctx.home},
+        {"ARB_BRIDGE_ADDR", "10.0.0.1"}
+      ]
 
     port =
       Port.open({:spawn_executable, System.find_executable("sh")}, [
         :binary,
         :exit_status,
         :stderr_to_stdout,
-        env: env,
+        env:
+          Wardmast.NodeAgent.PodRuntimeHarness.port_env(
+            Wardmast.NodeAgent.PodRuntimeHarness.scrub_pod_env() ++ raw_env
+          ),
         args: [ctx.script, "sh", "-c", "echo started; exec sleep 30"]
       ])
 
@@ -259,10 +273,12 @@ defmodule Wardmast.NodeAgent.K8s.PodScriptsEventFeedTest do
 
       {out, status} =
         System.cmd("sh", [Path.join(dir, "fetch.sh")],
-          env: [
-            {"PATH", stub_dir <> ":" <> System.get_env("PATH")},
-            {"ARB_SEED_RETRY_SLEEP_S", "0"}
-          ],
+          env:
+            Wardmast.NodeAgent.PodRuntimeHarness.scrub_pod_env() ++
+              [
+                {"PATH", stub_dir <> ":" <> System.get_env("PATH")},
+                {"ARB_SEED_RETRY_SLEEP_S", "0"}
+              ],
           stderr_to_stdout: true
         )
 

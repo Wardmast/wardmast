@@ -83,7 +83,14 @@ defmodule Wardmast.NodeAgent.K8s.EventFeedWireTest do
         {"ARB_EVENTS_URL", "https://127.0.0.1:#{ctx.port}/events"}
       ] ++ extra
 
-    System.cmd("sh", [ctx.script | argv], env: env, stderr_to_stdout: true)
+    {out, status} =
+      System.cmd("sh", [ctx.script | argv],
+        env: Wardmast.NodeAgent.PodRuntimeHarness.scrub_pod_env() ++ env,
+        stderr_to_stdout: true
+      )
+
+    # the wrapper narrates its own end on stderr (bd-1wb8k1); the command's bytes are what these assert
+    {String.replace(out, ~r/arbiter entry: [^\n]*\n/, ""), status}
   end
 
   # What the controller does when the worker has ended: tell the follower, wait for the drain.
