@@ -75,6 +75,7 @@ defmodule Wardmast.Tasks.ReviewPark do
           | :head_not_pushed
           | :needs_operator_push
           | :resume_blocked
+          | :implementer_unstartable
           | :screenshot_capture_failed
           | :review_rerun
 
@@ -117,6 +118,10 @@ defmodule Wardmast.Tasks.ReviewPark do
         "head although the base's did (capture-infrastructure failures do not park: the review runs " <>
         "without screenshots and a soft alert is raised) — not the worker's fault, so the change " <>
         "was not sent back and no reviewer was dispatched",
+    implementer_unstartable:
+      "the implementer for a fix, red-CI or conflict-resolve round could not be spawned " <>
+        "(an infrastructure failure, e.g. its checkout was refused by the sandbox) — no " <>
+        "reviewer was involved, so this is neither a verdict nor a missing one",
     resume_blocked:
       "the Watchdog could not restart the run after its awaiting-review timeout because " <>
         "another pass on the same task still holds the worker registry slot (W14)"
@@ -143,6 +148,7 @@ defmodule Wardmast.Tasks.ReviewPark do
     head_not_pushed: "the branch is not pushed and could not be",
     needs_operator_push: "the branch touches .github/workflows/ and needs an operator push",
     screenshot_capture_failed: "UI screenshot capture failed (infrastructure)",
+    implementer_unstartable: "the implementer for a fix round could not be spawned",
     resume_blocked: "auto-resume is blocked by another pass on the same task"
   }
 
