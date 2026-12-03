@@ -292,7 +292,11 @@ defmodule Wardmast.Agents.Claude.ConfigDir.Interactive do
                            "authoritative unread view. Re-arm the monitor if it exits (token " <>
                            "expiry or a network blip) — it resumes from since= automatically. " <>
                            "Every session receives every shared-mailbox event, including ones " <>
-                           "meant for other sessions; decide which concern you and ignore the rest."
+                           "meant for other sessions; decide which concern you and ignore the rest. " <>
+                           "If this session was just compacted (source: compact) you have lost " <>
+                           "your doctrine and working state: re-read $ARB_SESSION_ROOT/CLAUDE.md " <>
+                           "for your role and rules, then call ticket_show (task) and " <>
+                           "coordinator_inbox (unread events) before continuing."
 
   # A static, single-quoted `printf` — never a `cat <<EOF` heredoc — so
   # `$ARB_SESSION_ROOT` reaches the agent literally, for it to resolve in its
