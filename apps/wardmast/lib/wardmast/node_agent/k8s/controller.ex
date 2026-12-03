@@ -70,7 +70,9 @@ defmodule Wardmast.NodeAgent.K8s.Controller do
       pod-channel leaves (the snapshotter uploads with the `control` leaf). The exit then
       carries the stream's end, `cursor` (`size: 0` for a run with no output), and
       `checkout` (`"ok"` or `"failed: …"`, from the last checkpoint upload the pod channel
-      announced as `{:pod_channel_upload, run, :checkpoint, result}`). A pod that is gone
+      announced as `{:pod_channel_upload, run, :checkpoint, result}`; after a controller
+      restart that memory is gone, so it is the `snapshotter` container's exit code: 0 is
+      `"ok"`, non-zero `"failed: …"`, bd-1gtdk3). A pod that is gone
       (deleted from outside, or by a cancel that gave no grace) or whose worker never ran
       is not waited for.
     * **Adoption restores the pod channel.** The pod channel's run table is in memory, so a
