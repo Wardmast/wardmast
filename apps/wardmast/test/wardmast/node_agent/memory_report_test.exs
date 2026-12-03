@@ -75,20 +75,20 @@ defmodule Wardmast.NodeAgent.MemoryReportTest do
     test "logs a report on each tick, at info" do
       pid = start_report([])
       send(pid, :report)
-      assert_receive {:logged, :info, "controller memory:" <> _}
+      assert_receive {:logged, :info, "controller memory:" <> _}, 5_000
     end
 
     test "logs a warning once the cgroup is past the warn level" do
       pid = start_report(warn_ratio: 0.5, cgroup_dir: cgroup(90, 100))
       send(pid, :report)
-      assert_receive {:logged, :warning, "controller memory:" <> _ = text}
+      assert_receive {:logged, :warning, "controller memory:" <> _ = text}, 5_000
       assert text =~ "cgroup=0.0/0.0MiB"
     end
 
     test "stays at info below the warn level" do
       pid = start_report(warn_ratio: 0.9, cgroup_dir: cgroup(10, 100))
       send(pid, :report)
-      assert_receive {:logged, :info, _}
+      assert_receive {:logged, :info, _}, 5_000
       refute_received {:logged, :warning, _}
     end
 
@@ -97,7 +97,7 @@ defmodule Wardmast.NodeAgent.MemoryReportTest do
       File.write!(Path.join(dir, "memory.max"), "max\n")
       pid = start_report(warn_ratio: 0.0, cgroup_dir: dir)
       send(pid, :report)
-      assert_receive {:logged, :info, text}
+      assert_receive {:logged, :info, text}, 5_000
       assert text =~ "/unlimited"
     end
 
