@@ -106,7 +106,7 @@ defmodule Wardmast.NodeAgent.K8s.PodScripts do
   tee_pid=$!
   "$@" <&0 >"$fifo" 2>&1 &
   cmd_pid=$!
-  trap 'echo "arbiter entry: got a signal, forwarding SIGTERM to the command (pid $cmd_pid)" >&2; kill -TERM "$cmd_pid" 2>/dev/null || true' TERM INT
+  trap 'echo "arbiter entry: got a signal, forwarding SIGTERM to the command (pid $cmd_pid)" >&2; printf "\narbiter entry: got a signal, forwarding SIGTERM to the command (pid %s)\n" "$cmd_pid" >>"$events"; kill -TERM "$cmd_pid" 2>/dev/null || true' TERM INT
 
   # Bytes of the file the controller holds. It is the controller's word (`next` in the
   # reply) that moves it, in either direction: a restarted controller asks for a rewind.
@@ -149,10 +149,11 @@ defmodule Wardmast.NodeAgent.K8s.PodScripts do
   status=0
   wait "$cmd_pid" || status=$?
   if [ "$status" -gt 128 ]; then
-    echo "arbiter entry: the command ended by signal $((status - 128)) (exit $status)" >&2
+    end_note="arbiter entry: the command ended by signal $((status - 128)) (exit $status)"
   else
-    echo "arbiter entry: the command exited with status $status" >&2
+    end_note="arbiter entry: the command exited with status $status"
   fi
+  echo "$end_note" >&2
 
   # The tee ends with the command's last write; a background process of the command that
   # still holds the pipe open does not get to hold the run back.
@@ -161,6 +162,11 @@ defmodule Wardmast.NodeAgent.K8s.PodScripts do
     sleep 0.1
     waited=$((waited + 1))
   done
+
+  # The same line goes into the shipped feed (the primary reads it, not the kubelet log),
+  # so a review gate can say who ended the CLI (bd-1wb8k1). The leading newline keeps it
+  # off a last write that had none.
+  printf '\n%s\n' "$end_note" >>"$events"
 
   # The rest, and then the end of the feed: a chunk marked final. A feed that is cut short
   # (this loop gives up, or the container is killed) is the controller's to notice: it

@@ -146,7 +146,14 @@ defmodule Wardmast.NodeAgent.K8s.PodScriptsEventFeedTest do
     {String.replace(out, ~r/arbiter entry: [^\n]*\n/, ""), status}
   end
 
-  defp received(ctx), do: File.read!(Path.join(ctx.fake, "received"))
+  # the wrapper also appends its end note to the feed (bd-1wb8k1); the command's bytes are what these assert
+  defp received(ctx),
+    do:
+      String.replace(
+        File.read!(Path.join(ctx.fake, "received")),
+        ~r/\narbiter entry: [^\n]*\n/,
+        ""
+      )
 
   test "ships stdout and stderr, keeps them on stdout, ends with a final chunk", ctx do
     {out, 0} = run(ctx, ["sh", "-c", ~S/echo one; echo two >&2; echo '{"type":"result"}'/])

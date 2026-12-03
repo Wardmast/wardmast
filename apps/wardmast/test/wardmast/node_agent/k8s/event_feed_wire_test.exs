@@ -100,7 +100,13 @@ defmodule Wardmast.NodeAgent.K8s.EventFeedWireTest do
     frames()
   end
 
-  defp drained_text(ctx), do: ctx |> drained_frames() |> Enum.map_join(&payload/1)
+  # the wrapper's own end note rides the feed too (bd-1wb8k1); these assert the command's bytes
+  defp drained_text(ctx) do
+    ctx
+    |> drained_frames()
+    |> Enum.map_join(&payload/1)
+    |> String.replace(~r/\narbiter entry: [^\n]*\n/, "")
+  end
 
   defp frames(acc \\ []) do
     receive do
@@ -142,8 +148,9 @@ defmodule Wardmast.NodeAgent.K8s.EventFeedWireTest do
 
     lines = for {:send, _owner, {:handle, {:data, {:eol, line}}}} <- effects, do: line
 
-    assert lines == String.split(String.trim(out), "\n")
-    assert List.last(lines) == "arb done"
+    # the wrapper's own end note follows the command's lines in the feed (bd-1wb8k1)
+    assert Enum.take(lines, 3) == String.split(String.trim(out), "\n")
+    assert List.last(lines) == "arbiter entry: the command exited with status 0"
   end
 
   test "a large multi chunk stream of long lines arrives whole", ctx do

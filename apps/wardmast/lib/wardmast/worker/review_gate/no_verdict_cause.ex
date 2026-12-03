@@ -146,6 +146,8 @@ defmodule Wardmast.Worker.ReviewGate.NoVerdictCause do
   end
 
   defp footer_line?("⚙" <> _), do: true
+  # the pod wrapper's own end note (bd-1wb8k1) follows the CLI's last event
+  defp footer_line?("arbiter entry:" <> _), do: true
   defp footer_line?(line), do: Regex.match?(~r/\barb done\b/, line)
 
   defp in_flight_note(input) do
