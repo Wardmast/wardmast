@@ -24,7 +24,7 @@ defmodule Wardmast.Screenshots.Capture.Workdir do
         :ok
 
       {:ok, %File.Stat{type: :directory}} ->
-        _ = ReleaseEnv.cmd("chmod", ["-R", "u+rwX", "--", path], stderr_to_stdout: true)
+        _ = ReleaseEnv.cmd("chmod", ["-R", "u+rwX", path], stderr_to_stdout: true)
         finish_remove(path, File.rm_rf(path))
 
       {:ok, _} ->
