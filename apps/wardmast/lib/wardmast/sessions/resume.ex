@@ -158,16 +158,16 @@ defmodule Wardmast.Sessions.Resume do
   `session` itself. Bounded, and stops at a missing row.
   """
   @spec lineage(Session.t()) :: [Session.t()]
-  def lineage(%Session{} = session), do: lineage(session, [], MapSet.new())
+  def lineage(%Session{} = session), do: lineage(session, [], [])
 
   defp lineage(%Session{id: id} = session, acc, seen) do
     acc = [session | acc]
 
     with prev when is_binary(prev) <- session.resumed_from_id,
-         false <- MapSet.member?(seen, prev),
+         false <- prev in seen,
          true <- length(acc) < @max_lineage,
          {:ok, parent} <- Sessions.get(prev) do
-      lineage(parent, acc, MapSet.put(seen, id))
+      lineage(parent, acc, [id | seen])
     else
       _ -> Enum.reverse(acc)
     end
