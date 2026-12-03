@@ -36,7 +36,7 @@ defmodule WardmastCli.Cmd.InitTest do
       assert exit_code == 0
 
       assert File.exists?(Path.join(dir, "AGENTS.md"))
-      assert File.exists?(Path.join(dir, "ARBITER_OPERATOR.md"))
+      assert File.exists?(Path.join(dir, "OPERATOR_FIELD_GUIDE.md"))
       assert File.exists?(Path.join(dir, "AGENTS.local.md"))
       assert File.exists?(Path.join(dir, ".gitignore"))
       assert File.exists?(Path.join(dir, "memory/MEMORY.md"))
@@ -45,8 +45,17 @@ defmodule WardmastCli.Cmd.InitTest do
 
       assert out =~ "created"
       assert out =~ "AGENTS.md"
-      assert out =~ "ARBITER_OPERATOR.md"
+      assert out =~ "OPERATOR_FIELD_GUIDE.md"
       assert out =~ "runbooks/arbiter-event-monitor.md"
+    end
+
+    test "the retired ARBITER_OPERATOR.md is not scaffolded and the repo root no longer has it" do
+      stub_install()
+      dir = tmp_dir()
+
+      capture(fn -> Init.run([dir]) end)
+      refute File.exists?(Path.join(dir, "ARBITER_OPERATOR.md"))
+      refute File.exists?(Path.expand("../../../../../ARBITER_OPERATOR.md", __DIR__))
     end
 
     test "runbooks/arbiter-event-monitor.md is the canonical event monitor runbook" do
@@ -134,12 +143,12 @@ defmodule WardmastCli.Cmd.InitTest do
       assert doc =~ "mix test"
     end
 
-    test "ARBITER_OPERATOR.md is the operator field guide with all key sections" do
+    test "OPERATOR_FIELD_GUIDE.md is the operator field guide with all key sections" do
       stub_install()
       dir = tmp_dir()
 
       capture(fn -> Init.run([dir]) end)
-      guide = File.read!(Path.join(dir, "ARBITER_OPERATOR.md"))
+      guide = File.read!(Path.join(dir, "OPERATOR_FIELD_GUIDE.md"))
 
       # Rendered with the plain code terms.
       assert guide =~ "Coordinator Operator Field Guide"
@@ -165,7 +174,7 @@ defmodule WardmastCli.Cmd.InitTest do
       dir = tmp_dir()
 
       capture(fn -> Init.run([dir]) end)
-      guide = File.read!(Path.join(dir, "ARBITER_OPERATOR.md"))
+      guide = File.read!(Path.join(dir, "OPERATOR_FIELD_GUIDE.md"))
       agents = File.read!(Path.join(dir, "AGENTS.md"))
 
       # The ceiling is D5 everywhere the rubric is stated, not D4.
@@ -183,12 +192,12 @@ defmodule WardmastCli.Cmd.InitTest do
       end
     end
 
-    test "ARBITER_OPERATOR.md uses the plain code terms and domain prefix" do
+    test "OPERATOR_FIELD_GUIDE.md uses the plain code terms and domain prefix" do
       stub_install()
       dir = tmp_dir()
 
       capture(fn -> Init.run([dir]) end)
-      guide = File.read!(Path.join(dir, "ARBITER_OPERATOR.md"))
+      guide = File.read!(Path.join(dir, "OPERATOR_FIELD_GUIDE.md"))
 
       assert guide =~ "Coordinator"
       assert guide =~ "worker"
@@ -538,7 +547,7 @@ defmodule WardmastCli.Cmd.InitTest do
       capture(fn -> Init.run([dir]) end)
       original = File.read!(Path.join(dir, "AGENTS.md"))
       File.write!(Path.join(dir, "AGENTS.md"), original <> "\nLocal note.\n")
-      File.rm!(Path.join(dir, "ARBITER_OPERATOR.md"))
+      File.rm!(Path.join(dir, "OPERATOR_FIELD_GUIDE.md"))
 
       {out, _err, exit_code} = capture(fn -> Init.run([dir, "--diff", "--json"]) end)
       assert exit_code == 0
@@ -551,7 +560,7 @@ defmodule WardmastCli.Cmd.InitTest do
       assert is_binary(agents["diff"])
       assert agents["diff"] =~ "Local note."
 
-      operator = Enum.find(files, fn f -> f["path"] == "ARBITER_OPERATOR.md" end)
+      operator = Enum.find(files, fn f -> f["path"] == "OPERATOR_FIELD_GUIDE.md" end)
       assert operator["status"] == "new"
       assert operator["diff"] == nil
 
