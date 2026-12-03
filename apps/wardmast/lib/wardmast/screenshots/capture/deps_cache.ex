@@ -89,6 +89,7 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
   alias Wardmast.Screenshots.Capture.Sandbox
   alias Wardmast.Screenshots.Capture.SeedKit
   alias Wardmast.Screenshots.Capture.Workdir
+  alias Wardmast.Worker.PortableCp
   alias Wardmast.Worker.ReleaseEnv
   alias Wardmast.Worker.Worktree
 
@@ -924,7 +925,9 @@ defmodule Wardmast.Screenshots.Capture.DepsCache do
     with :ok <- Workdir.remove(to),
          :ok <- File.mkdir_p(Path.dirname(to)) do
       copied =
-        ReleaseEnv.cmd("cp", ["-a", "--reflink=auto", "--", from, to], stderr_to_stdout: true)
+        ReleaseEnv.cmd("cp", PortableCp.args(["-a", "--reflink=auto", "--", from, to]),
+          stderr_to_stdout: true
+        )
 
       chmod = ReleaseEnv.cmd("chmod", ["-R", "u+rwX", "--", to], stderr_to_stdout: true)
 

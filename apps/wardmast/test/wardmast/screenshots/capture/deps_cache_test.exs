@@ -549,11 +549,13 @@ defmodule Wardmast.Screenshots.Capture.DepsCacheTest do
       given =
         input(ctx.repo, ctx.base, ctx.head, %{
           readonly_paths: [Path.join(dir, "toolchains/ok")],
-          seed_env: [{"PATH", Enum.join([evil, allowed, "relative/bin", "/usr/bin"], ":")}]
+          seed_env: [
+            {"PATH", Enum.join([evil, allowed, "relative/bin", "/usr/bin", "/bin"], ":")}
+          ]
         })
 
       assert {:ok, cache} = DepsCache.prepare(given, opts)
-      assert File.read!(Path.join(cache.dir, "deps/seed_path")) == "#{allowed}:/usr/bin\n"
+      assert File.read!(Path.join(cache.dir, "deps/seed_path")) == "#{allowed}:/usr/bin:/bin\n"
     end
 
     # Whatever the seed leaves is untrusted to the host: a symlink it plants is never followed by
