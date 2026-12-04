@@ -69,6 +69,23 @@ defmodule Wardmast.Nodes.Session do
   adoption that completed but was undone. `recover/4` refuses a run an owner holds
   attached.
 
+  ## Credential grants (SI9, §21.3.3)
+
+  A Codex run on a node rotates its ChatGPT login in the live copy there, and the node
+  carries the new bytes back (`PUT /nodes/runs/:run/credentials/codex`,
+  `WardmastWeb.NodeCredentialController`). The checkout context cannot authorize that
+  upload: it goes with the run's stream, and a run whose owner dies is dropped at once,
+  exactly when a last rotation must still land. So the session holds a **grant** per run
+  placed with `assign/5`'s `:credential` (`%{provider, source, mirror}`, paths the primary
+  computed, never read from a request): live while the run is, then kept for
+  `credential_grant_ttl_ms/0` (30 minutes) past the run's exit, cancel, owner death
+  (which also forgets the dead Worker's mirror: an upload is then staged on its own) or
+  quiesce, whichever came last. A fresh session (a primary restart, or a node that was
+  lost and came back) re-makes the grants of this node's Codex runs from their
+  `worker_runs` rows: a live row's for 30 minutes from now, a finished one's for 30
+  minutes from its `completed_at`. A run recovery collects (`recover/4`) loses its grant.
+  `credential_grant/3` answers the upload route.
+
   ## Messages to the channel
 
   `{:node_session, :drain}` / `{:node_session, :undrain}` and
@@ -89,7 +106,22 @@ defmodule Wardmast.Nodes.Session do
   alias Wardmast.Actor
   alias Wardmast.Machine.Derate
   alias Wardmast.Nodes
-  alias Wardmast.Nodes.{ClusterInstall, Hello, Liveness, Node, Reaping, RunStreams, Skew}
+
+  alias Wardmast.Nodes.{
+    ClusterInstall,
+    CredentialSync,
+    Hello,
+    Liveness,
+    Node,
+    Reaping,
+    RunStreams,
+    Skew
+  }
+
+  alias Wardmast.Workers.RunState
+
+  require Ash.Query
+  require Logger
 
   @default_tick_ms 5_000
   @default_reap_interval_ms 10 * 60_000
@@ -109,6 +141,8 @@ defmodule Wardmast.Nodes.Session do
   @default_pending_timeout_ms 300_000
   @default_stalled_cooldown_ms 300_000
   @default_pull_cooldown_ms 600_000
+  # SI9 (§21.3.3): how long a run's credential grant outlives the run's end.
+  @credential_grant_ttl_ms 30 * 60_000
 
   defstruct [
     :node_id,
@@ -187,8 +221,26 @@ defmodule Wardmast.Nodes.Session do
     # when the adoption took it (an undone adoption holds the run again for that long),
     # and the `info.adopt_timeout_ms` timer while the agent has not answered (nil after).
     adoptions: %{},
+    # SI9: `run => %{provider, source, mirror, owner, until}`, the credential grants (see
+    # the moduledoc). `until` is nil while the run is live, else the clock's ms it ends at.
+    # Kept apart from the run's stream and checkout context, which go when the run does.
+    grants: %{},
     reap_interval_ms: :infinity
   ]
+
+  @typedoc """
+  What `credential_grant/3` answers: the run and node, the provider whose login the run
+  carries, the operator's real login (`source`) and, while the run's Worker lives, its
+  mirror (else `nil`) and that Worker (`owner`).
+  """
+  @type grant :: %{
+          run: String.t(),
+          node_id: String.t(),
+          provider: String.t(),
+          source: Path.t(),
+          mirror: Path.t() | nil,
+          owner: pid() | nil
+        }
 
   # ---- client API ----------------------------------------------------------
 
@@ -266,6 +318,10 @@ defmodule Wardmast.Nodes.Session do
   refuses (`{:error, {:refused, reason, detail}}`); `{:error, :not_connected}`
   when no channel is attached; `{:error, :prepare_timeout}` after
   `:prepare_timeout_ms`; `{:error, :already_placed}` for a run id in use.
+
+  `:credential` (`%{provider, source, mirror}`, SI9) makes the run's credential grant
+  (see the moduledoc and `credential_grant/3`); `:checkout` is the context the upload
+  endpoints authorize against.
   """
   @spec assign(pid(), String.t(), map(), pid(), keyword()) ::
           {:ok, term()} | {:error, term()}
@@ -301,6 +357,21 @@ defmodule Wardmast.Nodes.Session do
   """
   @spec checkout_context(pid(), String.t()) :: {:ok, map()} | :error
   def checkout_context(pid, run), do: GenServer.call(pid, {:checkout_context, run})
+
+  @doc """
+  The credential grant (SI9) that lets this node upload `run`'s `provider` login: `{:ok,
+  grant}` while it holds (see the moduledoc), `:error` for a run this session has no
+  grant for, one for another provider, or one that ran out. `WardmastWeb.NodeCredentialController`
+  authorizes `PUT /nodes/runs/:run/credentials/codex` with it, as the checkout routes are
+  authorized with `checkout_context/2`.
+  """
+  @spec credential_grant(pid(), String.t(), String.t()) :: {:ok, grant()} | :error
+  def credential_grant(pid, run, provider) when is_binary(run) and is_binary(provider),
+    do: GenServer.call(pid, {:credential_grant, run, provider})
+
+  @doc "How long a run's credential grant outlives the run's end (SI9): 30 minutes."
+  @spec credential_grant_ttl_ms() :: pos_integer()
+  def credential_grant_ttl_ms, do: @credential_grant_ttl_ms
 
   @doc """
   Ask the node to upload a checkpoint of `run` now (`kind` is `:checkout`) and wait for
@@ -519,8 +590,13 @@ defmodule Wardmast.Nodes.Session do
       )
       |> put_placement_budgets(opts)
 
-    {:ok, state |> schedule_tick() |> schedule_reap()}
+    {:ok, state |> schedule_tick() |> schedule_reap(), {:continue, :regrant}}
   end
+
+  # SI9: before anything else (a node's first hello, an upload), the grants a fresh session
+  # owes this node's Codex runs, from their rows.
+  @impl true
+  def handle_continue(:regrant, state), do: {:noreply, regrant(state)}
 
   @impl true
   def handle_call({:attach, channel, params}, _from, state) do
@@ -536,6 +612,7 @@ defmodule Wardmast.Nodes.Session do
     # is "hold", never "unknown". The agent leaves the run running and unattached; Recovery's
     # `recover` quiesces it and takes its work, and `hold_ms` bounds the wait.
     ids = params |> hello_run_list() |> Hello.run_ids()
+    state = end_unlisted_grants(state, ids)
     state = release_gone_holds(state, ids)
     state = fail_unknown_placements(state, ids)
     {verdicts, state} = hello_verdicts(state, ids)
@@ -596,6 +673,7 @@ defmodule Wardmast.Nodes.Session do
             checkouts: put_checkout(state.checkouts, run, Keyword.get(opts, :checkout))
         }
 
+        state = put_grant(state, run, Keyword.get(opts, :credential), owner)
         state = note_pull_host(state, run, spec)
 
         state =
@@ -612,6 +690,18 @@ defmodule Wardmast.Nodes.Session do
       {:reply, {:ok, ctx}, state}
     else
       _ -> {:reply, recovery_context(state, run), state}
+    end
+  end
+
+  def handle_call({:credential_grant, run, provider}, _from, state) do
+    case Map.fetch(state.grants, run) do
+      {:ok, %{provider: ^provider} = grant} ->
+        if grant_live?(grant, state.clock.()),
+          do: {:reply, {:ok, public_grant(state, run, grant)}, state},
+          else: {:reply, :error, %{state | grants: Map.delete(state.grants, run)}}
+
+      _ ->
+        {:reply, :error, state}
     end
   end
 
@@ -784,7 +874,7 @@ defmodule Wardmast.Nodes.Session do
         else: forget_hold(%{state | runs: Map.delete(state.runs, run)}, run)
 
     {streams, effects} = RunStreams.cancel(state.streams, run, reason)
-    {:noreply, run_effects(%{state | streams: streams}, effects)}
+    {:noreply, run_effects(end_grant(%{state | streams: streams}, run), effects)}
   end
 
   def handle_cast({:signal_run, run, signal}, state) do
@@ -799,11 +889,12 @@ defmodule Wardmast.Nodes.Session do
   def handle_cast({:cancel_placement, run, detail}, state) do
     case RunStreams.fetch(state.streams, run) do
       {:ok, %{waiter: waiter}} when not is_nil(waiter) ->
+        state = end_grant(state, run)
         {:noreply, fail_placement(state, run, "placement_timeout", detail, state.clock.())}
 
       {:ok, _started} ->
         {streams, effects} = RunStreams.cancel(state.streams, run, "placement_timeout")
-        state = %{state | streams: streams}
+        state = end_grant(%{state | streams: streams}, run)
         {:noreply, state |> run_effects(effects) |> drop_run(run)}
 
       :error ->
@@ -859,7 +950,8 @@ defmodule Wardmast.Nodes.Session do
   end
 
   # A run's owner (the Worker) died: its runs are cancelled and forgotten. A run it was
-  # still adopting (bd-4p1vui) is not cancelled: it goes back to the hold.
+  # still adopting (bd-4p1vui) is not cancelled: it goes back to the hold. Its credential
+  # grants outlive it (SI9), without its mirror.
   def handle_info({:DOWN, _ref, :process, pid, _reason}, state) do
     state =
       Enum.reduce(RunStreams.owned_by(state.streams, pid), state, fn run, acc ->
@@ -871,7 +963,7 @@ defmodule Wardmast.Nodes.Session do
         end
       end)
 
-    {:noreply, state}
+    {:noreply, orphan_grants(state, pid)}
   end
 
   # bd-4p1vui: the agent did not answer an `adopt` in time.
@@ -911,7 +1003,8 @@ defmodule Wardmast.Nodes.Session do
       {:ok, %{state: :assigned, waiter: waiter}} when not is_nil(waiter) ->
         GenServer.reply(waiter, {:error, :prepare_timeout})
         {streams, effects} = RunStreams.cancel(state.streams, run, "prepare_timeout")
-        {:noreply, run_effects(drop_run(%{state | streams: streams}, run), effects)}
+        state = end_grant(%{state | streams: streams}, run)
+        {:noreply, run_effects(drop_run(state, run), effects)}
 
       _ ->
         {:noreply, state}
@@ -951,7 +1044,7 @@ defmodule Wardmast.Nodes.Session do
 
   defp node_event_apply(state, "run.refused", %{"run" => run} = payload) do
     state = %{state | checkouts: Map.delete(state.checkouts, run)}
-    state = block_pull(state, run, payload)
+    state = state |> block_pull(run, payload) |> end_grant(run)
     apply_streams(state, RunStreams.refused(state.streams, run, payload))
   end
 
@@ -974,11 +1067,13 @@ defmodule Wardmast.Nodes.Session do
       "reason" => "gone"
     }
 
-    apply_streams(state, RunStreams.exit(state.streams, run, gone))
+    apply_streams(end_grant(state, run), RunStreams.exit(state.streams, run, gone))
   end
 
+  # An exit ends the grant's live time even for a stream already dropped (the owner died
+  # first): the agent's last upload precedes this report.
   defp node_event_apply(state, "exit", %{"run" => run} = payload),
-    do: apply_streams(state, RunStreams.exit(state.streams, run, payload))
+    do: apply_streams(end_grant(state, run), RunStreams.exit(state.streams, run, payload))
 
   defp node_event_apply(state, "stdout", {:binary, frame}) do
     case Wardmast.Nodes.StdoutFrame.decode(frame) do
@@ -997,7 +1092,7 @@ defmodule Wardmast.Nodes.Session do
   defp node_event_apply(state, "retained", %{"run" => run} = report) do
     record(state, :retained, %{"run" => run, "report" => report})
     state = %{state | retained: Map.put(state.retained, run, report)}
-    state = forget_hold(state, run)
+    state = state |> forget_hold(run) |> end_grant(run)
 
     case Map.fetch(state.recoveries, run) do
       {:ok, %{phase: :waiting, ctx: ctx, waiters: [from | _]}} ->
@@ -1086,9 +1181,17 @@ defmodule Wardmast.Nodes.Session do
 
         Enum.each(waiters, &GenServer.reply(&1, reply))
 
+        # SI9: collected, so the run's credential grant goes with it (its last rotation was
+        # uploaded before it was retained).
         if ok? do
           record(state, :recovered, %{"run" => run, "agent" => agent})
-          %{state | recoveries: recoveries, retained: Map.delete(state.retained, run)}
+
+          %{
+            state
+            | recoveries: recoveries,
+              retained: Map.delete(state.retained, run),
+              grants: Map.delete(state.grants, run)
+          }
         else
           %{state | recoveries: recoveries}
         end
@@ -1325,7 +1428,7 @@ defmodule Wardmast.Nodes.Session do
 
   defp push_quiesce(state, run) do
     notify_channel(state, {:push, "quiesce", %{"run" => run}})
-    state
+    end_grant(state, run)
   end
 
   defp apply_hello(state, params) do
@@ -1815,9 +1918,14 @@ defmodule Wardmast.Nodes.Session do
     t = state.thresholds
 
     case Liveness.classify(t, silence) do
-      :lost -> {:stop, state |> fence(silence) |> lose(silence)}
-      :suspect -> {:cont, state |> suspect() |> fence(silence) |> check_placements()}
-      :online -> {:cont, check_placements(state)}
+      :lost ->
+        {:stop, state |> fence(silence) |> lose(silence)}
+
+      :suspect ->
+        {:cont, state |> suspect() |> fence(silence) |> check_placements() |> prune_grants()}
+
+      :online ->
+        {:cont, state |> check_placements() |> prune_grants()}
     end
   end
 
@@ -2021,6 +2129,129 @@ defmodule Wardmast.Nodes.Session do
       placement_stalled?: placement_stalled?(state),
       silence_ms: state.clock.() - state.last_hb
     }
+  end
+
+  # ---- credential grants (SI9, §21.3.3) -------------------------------------------
+
+  defp put_grant(state, run, %{provider: provider, source: source} = credential, owner)
+       when is_binary(provider) and is_binary(source) do
+    grant = %{
+      provider: provider,
+      source: source,
+      mirror: Map.get(credential, :mirror),
+      owner: owner,
+      until: nil
+    }
+
+    %{state | grants: Map.put(state.grants, run, grant)}
+  end
+
+  defp put_grant(state, _run, _none, _owner), do: state
+
+  # The run ended (exit, cancel, quiesce, ...): its grant holds for the TTL from now. A later
+  # end (the exit that follows a cancel) moves that on: the last upload comes before it.
+  defp end_grant(state, run) do
+    case Map.fetch(state.grants, run) do
+      {:ok, grant} ->
+        grant = %{grant | until: state.clock.() + @credential_grant_ttl_ms}
+        %{state | grants: Map.put(state.grants, run, grant)}
+
+      :error ->
+        state
+    end
+  end
+
+  # The owner died: its mirror goes with its run tmp dir, so what the node uploads from now
+  # on is staged on its own. (Any other process's `DOWN` reads no clock.)
+  defp orphan_grants(state, owner) do
+    owned = for {run, %{owner: ^owner}} <- state.grants, do: run
+
+    Enum.reduce(owned, state, fn run, acc ->
+      grants = Map.update!(acc.grants, run, &%{&1 | owner: nil, mirror: nil})
+      end_grant(%{acc | grants: grants}, run)
+    end)
+  end
+
+  # A live run the agent no longer lists is over for it (`RunStreams.reconcile/2`).
+  defp end_unlisted_grants(state, ids) do
+    listed = MapSet.new(ids)
+
+    Enum.reduce(state.grants, state, fn
+      {run, %{until: nil}}, acc ->
+        if MapSet.member?(listed, run), do: acc, else: end_grant(acc, run)
+
+      _ended, acc ->
+        acc
+    end)
+  end
+
+  defp grant_live?(%{until: nil}, _now), do: true
+  defp grant_live?(%{until: until}, now), do: now < until
+
+  defp prune_grants(state) do
+    now = state.clock.()
+    %{state | grants: Map.filter(state.grants, fn {_run, grant} -> grant_live?(grant, now) end)}
+  end
+
+  defp public_grant(state, run, grant) do
+    grant
+    |> Map.take([:provider, :source, :mirror, :owner])
+    |> Map.merge(%{run: run, node_id: state.node_id})
+  end
+
+  # A fresh session (a primary restart, a node that was lost and is back) re-makes the
+  # grants of this node's Codex runs from their rows: no Worker holds them now, so there is
+  # no mirror, and the source is the one every run's login was copied from. A live row's
+  # holds 30 minutes from now (the restart ended its Worker), a finished one's 30 minutes
+  # from its `completed_at`. A grant this session already made wins.
+  defp regrant(state) do
+    case CredentialSync.source("codex") do
+      source when is_binary(source) ->
+        now_ms = state.clock.()
+        now = DateTime.utc_now()
+
+        grants =
+          for row <- codex_rows(state.node_id, now),
+              until = regrant_until(row, now, now_ms),
+              until > now_ms,
+              into: %{},
+              do:
+                {row.id,
+                 %{provider: "codex", source: source, mirror: nil, owner: nil, until: until}}
+
+        %{state | grants: Map.merge(grants, state.grants)}
+
+      _ ->
+        state
+    end
+  rescue
+    e ->
+      Logger.warning(
+        "Nodes.Session: no credential grants re-made for #{state.name}: " <>
+          Exception.message(e)
+      )
+
+      state
+  end
+
+  defp codex_rows(node_id, now) do
+    live = Enum.filter(RunState.states(), &RunState.live?/1)
+    cutoff = DateTime.add(now, -@credential_grant_ttl_ms, :millisecond)
+
+    Wardmast.Workers.Run
+    |> Ash.Query.filter(
+      node_id == ^node_id and provider == "codex" and (state in ^live or completed_at > ^cutoff)
+    )
+    |> Ash.read!()
+  end
+
+  defp regrant_until(%{state: row_state, completed_at: completed_at}, now, now_ms) do
+    if RunState.live?(row_state) or is_nil(completed_at) do
+      now_ms + @credential_grant_ttl_ms
+    else
+      ends = DateTime.add(completed_at, @credential_grant_ttl_ms, :millisecond)
+      now_ms + DateTime.diff(ends, now, :millisecond)
+    end
   end
 
   # ---- plumbing ------------------------------------------------------------
