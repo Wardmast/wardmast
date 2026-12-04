@@ -1850,6 +1850,12 @@ defmodule Wardmast.Worker.ContainerSpawn do
   node's own transcript uploads land, and the `config_dir` mount names it
   (`"session"`: path, bytes, sha256) for the node to fetch over HTTPS
   (`GET /nodes/runs/:run/session`, authorized by `checkout_context/2`).
+
+  SI9: a Codex run's spec carries its mirror (`<run tmp>/codex-home`) as it is when the
+  spec is built. Every open first does what `wrap_port/1` does for a local copy: `sync`
+  (the mirror, where the node's carry-back lands, into the operator's login), then `pull`
+  (a strictly newer login a sibling rotated, into the mirror). A re-open is a fresh
+  container, so the mirror is the run's continuity.
   """
   @spec remote_spec(map(), map(), String.t()) :: {:ok, map()} | {:error, term()}
   def remote_spec(request, %{argv: [_ | _] = argv} = port_args, run_id) when is_binary(run_id) do
@@ -1911,9 +1917,34 @@ defmodule Wardmast.Worker.ContainerSpawn do
        }
        |> put_checkout(request.checkout)
        |> put_pull_auth(request.image)
-       |> put_secret_files(Map.get(request, :secret_files, %{}))}
+       |> put_secret_files(remote_secret_files(request))}
     end
   end
+
+  # SI9: the mirror after `sync` and `pull` (see `remote_spec/3`), read again: what
+  # `prepare_remote/1` read may be a rotation old.
+  defp remote_secret_files(%{codex_auth: {_source, _mirror}, config_dir: dir} = request) do
+    sync_codex_auth(request, :reopen)
+    Map.merge(Map.get(request, :secret_files, %{}), codex_secret_files(dir))
+  end
+
+  defp remote_secret_files(request), do: Map.get(request, :secret_files, %{})
+
+  @doc """
+  The credential grant (SI9, `docs/design/remote-workers.md` §21.3.3) a remote run is
+  assigned with (`Wardmast.Nodes.Session.assign/5`'s `:credential`): for a Codex run
+  whose login rotates, `%{provider: "codex", source:, mirror:}`, the operator's login and
+  the run's mirror of it, which the node's carry-back
+  (`PUT /nodes/runs/:run/credentials/codex`) is synced against. `nil` for every other run
+  (another provider, a source with no login).
+  """
+  @spec credential_grant(map()) ::
+          %{provider: String.t(), source: Path.t(), mirror: Path.t()} | nil
+  def credential_grant(%{provider: "codex", codex_auth: {source, mirror}})
+      when is_binary(source) and is_binary(mirror),
+      do: %{provider: "codex", source: source, mirror: mirror}
+
+  def credential_grant(_request), do: nil
 
   # bd-akp9ae: a long-lived git credential (`GitCredential.withheld_values/1`) never
   # leaves the primary, even when the workspace also exposes it as a worker env var:
@@ -2299,6 +2330,9 @@ defmodule Wardmast.Worker.ContainerSpawn do
   @doc """
   Remove the container of `port_args` (a spawn's args, or `nil`) by name, and
   the test-services pod it ran in, if any (`TestServices.stop/2`).
+
+  A run on a node has no container here; SI9: its Codex mirror is synced into the
+  operator's login, as a local run's copy is.
   """
   @spec teardown(map() | nil) :: :ok
   def teardown(%{sandbox: %{name: name} = request}) when is_binary(name) do
@@ -2308,6 +2342,8 @@ defmodule Wardmast.Worker.ContainerSpawn do
     sync_codex_auth(request, :final)
     TestServices.teardown(request[:pod])
   end
+
+  def teardown(%{remote: %{request: %{} = request}}), do: sync_codex_auth(request, :final)
 
   def teardown(_), do: :ok
 

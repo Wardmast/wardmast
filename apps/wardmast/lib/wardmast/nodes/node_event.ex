@@ -38,6 +38,8 @@ defmodule Wardmast.Nodes.NodeEvent do
     :node_lost,
     :placement_stalled,
     :checkout_rejected,
+    # SI9: a run's credential upload and `AuthSync`'s verdict on it (never the bytes).
+    :credential_synced,
     :retained,
     :recovered,
     :reaped,

@@ -106,6 +106,8 @@ defmodule WardmastWeb.Router do
     put("/runs/:run/transcripts", NodeCheckoutController, :transcripts)
     # bd-4ic681: the session transcript a resumed run continues.
     get("/runs/:run/session", NodeCheckoutController, :session)
+    # SI9 (§21.3.3): a Codex run's rotated login, carried back under its credential grant.
+    put("/runs/:run/credentials/codex", NodeCredentialController, :codex)
   end
 
   scope "/", WardmastWeb do
