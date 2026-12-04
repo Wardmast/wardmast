@@ -324,7 +324,7 @@ defmodule Wardmast.Nodes.SessionCredentialGrantTest do
       # keep the node's liveness fresh so the tick does not end the session
       {:ok, _} = Session.heartbeat(pid, %{"free_mem" => 1, "load" => 0.1})
       Session.tick(pid)
-      refute Map.has_key?(:sys.get_state(pid).grants, "run-a")
+      refute Map.has_key?(:sys.get_state(pid).info.grants, "run-a")
     end
   end
 

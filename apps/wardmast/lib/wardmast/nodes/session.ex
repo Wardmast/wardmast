@@ -191,7 +191,12 @@ defmodule Wardmast.Nodes.Session do
       registry_reach: %{},
       images: nil,
       pull_hosts: %{},
-      pull_blocked: %{}
+      pull_blocked: %{},
+      # SI9: `run => %{provider, source, mirror, owner, until}`, the credential grants (see
+      # the moduledoc). `until` is nil while the run is live, else the clock's ms it ends at.
+      # Kept apart from the run's stream and checkout context, which go when the run does
+      # (here, not a field of its own: the struct is at credo's 31-field limit).
+      grants: %{}
     },
     allow_skew?: false,
     state: :online,
@@ -221,10 +226,6 @@ defmodule Wardmast.Nodes.Session do
     # when the adoption took it (an undone adoption holds the run again for that long),
     # and the `info.adopt_timeout_ms` timer while the agent has not answered (nil after).
     adoptions: %{},
-    # SI9: `run => %{provider, source, mirror, owner, until}`, the credential grants (see
-    # the moduledoc). `until` is nil while the run is live, else the clock's ms it ends at.
-    # Kept apart from the run's stream and checkout context, which go when the run does.
-    grants: %{},
     reap_interval_ms: :infinity
   ]
 
@@ -694,11 +695,11 @@ defmodule Wardmast.Nodes.Session do
   end
 
   def handle_call({:credential_grant, run, provider}, _from, state) do
-    case Map.fetch(state.grants, run) do
+    case Map.fetch(state.info.grants, run) do
       {:ok, %{provider: ^provider} = grant} ->
         if grant_live?(grant, state.clock.()),
           do: {:reply, {:ok, public_grant(state, run, grant)}, state},
-          else: {:reply, :error, %{state | grants: Map.delete(state.grants, run)}}
+          else: {:reply, :error, put_info(state, :grants, Map.delete(state.info.grants, run))}
 
       _ ->
         {:reply, :error, state}
@@ -1185,13 +1186,8 @@ defmodule Wardmast.Nodes.Session do
         # uploaded before it was retained).
         if ok? do
           record(state, :recovered, %{"run" => run, "agent" => agent})
-
-          %{
-            state
-            | recoveries: recoveries,
-              retained: Map.delete(state.retained, run),
-              grants: Map.delete(state.grants, run)
-          }
+          state = put_info(state, :grants, Map.delete(state.info.grants, run))
+          %{state | recoveries: recoveries, retained: Map.delete(state.retained, run)}
         else
           %{state | recoveries: recoveries}
         end
@@ -2143,7 +2139,7 @@ defmodule Wardmast.Nodes.Session do
       until: nil
     }
 
-    %{state | grants: Map.put(state.grants, run, grant)}
+    put_info(state, :grants, Map.put(state.info.grants, run, grant))
   end
 
   defp put_grant(state, _run, _none, _owner), do: state
@@ -2151,10 +2147,10 @@ defmodule Wardmast.Nodes.Session do
   # The run ended (exit, cancel, quiesce, ...): its grant holds for the TTL from now. A later
   # end (the exit that follows a cancel) moves that on: the last upload comes before it.
   defp end_grant(state, run) do
-    case Map.fetch(state.grants, run) do
+    case Map.fetch(state.info.grants, run) do
       {:ok, grant} ->
         grant = %{grant | until: state.clock.() + @credential_grant_ttl_ms}
-        %{state | grants: Map.put(state.grants, run, grant)}
+        put_info(state, :grants, Map.put(state.info.grants, run, grant))
 
       :error ->
         state
@@ -2164,11 +2160,11 @@ defmodule Wardmast.Nodes.Session do
   # The owner died: its mirror goes with its run tmp dir, so what the node uploads from now
   # on is staged on its own. (Any other process's `DOWN` reads no clock.)
   defp orphan_grants(state, owner) do
-    owned = for {run, %{owner: ^owner}} <- state.grants, do: run
+    owned = for {run, %{owner: ^owner}} <- state.info.grants, do: run
 
     Enum.reduce(owned, state, fn run, acc ->
-      grants = Map.update!(acc.grants, run, &%{&1 | owner: nil, mirror: nil})
-      end_grant(%{acc | grants: grants}, run)
+      grants = Map.update!(acc.info.grants, run, &%{&1 | owner: nil, mirror: nil})
+      end_grant(put_info(acc, :grants, grants), run)
     end)
   end
 
@@ -2176,7 +2172,7 @@ defmodule Wardmast.Nodes.Session do
   defp end_unlisted_grants(state, ids) do
     listed = MapSet.new(ids)
 
-    Enum.reduce(state.grants, state, fn
+    Enum.reduce(state.info.grants, state, fn
       {run, %{until: nil}}, acc ->
         if MapSet.member?(listed, run), do: acc, else: end_grant(acc, run)
 
@@ -2190,7 +2186,8 @@ defmodule Wardmast.Nodes.Session do
 
   defp prune_grants(state) do
     now = state.clock.()
-    %{state | grants: Map.filter(state.grants, fn {_run, grant} -> grant_live?(grant, now) end)}
+    live = Map.filter(state.info.grants, fn {_run, grant} -> grant_live?(grant, now) end)
+    put_info(state, :grants, live)
   end
 
   defp public_grant(state, run, grant) do
@@ -2219,7 +2216,7 @@ defmodule Wardmast.Nodes.Session do
                 {row.id,
                  %{provider: "codex", source: source, mirror: nil, owner: nil, until: until}}
 
-        %{state | grants: Map.merge(grants, state.grants)}
+        put_info(state, :grants, Map.merge(grants, state.info.grants))
 
       _ ->
         state
