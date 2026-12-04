@@ -172,6 +172,10 @@ defmodule Wardmast.NodeAgent.Backend.K8sTest do
                "agy_missing" => "image"
              }
 
+      # SI10: so placement may send a Codex run to a cluster node (SI11's check)
+      cluster = %{id: "c1", kind: :cluster, caps: hello["caps"], status: :online}
+      assert Wardmast.Nodes.Placement.credential_synced?(cluster, "codex")
+
       assert %{"ceiling" => 2, "pending" => 1, "running" => 0} = hello["capacity"]
       assert hello["degraded"] == []
 

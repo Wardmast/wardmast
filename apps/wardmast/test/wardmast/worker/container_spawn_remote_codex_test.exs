@@ -504,6 +504,10 @@ defmodule Wardmast.Worker.ContainerSpawnRemoteCodexTest do
 
     home = request.config_dir
 
+    # the CLI finds its home where the memory volume is: CODEX_HOME rides the secrets file
+    # the entry wrapper sources, and names the config dir the pod mounts `config-home` at
+    assert wire["secrets"]["CODEX_HOME"] == home
+
     assert %{"emptyDir" => %{"medium" => "Memory", "sizeLimit" => "8Mi"}} =
              Enum.find(pod["spec"]["volumes"], &(&1["name"] == "config-home"))
 
