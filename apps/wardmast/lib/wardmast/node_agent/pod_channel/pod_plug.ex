@@ -10,6 +10,7 @@ defmodule Wardmast.NodeAgent.PodChannel.PodPlug do
   | `PUT /checkpoint` | `control` client certificate | forward a checkpoint bundle to `PUT /nodes/runs/:run/checkout` |
   | `GET /session` | `control` client certificate | stream the session transcript a resumed run continues from `GET /nodes/runs/:run/session` |
   | `PUT /transcripts` | `control` client certificate | forward the transcripts tar to `PUT /nodes/runs/:run/transcripts` |
+  | `PUT /credential` | `control` client certificate | SI10: forward the run's rotated login (Codex's `auth.json`, at most 64 KiB) to `PUT /nodes/runs/:run/credentials/<provider>`, for a run whose spec delivered one; the provider is the run table's (`Runs.credential/2`), never the request's |
   | `GET /commands[?wait=s]` | `control` client certificate | long-poll the run's command mailbox |
   | `POST /events` | `control` client certificate | hand a chunk of the run's NDJSON event file (`x-arb-offset`: its first byte's file offset; `x-arb-final: 1` on the last) to the run's event feed (`Wardmast.NodeAgent.K8s.LogFollower`, event mode); answers `{"next": offset}`: `200` taken, `409` gap (resume from `next`), `429` an earlier chunk is still held, `503` the controller has no feed for the run yet |
 
@@ -20,9 +21,11 @@ defmodule Wardmast.NodeAgent.PodChannel.PodPlug do
 
   Uploads need a `Content-Length` (`411` without) within `:max_upload_bytes`
   (`413` before a byte is read), and are moved, never parsed
-  (`Wardmast.NodeAgent.PodChannel.Upstream`). After an upload the plug sends
-  `{:pod_channel_upload, run, :checkpoint | :transcripts, result}` to `:notify`,
-  which is how the controller learns the final snapshot has been forwarded and
+  (`Wardmast.NodeAgent.PodChannel.Upstream`). A login is held to the primary's own cap
+  (`Wardmast.Nodes.CredentialSync.max_bytes/0`, 64 KiB) and always goes as
+  `application/octet-stream`. After an upload the plug sends
+  `{:pod_channel_upload, run, :checkpoint | :transcripts | :credential, result}` to
+  `:notify`, which is how the controller learns the final snapshot has been forwarded and
   may hold `exit` until then (K§10.3).
 
   Plug options: `:events` (`run -> {:ok, pid} | :error`, the run's feed), `:runs`, `:config` (`Wardmast.NodeAgent.Config`, the primary and
@@ -43,6 +46,9 @@ defmodule Wardmast.NodeAgent.PodChannel.PodPlug do
   @max_wait_s 30
   @max_events_bytes 1_048_576
   @default_wait_s 25
+  # The primary's cap on a login (`Wardmast.Nodes.CredentialSync.max_bytes/0`), and the
+  # machine agent's (`Wardmast.NodeAgent.CredentialWatch`).
+  @max_credential_bytes 64 * 1024
 
   @impl true
   def init(opts), do: opts
@@ -64,6 +70,9 @@ defmodule Wardmast.NodeAgent.PodChannel.PodPlug do
       {"PUT", [route]} when route in ["checkpoint", "transcripts"] ->
         control(conn, opts, &upload(&1, &2, &3, upload_kind(route)))
 
+      {"PUT", ["credential"]} ->
+        control(conn, opts, &credential/3)
+
       {"POST", ["events"]} ->
         control(conn, opts, &events/3)
 
@@ -71,7 +80,7 @@ defmodule Wardmast.NodeAgent.PodChannel.PodPlug do
         control(conn, opts, &commands/3)
 
       {_, [route]}
-      when route in ["seed.bundle", "session", "checkpoint", "transcripts", "commands", "events"] ->
+      when route in ~w(seed.bundle session checkpoint transcripts credential commands events) ->
         json(conn, 405, %{error: "method_not_allowed"})
 
       _ ->
@@ -146,8 +155,26 @@ defmodule Wardmast.NodeAgent.PodChannel.PodPlug do
   defp session(conn, opts, run),
     do: Upstream.stream_session(Keyword.fetch!(opts, :config), run, conn)
 
+  # SI10: the provider is the one the run table holds for the run (its spec's delivered
+  # login, or the record it was adopted from), so a pod can only ever send its own run's
+  # login to its own run's grant, and only when the run has one.
+  defp credential(conn, opts, run) do
+    case Runs.credential(runs(opts), run) do
+      {:ok, provider} ->
+        upload(conn, opts, run, {:credential, provider})
+
+      {:error, :no_login} ->
+        Logger.warning("pod channel: run #{run} sent a login, but its spec delivered none")
+        json(conn, 403, %{error: "no_login"})
+
+      {:error, reason} ->
+        Logger.warning("pod channel: credential refused for run #{run}: #{inspect(reason)}")
+        json(conn, 403, %{error: "forbidden"})
+    end
+  end
+
   defp upload(conn, opts, run, kind) do
-    max = Keyword.get(opts, :max_upload_bytes, @default_max_upload)
+    max = max_bytes(kind, Keyword.get(opts, :max_upload_bytes, @default_max_upload))
 
     case content_length(conn) do
       :none ->
@@ -165,13 +192,12 @@ defmodule Wardmast.NodeAgent.PodChannel.PodPlug do
   end
 
   defp forward(conn, opts, run, kind, length) do
-    {route, default_type} = route_of(kind)
-    type = List.first(get_req_header(conn, "content-type")) || default_type
+    {route, type} = route_of(kind, List.first(get_req_header(conn, "content-type")))
 
     {result, conn} =
       Upstream.put_stream(Keyword.fetch!(opts, :config), run, route, type, length, conn)
 
-    notify(opts, {:pod_channel_upload, run, kind, summary(result)})
+    notify(opts, {:pod_channel_upload, run, notice(kind), summary(result)})
 
     case result do
       {:ok, 200, body} -> relay(conn, 200, body)
@@ -183,8 +209,20 @@ defmodule Wardmast.NodeAgent.PodChannel.PodPlug do
   defp upload_kind("checkpoint"), do: :checkpoint
   defp upload_kind("transcripts"), do: :transcripts
 
-  defp route_of(:checkpoint), do: {"checkout", "application/x-git-bundle"}
-  defp route_of(:transcripts), do: {"transcripts", "application/gzip"}
+  defp max_bytes({:credential, _provider}, max), do: min(max, @max_credential_bytes)
+  defp max_bytes(_kind, max), do: max
+
+  # The route on the primary and the content type it gets: the pod's for a bundle or a tar
+  # (a default without one), always octet-stream for a login (the primary's route takes
+  # nothing else).
+  defp route_of(:checkpoint, type), do: {"checkout", type || "application/x-git-bundle"}
+  defp route_of(:transcripts, type), do: {"transcripts", type || "application/gzip"}
+
+  defp route_of({:credential, provider}, _type),
+    do: {"credentials/" <> provider, "application/octet-stream"}
+
+  defp notice({:credential, _provider}), do: :credential
+  defp notice(kind), do: kind
 
   defp summary({:ok, status, _body}), do: {:ok, status}
   defp summary({:rejected, status, _body}), do: {:error, {:rejected, status}}

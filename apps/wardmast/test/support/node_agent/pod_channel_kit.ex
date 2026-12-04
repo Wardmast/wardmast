@@ -53,6 +53,24 @@ defmodule Wardmast.NodeAgent.PodChannelKit do
     spec
   end
 
+  @doc """
+  `spec!/3` overrides for a Codex run (SI10): the `config_dir` is its `CODEX_HOME` with
+  `"tmpfs": true` and the run's login (`login`, a stand-in, never a real one) rides
+  `secret_files` linked at `auth.json`, so `RunSpec.login/1` names `"codex"`.
+  """
+  def codex_overrides(login \\ ~s({"tokens":{"refresh_token":"RT-KIT-LOGIN"}}), home \\ "/cfg") do
+    %{
+      "mounts" => [
+        %{"kind" => "worktree", "path" => "/work/tree"},
+        %{"kind" => "config_dir", "path" => home, "files" => %{}, "tmpfs" => true}
+      ],
+      "secret_files" => %{
+        "codex-auth" => %{"content" => Base.encode64(login), "link" => "auth.json"}
+      },
+      "command" => ["codex", "exec"]
+    }
+  end
+
   @doc "Register `spec`'s run, bind `pod_ip`, redeem the nonce: `%{nonce:, files:}` (the tar, unpacked)."
   def boot!(runs, spec, pod_ip, deadline \\ nil) do
     deadline = deadline || DateTime.add(DateTime.utc_now(), 600)

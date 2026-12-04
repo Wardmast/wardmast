@@ -66,6 +66,25 @@ defmodule Wardmast.NodeAgent.PodChannel.PodServerTest do
       send_resp(conn, 200, "transcript-of:" <> run)
     end
 
+    # SI10: `PUT /nodes/runs/:run/credentials/:provider` (`NodeCredentialController`).
+    defp route(
+           %{method: "PUT", path_info: ["nodes", "runs", run, "credentials", provider]} = conn,
+           test
+         ) do
+      {:ok, body, conn} = read_all(conn, "")
+
+      send(
+        test,
+        {:primary, :credential, run, provider, body, get_req_header(conn, "content-type"),
+         get_req_header(conn, "content-length")}
+      )
+
+      case run do
+        "gone-run" -> send_resp(conn, 404, ~s({"error":"not_found"}))
+        _ -> send_resp(conn, 200, ~s({"result":"adopted"}))
+      end
+    end
+
     defp route(%{method: "PUT", path_info: ["nodes", "runs", "gone-run", _]} = conn, _test) do
       {:ok, _body, conn} = read_all(conn, "")
       send_resp(conn, 404, ~s({"error":"not_found"}))
@@ -164,6 +183,10 @@ defmodule Wardmast.NodeAgent.PodChannel.PodServerTest do
 
   defp boot(ctx, run \\ "run-1", ip \\ @loopback), do: Kit.boot!(ctx.runs, Kit.spec!(run), ip)
 
+  # A Codex run (SI10): its spec delivers a login, so the table names "codex" for it.
+  defp codex_boot(ctx, run \\ "run-1"),
+    do: Kit.boot!(ctx.runs, Kit.spec!(run, ["proxy", "arb"], Kit.codex_overrides()), @loopback)
+
   describe "POST /boot" do
     test "hands the pod its tar for a valid nonce, with no client certificate", ctx do
       {:ok, nonce} = Runs.register(ctx.runs, Kit.spec!(), DateTime.add(DateTime.utc_now(), 600))
@@ -246,6 +269,7 @@ defmodule Wardmast.NodeAgent.PodChannel.PodServerTest do
             get: "/seed.bundle",
             put: "/checkpoint",
             put: "/transcripts",
+            put: "/credential",
             get: "/commands"
           ] do
         assert request(ctx, method, path, nil, nil, body: "x").status == 401
@@ -274,6 +298,7 @@ defmodule Wardmast.NodeAgent.PodChannel.PodServerTest do
 
       assert request(ctx, :get, "/nope", files, "control").status == 404
       assert request(ctx, :get, "/checkpoint", files, "control").status == 405
+      assert request(ctx, :get, "/credential", files, "control").status == 405
       assert request(ctx, :put, "/boot", files, "control").status == 405
     end
 
@@ -404,6 +429,98 @@ defmodule Wardmast.NodeAgent.PodChannel.PodServerTest do
 
       assert resp.status == 404
       assert_receive {:pod_channel_upload, "gone-run", :checkpoint, {:error, {:rejected, 404}}}
+    end
+  end
+
+  # SI10: the snapshotter carries the run's rotated login (Codex's `auth.json`, in the pod's
+  # memory config home) back; the controller relays it to the primary's
+  # `PUT /nodes/runs/:run/credentials/<provider>` with the node credential, moved, never
+  # parsed, for a run it placed with a login, never past the primary's 64 KiB cap.
+  describe "PUT /credential (SI10)" do
+    test "forwards a Codex run's login to the primary's credentials route, byte for byte",
+         ctx do
+      %{files: files} = codex_boot(ctx)
+      login = ~s({"tokens":{"refresh_token":"RT-ROTATED"}}) <> :crypto.strong_rand_bytes(64)
+      length = Integer.to_string(byte_size(login))
+
+      # the pod's content type is not the relay's: the primary's route takes octet-stream
+      resp =
+        request(ctx, :put, "/credential", files, "control",
+          body: login,
+          headers: [{"content-type", "text/plain"}]
+        )
+
+      assert resp.status == 200
+      assert Jason.decode!(resp.body) == %{"result" => "adopted"}
+
+      # the stand-in answers 401 to anything but the node credential
+      assert_receive {:primary, :credential, "run-1", "codex", ^login,
+                      ["application/octet-stream"], [^length]}
+
+      assert_receive {:pod_channel_upload, "run-1", :credential, {:ok, 200}}
+    end
+
+    test "only for a run this controller placed with a login, over its control leaf", ctx do
+      %{files: plain} = boot(ctx, "run-2")
+      resp = request(ctx, :put, "/credential", plain, "control", body: "x")
+      assert resp.status == 403
+      assert Jason.decode!(resp.body) == %{"error" => "no_login"}
+
+      %{files: files} = codex_boot(ctx)
+      assert request(ctx, :put, "/credential", files, "proxy", body: "x").status == 403
+      assert request(ctx, :put, "/credential", nil, nil, body: "x").status == 401
+
+      :ok = Runs.release(ctx.runs, "run-1")
+      assert request(ctx, :put, "/credential", files, "control", body: "x").status == 403
+
+      refute_received {:primary, :credential, _, _, _, _, _}
+      refute_received {:pod_channel_upload, _, :credential, _}
+    end
+
+    test "the run and the provider are the table's, never the request's", ctx do
+      %{files: files} = codex_boot(ctx)
+
+      assert request(ctx, :put, "/credential/agy", files, "control", body: "x").status == 404
+
+      assert request(ctx, :put, "/credential?provider=agy&run=run-2", files, "control", body: "y").status ==
+               200
+
+      assert_receive {:primary, :credential, "run-1", "codex", "y", _, _}
+      refute_received {:primary, :credential, _, _, _, _, _}
+    end
+
+    test "is capped at the primary's 64 KiB, refused before a byte is read", ctx do
+      %{files: files} = codex_boot(ctx)
+      cap = Wardmast.Nodes.CredentialSync.max_bytes()
+      assert cap == 65_536
+
+      over = request(ctx, :put, "/credential", files, "control", body: :binary.copy("a", cap + 1))
+      assert over.status == 413
+      refute_received {:primary, :credential, _, _, _, _, _}
+      refute_received {:pod_channel_upload, _, :credential, _}
+
+      at = request(ctx, :put, "/credential", files, "control", body: :binary.copy("a", cap))
+      assert at.status == 200
+      assert_receive {:primary, :credential, "run-1", "codex", body, _, _}
+      assert byte_size(body) == cap
+    end
+
+    test "needs a length", ctx do
+      %{files: files} = codex_boot(ctx)
+      chunks = Stream.map(["a", "b"], & &1)
+
+      assert request(ctx, :put, "/credential", files, "control", body: chunks).status == 411
+      refute_received {:primary, :credential, _, _, _, _, _}
+    end
+
+    test "relays the primary's refusal as it came", ctx do
+      %{files: files} = codex_boot(ctx, "gone-run")
+
+      resp = request(ctx, :put, "/credential", files, "control", body: "x")
+
+      assert resp.status == 404
+      assert_receive {:primary, :credential, "gone-run", "codex", "x", _, _}
+      assert_receive {:pod_channel_upload, "gone-run", :credential, {:error, {:rejected, 404}}}
     end
   end
 
