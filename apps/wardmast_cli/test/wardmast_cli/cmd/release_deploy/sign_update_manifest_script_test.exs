@@ -106,7 +106,7 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.SignUpdateManifestScriptTest do
     File.write!(Path.join(dir, "arbiter-v3.0.0-linux.tar.gz"), "x")
 
     # PATH's only openssl is the fake; the Homebrew fallbacks are
-    # disabled via OPENSSL_FALLBACKS so a host Homebrew openssl (macOS) is not picked up.
+    # pointed at a nonexistent path via OPENSSL_FALLBACKS so a host Homebrew openssl (macOS) is not picked up.
     bin = Path.join(dir, "bin")
     File.mkdir_p!(bin)
     File.cp!(fake, Path.join(bin, "openssl"))
@@ -115,7 +115,9 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.SignUpdateManifestScriptTest do
       run_script(dir, "v3.0.0", [
         {"UPDATE_SIGNING_KEY", pem},
         {"OPENSSL", fake},
-        {"OPENSSL_FALLBACKS", ""},
+        # Not "": System.cmd UNSETS a variable whose value is "", so the script would
+        # fall back to its default Homebrew list. A path that does not exist disables it.
+        {"OPENSSL_FALLBACKS", Path.join(dir, "no-openssl")},
         {"PATH", "#{bin}:/usr/bin:/bin"}
       ])
 
