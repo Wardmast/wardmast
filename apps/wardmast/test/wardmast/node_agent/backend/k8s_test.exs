@@ -164,10 +164,17 @@ defmodule Wardmast.NodeAgent.Backend.K8sTest do
                "namespace" => "wardmast-workers",
                "install" => %{"method" => "manifest"},
                "registries" => ["#{Fx.registry()}/"],
+               # SI10: the pod's snapshotter carries a Codex login's rotations back
+               # through the controller's `:9444/credential` relay
+               "credential_sync" => ["codex"],
                # bd-b2t0kw: no word from the primary yet, so no agy
                "agy" => false,
                "agy_missing" => "image"
              }
+
+      # SI10: so placement may send a Codex run to a cluster node (SI11's check)
+      cluster = %{id: "c1", kind: :cluster, caps: hello["caps"], status: :online}
+      assert Wardmast.Nodes.Placement.credential_synced?(cluster, "codex")
 
       assert %{"ceiling" => 2, "pending" => 1, "running" => 0} = hello["capacity"]
       assert hello["degraded"] == []

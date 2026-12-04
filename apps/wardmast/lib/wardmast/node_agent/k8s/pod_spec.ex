@@ -25,6 +25,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
   | the `.git` guards | `.git` itself (K1-A8) then the four guards, `readOnly` `subPath` mounts |
   | the objects overlay | not applicable: the clone is self-contained |
   | per-run `HOME`, config dir | `subPath`s of `work` at the primary's paths |
+  | a `tmpfs` config dir (SI8: a Codex run's `CODEX_HOME`) | SI10: the `config-home` memory `emptyDir` (`sizeLimit` 8Mi) at the primary's path, read-only in `snapshotter`, filled by `seed` at `/arb/config-home`; only its `sessions/` is on `work` (`subPath: claude-config/sessions`) |
   | `/tmp`, `/dev/shm` | a disk `emptyDir` for `/tmp` (not memory-backed); `/dev/shm` at the runtime default |
   | `-e NAME` | never in the spec: a memory file sourced and deleted by the entry wrapper |
   | `-e NAME=value` | `env:` literals |
@@ -60,6 +61,13 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
       digest-pinned `ref` the primary pushed in `spec.image.ref`.
     * `seed` and `snapshotter` take `services_resources`; a quota that counts
       requests needs every container to state some.
+    * SI10: a Codex run's login lives in its own memory volume, `config-home`, not on
+      `run` or `work`: a hard link cannot cross volumes, so the worker cannot place the
+      login on the disk `work` volume, and `sessions/` (a `work` subpath nested in it) is
+      what the transcripts upload takes. Nothing else may be mounted inside the home, the
+      home and the worktree hold neither the other, and a `tmpfs` config dir resumes no
+      session. The login's link (`ARB_CREDENTIAL_LINK`, `RunSpec.login/1`) is the only
+      thing about it in the pod: the bytes come from `/boot`.
   """
 
   alias Wardmast.NodeAgent.K8s.PodConfig
@@ -78,6 +86,11 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
   @ca_dir "/etc/arb/ca"
   @service_tmpfs_size "256Mi"
   @run_size "64Mi"
+  # SI10: a Codex run's `CODEX_HOME` (its login, config, memory and rules: a few KiB), which
+  # `seed` fills at `@config_home_dir`. The rollouts (`sessions/`) are on `work`, not here.
+  @config_home_volume "config-home"
+  @config_home_dir "/arb/config-home"
+  @config_home_size "8Mi"
   @deadline_slack_s 1800
   @max_command_bytes 524_288
 
@@ -94,7 +107,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
   @mount_fields %{
     "worktree" => [:kind, :path, :files],
     "home" => [:kind, :path],
-    "config_dir" => [:kind, :path, :files, :session],
+    "config_dir" => [:kind, :path, :files, :session, :tmpfs],
     "tmp" => [:kind, :path],
     "prompt" => [:kind, :path, :content]
   }
@@ -115,7 +128,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
     "/etc",
     "/run/arbiter"
   ]
-  @reserved_env ~w(ARB_BOOT_NONCE ARB_BRIDGE_ADDR ARB_BRIDGES ARB_GATE_ADDR ARB_GATE_TIMEOUT_S ARB_SNAPSHOT_INTERVAL_S ARB_TERMINATION_GRACE_S ARB_RUN ARB_WORKTREE ARB_WORK_LIMIT_BYTES ARB_CONFIG_DIR)
+  @reserved_env ~w(ARB_BOOT_NONCE ARB_BRIDGE_ADDR ARB_BRIDGES ARB_GATE_ADDR ARB_GATE_TIMEOUT_S ARB_SNAPSHOT_INTERVAL_S ARB_TERMINATION_GRACE_S ARB_RUN ARB_WORKTREE ARB_WORK_LIMIT_BYTES ARB_CONFIG_DIR ARB_CONFIG_HOME ARB_CREDENTIAL_LINK)
   # Fields whose *contents* are data (a prompt may discuss `spc_t`); their keys are still not scanned.
   @data_keys ~w(env secrets command worker_env files content ready)
 
@@ -225,8 +238,21 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
          command: command,
          run: spec.run,
          task: spec.task,
-         interval: interval
+         interval: interval,
+         credential_link: credential_link(spec, mounts)
        }}
+    end
+  end
+
+  # SI10: where the run's login sits under its memory config home (Codex's `auth.json`), for
+  # `seed` to note what it delivered and the snapshotter to watch. A fixed name from
+  # `RunSpec.login/1`'s map, never the request's; `nil` when there is nothing to carry back.
+  defp credential_link(spec, mounts) do
+    with true <- Enum.any?(mounts, &Map.get(&1, :tmpfs, false)),
+         %{link: link} <- RunSpec.login(spec) do
+      link
+    else
+      _ -> nil
     end
   end
 
@@ -377,7 +403,10 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
   defp mount(%{kind: kind} = mount) when kind in @mount_kinds do
     case Enum.find(Map.keys(mount), &(&1 not in Map.fetch!(@mount_fields, kind))) do
       nil ->
-        with {:ok, path} <- path(mount[:path]), do: reserved(kind, %{kind: kind, path: path})
+        with {:ok, path} <- path(mount[:path]),
+             {:ok, planned} <- reserved(kind, %{kind: kind, path: path}) do
+          config_home(planned, mount)
+        end
 
       key ->
         bad_spec({:unknown_mount_field, key})
@@ -391,6 +420,20 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
   defp reserved(_kind, %{path: path} = mount),
     do: if(reserved?(path), do: bad_spec({:reserved_path, path}), else: {:ok, mount})
 
+  # SI10: `tmpfs: true` (SI8: a Codex run's `CODEX_HOME`) makes the config dir the pod's
+  # memory `config-home` volume. A resumed session's transcript is Claude's, and would not
+  # fit a home that small.
+  defp config_home(%{kind: "config_dir"} = planned, mount) do
+    case {Map.get(mount, :tmpfs), Map.get(mount, :session)} do
+      {flag, _session} when flag in [nil, false] -> {:ok, planned}
+      {true, nil} -> {:ok, Map.put(planned, :tmpfs, true)}
+      {true, _session} -> bad_spec({:bad_value, "mounts.config_dir.session"})
+      {_other, _session} -> bad_spec({:bad_value, "mounts.config_dir.tmpfs"})
+    end
+  end
+
+  defp config_home(planned, _mount), do: {:ok, planned}
+
   defp check_mounts(mounts) do
     worktrees = for %{kind: "worktree"} = m <- mounts, do: m.path
 
@@ -398,6 +441,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
          :ok <- at_most_one(mounts, "home"),
          :ok <- at_most_one(mounts, "config_dir"),
          :ok <- clear_of_git(mounts, wt),
+         :ok <- clear_of_config_home(mounts, wt),
          :ok <- unique_paths(mounts) do
       {:ok, mounts}
     end
@@ -421,6 +465,28 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
          ) do
       nil -> :ok
       %{path: path} -> bad_spec({:reserved_path, path})
+    end
+  end
+
+  # SI10: the memory config home is the builder's, `sessions/` below it included, so no other
+  # mount may sit at or under it. Nor may it sit in the worktree: the snapshotter bundles the
+  # tree, and the login would ride a checkpoint to the primary's disk.
+  defp clear_of_config_home(mounts, wt) do
+    case for(%{kind: "config_dir", tmpfs: true, path: path} <- mounts, do: path) do
+      [] ->
+        :ok
+
+      [home] ->
+        cond do
+          under?(home, wt) ->
+            bad_spec({:reserved_path, home})
+
+          inside = Enum.find(mounts, &(not Map.has_key?(&1, :tmpfs) and under?(&1.path, home))) ->
+            bad_spec({:reserved_path, inside.path})
+
+          true ->
+            :ok
+        end
     end
   end
 
@@ -734,17 +800,37 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
             )
           )
           |> Map.put("ARB_WORK_ROOT", @seed_root)
+          |> put_config_home(run)
+          |> put_credential_link(run)
         ),
       "securityContext" => hardening(),
       "resources" => aux_resources(cfg),
-      "volumeMounts" => [
-        %{"name" => "work", "mountPath" => @seed_root},
-        %{"name" => "tmp", "mountPath" => "/tmp"},
-        %{"name" => "run", "mountPath" => @run_dir},
-        %{"name" => "ca", "mountPath" => @ca_dir, "readOnly" => true}
-      ]
+      "volumeMounts" =>
+        [
+          %{"name" => "work", "mountPath" => @seed_root},
+          %{"name" => "tmp", "mountPath" => "/tmp"},
+          %{"name" => "run", "mountPath" => @run_dir},
+          %{"name" => "ca", "mountPath" => @ca_dir, "readOnly" => true}
+        ] ++
+          if(config_home?(run),
+            do: [%{"name" => @config_home_volume, "mountPath" => @config_home_dir}],
+            else: []
+          )
     }
   end
+
+  # SI10: `seed` writes the run's `secret_files` into the memory config home (at their links),
+  # not `/run/arb/creds` with links from the disk config dir.
+  defp put_config_home(env, run) do
+    if config_home?(run), do: Map.put(env, "ARB_CONFIG_HOME", @config_home_dir), else: env
+  end
+
+  defp put_credential_link(env, %{credential_link: link}) when is_binary(link),
+    do: Map.put(env, "ARB_CREDENTIAL_LINK", link)
+
+  defp put_credential_link(env, _run), do: env
+
+  defp config_home?(run), do: Enum.any?(run.mounts, &Map.get(&1, :tmpfs, false))
 
   defp snapshotter(run, cfg) do
     %{
@@ -770,11 +856,12 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
               else: &1
             )
           )
+          |> put_credential_link(run)
         ),
       "securityContext" => hardening(),
       "resources" => aux_resources(cfg),
       "volumeMounts" =>
-        work_mounts(run, prompts?: false) ++
+        work_mounts(run, :snapshotter) ++
           [
             %{"name" => "tmp", "mountPath" => "/tmp"},
             %{"name" => "run", "mountPath" => @run_dir},
@@ -802,7 +889,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
       "resources" => worker_resources(run, cfg),
       "volumeMounts" =>
         sort_mounts(
-          work_mounts(run, prompts?: true) ++
+          work_mounts(run, :worker) ++
             [
               %{"name" => "tmp", "mountPath" => "/tmp"},
               %{"name" => "run", "mountPath" => @run_dir},
@@ -851,8 +938,9 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
 
   # The worktree, `.git` itself (K1-A8: a mount point cannot be renamed away, its
   # parent can), then the four guards read-only; HOME and the config dir; prompt
-  # files seed wrote into `run`. The seed script creates every source first.
-  defp work_mounts(run, prompts?: prompts?) do
+  # files seed wrote into `run` (the worker's only). The seed script creates every source
+  # first.
+  defp work_mounts(run, role) do
     wt = worktree(run)
 
     tree =
@@ -869,14 +957,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
           }
         end
 
-    dirs =
-      for %{kind: kind, path: path} <- run.mounts, kind in ["home", "config_dir"] do
-        %{
-          "name" => "work",
-          "mountPath" => path,
-          "subPath" => if(kind == "home", do: "home", else: "claude-config")
-        }
-      end
+    dirs = Enum.flat_map(run.mounts, &dir_mounts(&1, role))
 
     extra_tmp =
       for {%{path: path}, i} <-
@@ -887,7 +968,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
       end
 
     prompt =
-      if prompts? do
+      if role == :worker do
         for {%{path: path}, i} <-
               run.mounts |> Enum.filter(&(&1.kind == "prompt")) |> Enum.with_index() do
           %{"name" => "run", "mountPath" => path, "subPath" => "prompt-#{i}", "readOnly" => true}
@@ -898,6 +979,29 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
 
     tree ++ dirs ++ extra_tmp ++ prompt
   end
+
+  defp dir_mounts(%{kind: "home", path: path}, _role),
+    do: [%{"name" => "work", "mountPath" => path, "subPath" => "home"}]
+
+  # SI10: a Codex `CODEX_HOME` holds the login the CLI rewrites, so it is the memory
+  # `config-home` volume, never `work`; only the rollouts (`sessions/`) are on `work`, below
+  # it (seed makes both sources). The snapshotter only reads either.
+  defp dir_mounts(%{kind: "config_dir", path: path, tmpfs: true}, role) do
+    [
+      %{"name" => @config_home_volume, "mountPath" => path},
+      %{
+        "name" => "work",
+        "mountPath" => path <> "/sessions",
+        "subPath" => "claude-config/sessions"
+      }
+    ]
+    |> Enum.map(&if(role == :snapshotter, do: Map.put(&1, "readOnly", true), else: &1))
+  end
+
+  defp dir_mounts(%{kind: "config_dir", path: path}, _role),
+    do: [%{"name" => "work", "mountPath" => path, "subPath" => "claude-config"}]
+
+  defp dir_mounts(_mount, _role), do: []
 
   # A parent is mounted before its children whatever the spec's order: depth first, stable.
   defp sort_mounts(mounts) do
@@ -1026,6 +1130,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
       %{"name" => "run", "emptyDir" => %{"medium" => "Memory", "sizeLimit" => @run_size}},
       %{"name" => "ca", "configMap" => %{"name" => @ca_configmap}}
     ] ++
+      config_home_volume(run) ++
       for service <- run.services,
           {{volume, _path}, _i} <- Enum.with_index(service_mounts(service)) do
         %{
@@ -1033,6 +1138,21 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
           "emptyDir" => %{"medium" => "Memory", "sizeLimit" => @service_tmpfs_size}
         }
       end
+  end
+
+  # SI10: memory-backed with an explicit small `sizeLimit`, so the login never touches the
+  # node's disk and a runaway write into the home is an eviction, not a full node.
+  defp config_home_volume(run) do
+    if config_home?(run) do
+      [
+        %{
+          "name" => @config_home_volume,
+          "emptyDir" => %{"medium" => "Memory", "sizeLimit" => @config_home_size}
+        }
+      ]
+    else
+      []
+    end
   end
 
   defp bad_spec(reason), do: {:error, {:bad_spec, reason}}

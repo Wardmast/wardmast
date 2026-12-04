@@ -309,6 +309,68 @@ defmodule Wardmast.NodeAgent.PodChannel.RunsTest do
     end
   end
 
+  # SI10: which login (if any) a run's pod may carry back over `PUT :9444/credential`. The
+  # table answers from what it was given at `register/3` (the run's spec) or `adopt/3` (the
+  # pod's record), never from the pod's request.
+  describe "credential/2 (SI10)" do
+    alias Wardmast.Test.K8sPodFixtures, as: Fx
+
+    test "a run whose spec delivers a Codex login carries back \"codex\"", ctx do
+      {:ok, _} = Runs.register(ctx.server, Fx.codex_spec(%{"run" => "run-1"}), ctx.deadline)
+      assert Runs.credential(ctx.server, "run-1") == {:ok, "codex"}
+    end
+
+    test "a run without a delivered login has none to carry back", ctx do
+      {:ok, _} = Runs.register(ctx.server, spec!(), ctx.deadline)
+      assert Runs.credential(ctx.server, "run-1") == {:error, :no_login}
+    end
+
+    test "a run the table does not hold, or no longer holds, has none", ctx do
+      assert Runs.credential(ctx.server, "run-nope") == {:error, :unknown_run}
+
+      {:ok, _} = Runs.register(ctx.server, Fx.codex_spec(%{"run" => "run-1"}), ctx.deadline)
+      :ok = Runs.release(ctx.server, "run-1")
+      assert Runs.credential(ctx.server, "run-1") == {:error, :unknown_run}
+    end
+
+    test "the record carries the provider's name across a restart, and nothing of the login",
+         ctx do
+      {:ok, _} = Runs.register(ctx.server, Fx.codex_spec(%{"run" => "run-1"}), ctx.deadline)
+      {:ok, record} = Runs.channel_record(ctx.server, "run-1")
+
+      assert record["credential"] == "codex"
+      refute Jason.encode!(record) =~ "RT-SI10-POD-LOGIN"
+      refute Jason.encode!(record) =~ Base.encode64(Fx.codex_login())
+
+      fresh = start_supervised!({Runs, ca: ctx.ca, name: nil}, id: :fresh)
+      assert {:ok, :adopted} = Runs.adopt(fresh, "run-1", record)
+      assert Runs.credential(fresh, "run-1") == {:ok, "codex"}
+    end
+
+    test "a run without a login writes the record it always did, and adopts without one", ctx do
+      {:ok, _} = Runs.register(ctx.server, spec!(), ctx.deadline)
+      {:ok, record} = Runs.channel_record(ctx.server, "run-1")
+
+      assert Map.keys(record) |> Enum.sort() == ~w(bridges deadline leaves)
+
+      fresh = start_supervised!({Runs, ca: ctx.ca, name: nil}, id: :fresh)
+      assert {:ok, :adopted} = Runs.adopt(fresh, "run-1", record)
+      assert Runs.credential(fresh, "run-1") == {:error, :no_login}
+    end
+
+    test "a record naming a provider the agent does not carry back is refused", ctx do
+      {:ok, _} = Runs.register(ctx.server, Fx.codex_spec(%{"run" => "run-1"}), ctx.deadline)
+      {:ok, record} = Runs.channel_record(ctx.server, "run-1")
+      fresh = start_supervised!({Runs, ca: ctx.ca, name: nil}, id: :fresh)
+
+      for bad <- ["agy", "", "CODEX", 7, nil, ["codex"]] do
+        assert {:error, :bad_record} = Runs.adopt(fresh, "run-1", %{record | "credential" => bad})
+      end
+
+      assert Runs.live_runs(fresh) == []
+    end
+  end
+
   test "a run past its deadline is dropped by the table itself", ctx do
     soon = DateTime.add(DateTime.utc_now(), 1)
     {:ok, _} = Runs.register(ctx.server, spec!(), soon)

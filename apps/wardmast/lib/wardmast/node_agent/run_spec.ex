@@ -26,7 +26,7 @@ defmodule Wardmast.NodeAgent.RunSpec do
   | `bridges` | `[%{"name" => n, "path" => container path}]`: the per-run sockets (RW10) |
   | `env` | non-secret environment, `%{name => value}` |
   | `secrets` | `%{name => value}`: delivered by a tmpfs file, **never** as `-e NAME` (§11, RW2/U13) |
-  | `secret_files` | optional (bd-b2t0kw): `%{name => %{"content" => base64, "link" => path}}`, a credential the CLI reads from a file (agy's Google Cloud service-account key, and its MCP config, whose bearer agy never expands from the env). Never logged; counted with `secrets` against the same 64 KiB. A cluster pod keeps each at `/run/arb/creds/<name>` (its memory volume, 0600) for the run's life; `link`, a relative path under the `config_dir` mount, is where the pod puts a symlink to it. A machine node takes them only on a `tmpfs` `config_dir` (SI8): each is written at its `link`, one of `auth.json`, `config.toml`, `AGENTS.md`, `rules/arbiter.rules`, and a spec with them and no tmpfs config dir is refused |
+  | `secret_files` | optional (bd-b2t0kw): `%{name => %{"content" => base64, "link" => path}}`, a credential the CLI reads from a file (agy's Google Cloud service-account key, and its MCP config, whose bearer agy never expands from the env). Never logged; counted with `secrets` against the same 64 KiB. A cluster pod keeps each at `/run/arb/creds/<name>` (its memory volume, 0600) for the run's life; `link`, a relative path under the `config_dir` mount, is where the pod puts a symlink to it. A machine node takes them only on a `tmpfs` `config_dir` (SI8): each is written at its `link`, one of `auth.json`, `config.toml`, `AGENTS.md`, `rules/arbiter.rules`, and a spec with them and no tmpfs config dir is refused. A cluster pod writes them the same way, in its `config-home` memory volume (SI10), and not in `creds` |
   | `limits` | `%{"memory", "memory_swap", "cpus"}`, each emitted only when its cgroup controller is delegated |
   | `network` | `"none"` (default) or `"pasta"` |
   | `services` | test-services definitions (`Wardmast.Worker.TestServices` specs), or `[]` |
@@ -57,6 +57,7 @@ defmodule Wardmast.NodeAgent.RunSpec do
   which a crash report prints.
   """
 
+  alias Wardmast.NodeAgent.CredentialWatch
   alias Wardmast.NodeAgent.PullAuth
 
   @derive {Inspect, except: [:secrets, :secret_files, :pull_auth]}
@@ -177,6 +178,31 @@ defmodule Wardmast.NodeAgent.RunSpec do
   end
 
   def validate(_other), do: refuse(:not_a_map)
+
+  @doc """
+  The login the run rotates and carries back (SI9a, SI10; `docs/design/remote-workers.md`
+  §21.3.3): `%{provider:, link:}` for the `secret_files` entry linked at a provider's login
+  file (`Wardmast.NodeAgent.CredentialWatch.provider_of/1`: Codex's `auth.json`) under a
+  tmpfs `config_dir`, else `nil`. Never the bytes. Takes a validated spec or an atom-keyed
+  map of the same shape, as `Wardmast.NodeAgent.K8s.PodSpec.build/2` does.
+  """
+  @spec login(t() | map()) :: %{provider: String.t(), link: String.t()} | nil
+  def login(%{secret_files: files, mounts: mounts}) when is_map(files) and is_list(mounts) do
+    if Enum.any?(mounts, &(is_map(&1) and &1[:kind] == "config_dir" and &1[:tmpfs] == true)) do
+      files
+      |> Enum.sort()
+      |> Enum.find_value(fn
+        {_name, %{link: link}} when is_binary(link) ->
+          if provider = CredentialWatch.provider_of(link),
+            do: %{provider: provider, link: link}
+
+        _file ->
+          nil
+      end)
+    end
+  end
+
+  def login(_spec), do: nil
 
   @doc "Whether `spec` names `secrets` (so a caller can avoid logging it)."
   @spec redact(map()) :: map()

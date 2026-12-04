@@ -9,7 +9,8 @@ defmodule Wardmast.NodeAgent.Backend.K8s do
   What the protocol becomes for a cluster (K§3.2):
 
     * `hello` is `kind: "cluster"` with `caps{backend: k8s, image: registry, limits: pod,
-      bridge_streams: mux, upgrade: image, self_upgrade, namespace, registries}`, the controller's
+      bridge_streams: mux, upgrade: image, self_upgrade, namespace, registries,
+      credential_sync}` (SI10: `["codex"]`, the logins a pod carries back), the controller's
       `capacity` (`ceiling` = the ConfigMap's `max_concurrent`) and `degraded` (the
       readiness canary's `netpol_unenforced`, the config loader's `bad_config`), its pods
       as `inventory.runs`, nothing retained, the readiness checks and `k8s_version`. No
@@ -40,6 +41,7 @@ defmodule Wardmast.NodeAgent.Backend.K8s do
   @behaviour Wardmast.NodeAgent.Backend
 
   alias Wardmast.NodeAgent.Config
+  alias Wardmast.NodeAgent.CredentialWatch
   alias Wardmast.NodeAgent.K8s.AgyFacts
   alias Wardmast.NodeAgent.K8s.Controller
   alias Wardmast.NodeAgent.PodChannel
@@ -136,7 +138,12 @@ defmodule Wardmast.NodeAgent.Backend.K8s do
           "self_upgrade" => Map.get(cluster, :self_upgrade?, false) == true,
           "namespace" => Map.get(cluster, :namespace),
           "install" => install_caps(cluster),
-          "registries" => Map.get(report, :registries, [])
+          "registries" => Map.get(report, :registries, []),
+          # SI10: a run's login (Codex's `auth.json`) lives in its pod's memory config home;
+          # the snapshotter uploads each rotation to `:9444/credential` and the controller
+          # relays it to `PUT /nodes/runs/:run/credentials/<provider>`. The providers are the
+          # machine agent's (`RunSpec.login/1` finds the login by the same map).
+          "credential_sync" => CredentialWatch.providers()
         }
         |> Map.merge(agy_caps(cluster)),
       "capacity" => report.capacity,

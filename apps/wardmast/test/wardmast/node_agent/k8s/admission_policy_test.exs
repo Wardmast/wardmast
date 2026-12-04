@@ -76,8 +76,36 @@ defmodule Wardmast.NodeAgent.K8s.AdmissionPolicyTest do
 
   describe "built pods are admitted" do
     test "by every validation, for every shape the builder produces" do
-      for pod <- [build!(), build!(run_spec(with_bridges())), services_pod()] do
+      for pod <- [
+            build!(),
+            build!(run_spec(with_bridges())),
+            services_pod(),
+            build!(codex_spec())
+          ] do
         assert denied_by(pod) == []
+      end
+    end
+
+    # SI10: a Codex run's `CODEX_HOME` is one more memory emptyDir; the volumes rule still
+    # refuses anything that would put the login on storage in its place.
+    test "the Codex pod's memory home is admitted, and a PVC or Secret in its place is not" do
+      pod = build!(codex_spec())
+      assert Enum.any?(pod["spec"]["volumes"], &(&1["name"] == "config-home"))
+      assert denied_by(pod) == []
+
+      for swap <- [
+            %{"persistentVolumeClaim" => %{"claimName" => "codex"}},
+            %{"secret" => %{"secretName" => "codex-login"}}
+          ] do
+        swapped =
+          update_in(pod, ["spec", "volumes"], fn volumes ->
+            Enum.map(volumes, fn
+              %{"name" => "config-home"} -> Map.put(swap, "name", "config-home")
+              v -> v
+            end)
+          end)
+
+        assert "volumes" in denied_by(swapped), inspect(swap)
       end
     end
 

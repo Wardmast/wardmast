@@ -833,6 +833,272 @@ defmodule Wardmast.NodeAgent.K8s.PodSpecTest do
     end
   end
 
+  # SI10 (`docs/design/remote-workers.md` §21.3.3): a Codex run's `CODEX_HOME` holds its
+  # login, which the CLI rewrites when it refreshes. So it is a small memory `emptyDir` of
+  # its own (never the disk `work` volume), with only the rollouts (`sessions/`) on `work`;
+  # `seed` fills it from `/boot`, and the snapshotter reads it to carry rotations back.
+  describe "SI10: a Codex config home" do
+    test "is a memory emptyDir with an explicit small sizeLimit, mounted at CODEX_HOME" do
+      pod = build!(codex_spec())
+
+      assert Enum.find(pod["spec"]["volumes"], &(&1["name"] == "config-home")) ==
+               %{
+                 "name" => "config-home",
+                 "emptyDir" => %{"medium" => "Memory", "sizeLimit" => "8Mi"}
+               }
+
+      assert mount_at(pod, codex_home()) == %{
+               "name" => "config-home",
+               "mountPath" => codex_home()
+             }
+
+      assert {"CODEX_HOME", codex_home()} in env_pairs(worker(pod))
+    end
+
+    test "sessions/ is a subPath of work under it, mounted after it" do
+      pod = build!(codex_spec())
+      sessions = codex_home() <> "/sessions"
+
+      assert mount_at(pod, sessions) ==
+               %{"name" => "work", "mountPath" => sessions, "subPath" => "claude-config/sessions"}
+
+      paths = Enum.map(mounts(pod), & &1["mountPath"])
+
+      assert Enum.find_index(paths, &(&1 == codex_home())) <
+               Enum.find_index(paths, &(&1 == sessions))
+    end
+
+    test "the login's path is under the memory volume in every container that mounts it" do
+      pod = build!(codex_spec())
+      login = codex_home() <> "/auth.json"
+      memory = for v <- pod["spec"]["volumes"], v["emptyDir"]["medium"] == "Memory", do: v["name"]
+
+      for name <- ["worker", "snapshotter"] do
+        # the deepest mount covering the path is the one that holds it
+        holder =
+          mounts(pod, name)
+          |> Enum.filter(
+            &(login == &1["mountPath"] or String.starts_with?(login, &1["mountPath"] <> "/"))
+          )
+          |> Enum.max_by(&String.length(&1["mountPath"]))
+
+        assert holder["name"] == "config-home", "#{name}: #{inspect(holder)}"
+        assert holder["name"] in memory
+      end
+
+      # nothing of `work` (disk) is mounted at the home itself; only sessions/ below it
+      for c <- containers(pod), m <- c["volumeMounts"] || [], m["name"] == "work" do
+        refute m["mountPath"] == codex_home(), c["name"]
+        refute m["subPath"] == "claude-config", c["name"]
+
+        if String.starts_with?(m["mountPath"], codex_home() <> "/"),
+          do: assert(m["mountPath"] == codex_home() <> "/sessions")
+      end
+    end
+
+    test "the login is in no part of the pod: not the spec, an env value or a volume" do
+      pod = build!(codex_spec())
+      text = Jason.encode!(pod)
+
+      for secret <- [codex_login(), Base.encode64(codex_login()), "RT-SI10-POD-LOGIN"] do
+        refute text =~ secret
+        refute inspect(pod) =~ secret
+      end
+
+      refute Enum.any?(pod["spec"]["volumes"], &Map.has_key?(&1, "secret"))
+      # the rest of the home (config, memory, rules) is delivered by seed too, never rendered
+      refute text =~ "gpt-5-codex"
+      refute text =~ "prefix_rule"
+    end
+
+    test "seed fills it from /boot: mounted at /arb/config-home and told where the login is" do
+      pod = build!(codex_spec())
+      seed = container(pod, "seed")
+      env = Map.new(env_pairs(seed))
+
+      assert %{"name" => "config-home", "mountPath" => "/arb/config-home"} in seed["volumeMounts"]
+      assert env["ARB_CONFIG_HOME"] == "/arb/config-home"
+      assert env["ARB_CREDENTIAL_LINK"] == "auth.json"
+    end
+
+    test "the snapshotter reads it read-only, sessions/ too, and is told where the login is" do
+      pod = build!(codex_spec())
+      snap = container(pod, "snapshotter")
+      env = Map.new(env_pairs(snap))
+
+      assert mount_at(pod, codex_home(), "snapshotter") ==
+               %{"name" => "config-home", "mountPath" => codex_home(), "readOnly" => true}
+
+      assert mount_at(pod, codex_home() <> "/sessions", "snapshotter") ==
+               %{
+                 "name" => "work",
+                 "mountPath" => codex_home() <> "/sessions",
+                 "subPath" => "claude-config/sessions",
+                 "readOnly" => true
+               }
+
+      assert env["ARB_CONFIG_DIR"] == codex_home()
+      assert env["ARB_CREDENTIAL_LINK"] == "auth.json"
+      # the worker writes its home; the snapshotter's mounts are the only read-only ones
+      refute Map.has_key?(mount_at(pod, codex_home()), "readOnly")
+    end
+
+    test "the worker and the snapshotter keep their hardening; the pod gets one volume more" do
+      plain = build!()
+      codex = build!(codex_spec())
+
+      for name <- ["seed", "snapshotter", "worker"] do
+        assert container(codex, name)["securityContext"] ==
+                 container(plain, name)["securityContext"]
+      end
+
+      assert codex["spec"]["securityContext"] == plain["spec"]["securityContext"]
+      assert Map.get(codex["spec"], "hostUsers") == Map.get(plain["spec"], "hostUsers")
+
+      names = fn pod -> Enum.map(pod["spec"]["volumes"], & &1["name"]) end
+      assert names.(codex) -- names.(plain) == ["config-home"]
+    end
+
+    test "the memory-backed volumes of a Codex pod are `run` and `config-home`" do
+      memory =
+        for v <- build!(codex_spec())["spec"]["volumes"],
+            get_in(v, ["emptyDir", "medium"]) == "Memory",
+            do: v["name"]
+
+      assert Enum.sort(memory) == ["config-home", "run"]
+    end
+
+    test "a run with no login to carry back gets the home but no credential link" do
+      spec =
+        codex_spec(%{
+          "secret_files" => Map.delete(codex_wire_spec()["secret_files"], "codex-auth")
+        })
+
+      pod = build!(spec)
+
+      assert mount_at(pod, codex_home())["name"] == "config-home"
+
+      for name <- ["seed", "snapshotter"] do
+        refute Map.has_key?(Map.new(env_pairs(container(pod, name))), "ARB_CREDENTIAL_LINK")
+      end
+    end
+
+    test "a pod without a tmpfs config dir is unchanged: no config home, no credential link" do
+      pod = build!()
+      refute Enum.any?(pod["spec"]["volumes"], &(&1["name"] == "config-home"))
+
+      for c <- containers(pod) do
+        names = Enum.map(c["env"] || [], & &1["name"])
+        refute "ARB_CONFIG_HOME" in names
+        refute "ARB_CREDENTIAL_LINK" in names
+      end
+
+      spec = run_spec()
+
+      off = %{
+        spec
+        | mounts:
+            Enum.map(
+              spec.mounts,
+              &if(&1.kind == "config_dir", do: Map.put(&1, :tmpfs, false), else: &1)
+            )
+      }
+
+      assert build!(off) == pod
+    end
+
+    test "tmpfs must be a boolean" do
+      spec = codex_spec()
+
+      bad = %{
+        spec
+        | mounts:
+            Enum.map(
+              spec.mounts,
+              &if(&1.kind == "config_dir", do: %{&1 | tmpfs: "yes"}, else: &1)
+            )
+      }
+
+      assert {:error, {:bad_spec, {:bad_value, "mounts.config_dir.tmpfs"}}} =
+               PodSpec.build(bad, config())
+    end
+
+    test "only a config dir may be a memory home" do
+      spec = run_spec()
+
+      bad = %{
+        spec
+        | mounts:
+            Enum.map(spec.mounts, &if(&1.kind == "home", do: Map.put(&1, :tmpfs, true), else: &1))
+      }
+
+      assert {:error, {:bad_spec, {:unknown_mount_field, :tmpfs}}} = PodSpec.build(bad, config())
+    end
+
+    test "nothing else may be mounted in it; sessions/ is the builder's" do
+      spec = codex_spec()
+
+      for path <- [codex_home() <> "/sessions", codex_home() <> "/x/y"] do
+        bad = %{spec | mounts: spec.mounts ++ [%{kind: "tmp", path: path}]}
+        assert {:error, {:bad_spec, {:reserved_path, ^path}}} = PodSpec.build(bad, config()), path
+      end
+    end
+
+    # The snapshotter bundles the worktree: a home inside it would put the login in a
+    # checkpoint, on the primary's disk.
+    test "it may not sit in the worktree, and the worktree may not sit in it" do
+      spec = codex_spec()
+
+      for {home, wt} <- [{@wt <> "/.codex", @wt}, {@wt, @wt}, {"/w", "/w/tree"}] do
+        mounts =
+          Enum.map(spec.mounts, fn
+            %{kind: "config_dir"} = m -> %{m | path: home}
+            %{kind: "worktree"} = m -> %{m | path: wt}
+            m -> m
+          end)
+
+        assert {:error, {:bad_spec, {reason, _path}}} =
+                 PodSpec.build(%{spec | mounts: mounts, cwd: wt}, config()),
+               "#{home} in #{wt}"
+
+        assert reason in [:reserved_path, :duplicate_mount_path]
+      end
+    end
+
+    test "a resumed session's transcript has no place in it" do
+      spec = codex_spec()
+
+      bad = %{
+        spec
+        | mounts:
+            Enum.map(spec.mounts, fn
+              %{kind: "config_dir"} = m ->
+                Map.put(m, :session, %{
+                  path: "projects/p/s.jsonl",
+                  bytes: 1,
+                  sha256: String.duplicate("a", 64)
+                })
+
+              m ->
+                m
+            end)
+      }
+
+      assert {:error, {:bad_spec, {:bad_value, "mounts.config_dir.session"}}} =
+               PodSpec.build(bad, config())
+    end
+
+    test "a spec env var cannot shadow the config home or the credential link" do
+      for name <- ~w(ARB_CONFIG_HOME ARB_CREDENTIAL_LINK) do
+        {:ok, spec} =
+          Wardmast.NodeAgent.RunSpec.validate(codex_wire_spec(%{"env" => %{name => "x"}}))
+
+        assert {:error, {:bad_spec, {:reserved_env, ^name}}} =
+                 PodSpec.build(put_ref(spec), config())
+      end
+    end
+  end
+
   describe "test services (§6)" do
     test "K1-A9: a preset's command is rendered as args, never as command" do
       pod = build!(run_spec(%{"services" => [%{"preset" => "postgres"}]}))

@@ -48,6 +48,13 @@ defmodule Wardmast.NodeAgent.K8s.PodGoldenTest do
     assert_golden("pod_full", golden_yaml(pod))
   end
 
+  # SI10: the login lives in the `config-home` memory volume; only `sessions/` is on `work`.
+  test "the Codex pod: CODEX_HOME on a memory emptyDir, sessions on work, the credential link" do
+    pod = build!(codex_spec())
+    assert PodSecurity.check(pod, @opts) == :ok
+    assert_golden("pod_codex", golden_yaml(pod))
+  end
+
   test "the golden files parse back to the pod that was built" do
     pod = build!()
     assert {:ok, parsed} = YamlElixir.read_from_string(golden_yaml(pod))

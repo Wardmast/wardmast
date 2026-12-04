@@ -190,8 +190,8 @@ defmodule Wardmast.NodeAgent.K8s.Controller do
     do: GenServer.call(controller, {:attach_all, skip})
 
   @doc """
-  What the pod channel announces (`{:pod_channel_upload, run, :checkpoint | :transcripts,
-  result}`, the `:notify` of `Wardmast.NodeAgent.PodChannel`), delivered to the controller
+  What the pod channel announces (`{:pod_channel_upload, run, :checkpoint | :transcripts |
+  :credential, result}`, the `:notify` of `Wardmast.NodeAgent.PodChannel`), delivered to the controller
   registered under its production name; dropped when there is none (K15).
   """
   @spec notify(term()) :: :ok

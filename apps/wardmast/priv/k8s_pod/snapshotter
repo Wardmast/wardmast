@@ -19,6 +19,12 @@
 # before the kubelet SIGKILLs it). The periodic checkpoints keep their 3 tries: the next
 # one is the retry. docs/design/remote-workers.md K§10.3.
 #
+# SI10: a Codex run's login (`auth.json` in its CODEX_HOME, the pod's `config-home` memory
+# volume, mounted here read-only) is compared on every command poll with the bytes last
+# delivered or answered for, and a rotation is PUT to the controller's `/credential`,
+# which relays it to the primary. On SIGTERM it goes before the final snapshot. Never
+# through a link, never onto a disk volume, never into the log.
+#
 # The tree is untrusted and its `.git` is writable by the worker, so git is
 # never run *in* it (`core.fsmonitor`, filters and hooks planted there would
 # run as this uid). A fresh bare repo of ours borrows the tree's objects through
@@ -49,6 +55,8 @@ upload_timeout=${ARB_UPLOAD_TIMEOUT_S:-90}
 poll_s=${ARB_COMMAND_POLL_S:-10}
 grace_s=${ARB_TERMINATION_GRACE_S:-120}
 final_margin_s=${ARB_FINAL_MARGIN_S:-15}
+cred_link=${ARB_CREDENTIAL_LINK:-}
+cred_timeout=${ARB_CREDENTIAL_TIMEOUT_S:-20}
 
 addr=${ARB_BRIDGE_ADDR:?ARB_BRIDGE_ADDR is required}
 case $addr in
@@ -76,7 +84,30 @@ fi
 
 work=$(mktemp -d /tmp/arb-snapshotter.XXXXXX) || { say "no scratch space"; exit 1; }
 poll_pid=
-trap 'rm -rf "$work"' EXIT
+cred_dir=
+trap 'rm -rf "$work" ${cred_dir:+"$cred_dir"}' EXIT
+
+# SI10: the login's copy goes to scratch on the run's memory volume, never to `$work`
+# (the disk `tmp` volume). The digest seed left is of the bytes delivered.
+cred_last=
+cred_note=
+case $cred_link in
+  /* | *..* | *[!A-Za-z0-9_./-]*)
+    say "a bad ARB_CREDENTIAL_LINK: the login is not carried back"
+    cred_link=
+    ;;
+esac
+if [ -n "$cred_link" ]; then
+  if cred_dir=$(mktemp -d "$run_dir/cred-scratch.XXXXXX"); then
+    if [ -f "$run_dir/credential.sha256" ] && [ ! -L "$run_dir/credential.sha256" ]; then
+      cred_last=$(head -n 1 "$run_dir/credential.sha256")
+    fi
+  else
+    say "no scratch space on the run volume: the login is not carried back"
+    cred_dir=
+    cred_link=
+  fi
+fi
 
 term=0
 term_at=0
@@ -221,16 +252,25 @@ take_snapshot() {
   return 1
 }
 
-# The CLI's transcripts (`projects/**` under its config dir), when any changed.
+# The CLI's transcripts under its config dir, when any changed: Claude's `projects/**` and
+# a Codex run's rollouts, `sessions/**` (SI10: on `work`, not in the memory home). Only
+# those two trees, so the home's login and config never ride the tar.
 upload_transcripts() {
   force=$1
-  [ -n "$config_dir" ] && [ -d "$config_dir/projects" ] || return 0
+  [ -n "$config_dir" ] || return 0
+  roots=
+  for d in projects sessions; do
+    if [ -d "$config_dir/$d" ]; then roots="$roots $d"; fi
+  done
+  [ -n "$roots" ] || return 0
+  # shellcheck disable=SC2086 # the roots are the fixed names above
   if [ "$force" != 1 ] && [ -f "$stamp" ] &&
-    [ -z "$(find "$config_dir/projects" -type f -newer "$stamp" -print -quit)" ]; then
+    [ -z "$(cd "$config_dir" && find $roots -type f -newer "$stamp" -print -quit)" ]; then
     return 0
   fi
   : >"$work/transcripts.next"
-  tar -C "$config_dir" -czf "$work/transcripts.tgz" projects 2>/dev/null || return 1
+  # shellcheck disable=SC2086 # the roots are the fixed names above
+  tar -C "$config_dir" -czf "$work/transcripts.tgz" $roots 2>/dev/null || return 1
   if put_retry "$work/transcripts.tgz" transcripts application/gzip; then
     mv "$work/transcripts.next" "$stamp"
     rm -f "$work/transcripts.tgz"
@@ -238,6 +278,97 @@ upload_transcripts() {
   fi
   rm -f "$work/transcripts.tgz"
   return 1
+}
+
+# -- the run's login (SI10) -------------------------------------------------------------
+# The worker owns its CODEX_HOME, so the login is read only as a regular file: `cp -RP`
+# copies a link as a link and makes a FIFO anew rather than opening it, and only a
+# regular copy of at most 64 KiB (the primary's cap) is sent. The copy is removed at once;
+# what is kept is its digest. 200 (adopted, unchanged, superseded) and 422 (invalid)
+# answer for those bytes, which are not sent again; anything else (the controller
+# restarting, the primary away) is tried again on the next poll, re-reading the file, so
+# only the newest bytes go.
+
+# A reason for not sending, said once rather than every poll.
+cred_say() {
+  [ "$1" = "$cred_note" ] || say "$1"
+  cred_note=$1
+}
+
+# carry_credential <max seconds>: 0 when nothing is left to send, 1 when the bytes are to
+# be tried again.
+carry_credential() {
+  [ -n "$cred_link" ] || return 0
+  copy=$cred_dir/login
+  rm -rf "$copy"
+  if ! cp -RP "$config_dir/$cred_link" "$copy" 2>/dev/null; then
+    rm -rf "$copy"
+    if [ -e "$config_dir/$cred_link" ] || [ -L "$config_dir/$cred_link" ]; then
+      cred_say "the login cannot be read: not sent"
+    fi
+    return 0
+  fi
+  if [ -L "$copy" ] || [ ! -f "$copy" ]; then
+    rm -rf "$copy"
+    cred_say "the login is not a regular file: not sent"
+    return 0
+  fi
+  size=$(wc -c <"$copy" | tr -d ' ')
+  if [ "$size" -gt 65536 ]; then
+    rm -f "$copy"
+    cred_say "the login is over 64 KiB: not sent"
+    return 0
+  fi
+  sum=$(sha256sum "$copy" | cut -d' ' -f1)
+  if [ "$sum" = "$cred_last" ]; then
+    rm -f "$copy"
+    return 0
+  fi
+  cred_note=
+  code=$(curl -sS --cacert "$ca_file" \
+    --cert "$run_dir/tls/control.crt" --key "$run_dir/tls/control.key" \
+    --max-time "$1" -X PUT -H 'content-type: application/octet-stream' -T "$copy" \
+    -o "$cred_dir/answer" -w '%{http_code}' "$channel/credential") || code=000
+  rm -f "$copy"
+  answer=$(head -c 200 "$cred_dir/answer" 2>/dev/null)
+  rm -f "$cred_dir/answer"
+  case $code in
+    200 | 422)
+      cred_last=$sum
+      printf '%s\n' "$sum" >"$run_dir/credential.sha256"
+      say "login carried back (status $code) $answer"
+      return 0
+      ;;
+  esac
+  say "PUT /credential failed (status $code) $answer; retrying"
+  return 1
+}
+
+# One final login upload's bound: the window left (a few seconds at least), at most
+# ARB_CREDENTIAL_TIMEOUT_S.
+final_try() {
+  t=$(final_left)
+  [ "$t" -ge 5 ] || t=5
+  [ "$t" -le "$cred_timeout" ] || t=$cred_timeout
+  echo "$t"
+}
+
+# After the final snapshot: the login again, backing off (1, 2, 4, then every 8 s), until
+# it lands or the window is spent.
+carry_credential_retry() {
+  delay=1
+  while :; do
+    left=$(final_left)
+    [ "$left" -gt 0 ] || return 1
+    [ "$left" -le "$cred_timeout" ] || left=$cred_timeout
+    carry_credential "$left" && return 0
+    left=$(final_left)
+    [ "$left" -gt 0 ] || return 1
+    [ "$delay" -le "$left" ] || delay=$left
+    sleep "$delay"
+    delay=$((delay * 2))
+    [ "$delay" -le 8 ] || delay=8
+  done
 }
 
 # Bytes the worker has put on the `work` volume: the tree, its home and its
@@ -275,6 +406,10 @@ while [ "$term" = 0 ]; do
   [ "$rc" = 0 ] || nap "$poll_s"
   [ "$term" = 0 ] || break
 
+  # SI10: the run's login, every poll.
+  carry_credential "$cred_timeout"
+  [ "$term" = 0 ] || break
+
   now=$(date +%s)
   due=0
   if [ -f "$work/commands.json" ] && grep -q '"op" *: *"checkpoint"' "$work/commands.json"; then
@@ -300,7 +435,15 @@ done
 # -- SIGTERM: the worker is done ---------------------------------------------------------
 say "SIGTERM: final snapshot"
 rc=0
+# SI10: the login first, one bounded try, so the primary holds the last rotation before the
+# run's end is reported. One that did not land is tried again after the snapshot, while the
+# window lasts. The exit status is the snapshot's alone.
+cred_rc=0
+carry_credential "$(final_try)" || cred_rc=1
 take_snapshot 1 || rc=1
 upload_transcripts 1 || rc=1
+if [ "$cred_rc" = 1 ] && ! carry_credential_retry; then
+  say "the login's last rotation was NOT carried back"
+fi
 if [ "$rc" = 0 ]; then say "final snapshot done"; else say "final snapshot FAILED"; fi
 exit "$rc"

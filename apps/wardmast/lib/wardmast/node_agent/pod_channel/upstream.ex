@@ -3,7 +3,8 @@ defmodule Wardmast.NodeAgent.PodChannel.Upstream do
   The controller's leg to the primary for the checkout and transcript traffic
   (`docs/design/remote-workers.md` §16 K§10.1, K§10.3): the same routes and node
   credential the machine agent uses (`GET /nodes/runs/:run/seed.bundle`,
-  `PUT /nodes/runs/:run/checkout`, `PUT /nodes/runs/:run/transcripts`).
+  `PUT /nodes/runs/:run/checkout`, `PUT /nodes/runs/:run/transcripts`, and, SI10, a
+  Codex run's rotated login to `PUT /nodes/runs/:run/credentials/<provider>`).
 
   The controller **never parses a bundle or a tar**: it moves bytes. The seed is
   streamed primary → pod and an upload pod → primary, chunk by chunk, so neither
