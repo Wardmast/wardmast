@@ -34,7 +34,8 @@ defmodule Wardmast.NodeAgent.Backend.K8s do
 
   Not here yet (named so nobody assumes it): run adoption across a primary restart
   (`caps.run_hold`/`run_adopt` are not advertised: the primary answers such runs `unknown`
-  and they are quiesced). `exec` (the pre-push recipe in a run's shape) is not offered.
+  and they are quiesced). `exec` (the pre-push recipe in a run's shape) is not offered, by design
+  (no `pods/exec`; `docs/design/remote-workers.md` §3.7): the commit gate fails open and says so.
   """
   @behaviour Wardmast.NodeAgent.Backend
 
