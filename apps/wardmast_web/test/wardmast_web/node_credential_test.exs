@@ -193,7 +193,11 @@ defmodule WardmastWeb.NodeCredentialTest do
          c do
       future = DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.to_iso8601()
 
-      for body <- [auth("rt-x", ago(5), "other-acct"), auth("rt-old", ago(7200)), auth("rt-f", future)] do
+      for body <- [
+            auth("rt-x", ago(5), "other-acct"),
+            auth("rt-old", ago(7200)),
+            auth("rt-f", future)
+          ] do
         assert json_response(upload(@run, c.auth, body), 200) == %{"result" => "superseded"}
       end
 

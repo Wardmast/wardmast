@@ -449,7 +449,13 @@ defmodule Wardmast.Worker.ContainerSpawnRemoteCodexTest do
           tick_ms: :infinity
         )
 
-      node = %{id: enrolled.id, name: enrolled.name, kind: "machine", caps: %{"image" => "registry"}}
+      node = %{
+        id: enrolled.id,
+        name: enrolled.name,
+        kind: "machine",
+        caps: %{"image" => "registry"}
+      }
+
       {:ok, request} = ContainerSpawn.prepare_remote(Keyword.put(ctx.opts, :node, node))
       sibling = auth_at("rt-SI9-sibling", "2026-10-03T00:00:00Z")
       File.write!(source(ctx), sibling)

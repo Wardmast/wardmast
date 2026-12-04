@@ -1938,7 +1938,8 @@ defmodule Wardmast.Worker.ContainerSpawn do
   (`PUT /nodes/runs/:run/credentials/codex`) is synced against. `nil` for every other run
   (another provider, a source with no login).
   """
-  @spec credential_grant(map()) :: %{provider: String.t(), source: Path.t(), mirror: Path.t()} | nil
+  @spec credential_grant(map()) ::
+          %{provider: String.t(), source: Path.t(), mirror: Path.t()} | nil
   def credential_grant(%{provider: "codex", codex_auth: {source, mirror}})
       when is_binary(source) and is_binary(mirror),
       do: %{provider: "codex", source: source, mirror: mirror}

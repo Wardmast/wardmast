@@ -401,7 +401,9 @@ defmodule Wardmast.Nodes.SessionCredentialGrantTest do
       exit!(pid, row.id)
 
       {:ok, _} =
-        Ash.update(row, %{state: :finished, outcome: :succeeded, completed_at: DateTime.utc_now()},
+        Ash.update(
+          row,
+          %{state: :finished, outcome: :succeeded, completed_at: DateTime.utc_now()},
           action: :update
         )
 
