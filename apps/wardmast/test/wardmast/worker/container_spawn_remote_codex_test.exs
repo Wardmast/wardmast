@@ -13,8 +13,9 @@ defmodule Wardmast.Worker.ContainerSpawnRemoteCodexTest do
   remote run's mirror as it does a local run's copy; `AuthSync.Reaper` syncs it when the
   owner dies; and the run is assigned with its credential grant.
 
-  Placement does not send Codex to a node yet (no node advertises
-  `caps.credential_sync` until the agent side, SI9a, lands): the last test pins that.
+  SI9a: the agent advertises `caps.credential_sync: ["codex"]` in its hello, so placement may
+  send Codex to a machine node whose agent carries the rotations back, and still not to one
+  whose (older) agent does not: the last test pins both.
   """
   use Wardmast.DataCase, async: false
 
@@ -484,16 +485,18 @@ defmodule Wardmast.Worker.ContainerSpawnRemoteCodexTest do
     end
   end
 
-  test "placement still keeps Codex off a machine node: nothing advertises credential_sync" do
-    node = %{
-      id: "n1",
-      kind: :machine,
-      caps: %{"image" => "registry"},
-      status: :online
-    }
+  test "placement sends Codex only to a node whose agent carries its login back (SI9a)" do
+    config = %Wardmast.NodeAgent.Config{node_id: "n1", version: "1.0.0"}
+    caps = Wardmast.NodeAgent.Protocol.hello(config, %{})["caps"]
+    synced = %{id: "n1", kind: :machine, caps: caps, status: :online}
 
-    refute Placement.credential_synced?(node, "codex")
-    refute Placement.credential_synced?(node, :codex)
-    assert Placement.credential_synced?(node, "claude")
+    assert Placement.credential_synced?(synced, "codex")
+    assert Placement.credential_synced?(synced, :codex)
+
+    # an agent from before SI9a says nothing, and gets no Codex run
+    older = %{synced | caps: Map.delete(caps, "credential_sync")}
+    refute Placement.credential_synced?(older, "codex")
+    refute Placement.credential_synced?(older, :codex)
+    assert Placement.credential_synced?(older, "claude")
   end
 end

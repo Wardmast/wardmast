@@ -136,6 +136,22 @@ defmodule Wardmast.Agents.Codex.AuthSync do
     end
   end
 
+  @doc """
+  Whether `a` and `b` (the bytes of two `auth.json` files) are usable logins of the same
+  account, by the identity `sync/2` compares: `tokens.account_id`, or the same
+  `OPENAI_API_KEY`. Tokens and stamps do not matter; bytes that are not a usable login match
+  nothing. A remote run's mirror takes a node's upload only for the account it already holds
+  (`Wardmast.Nodes.CredentialSync`).
+  """
+  @spec same_account?(binary(), binary()) :: boolean()
+  def same_account?(a, b) when is_binary(a) and is_binary(b) do
+    with {:ok, doc_a} <- decode(a), {:ok, doc_b} <- decode(b) do
+      same_identity?(doc_a, doc_b)
+    else
+      _ -> false
+    end
+  end
+
   # -- internals --------------------------------------------------------------
 
   defp reconcile(real, body, doc) do
@@ -150,13 +166,13 @@ defmodule Wardmast.Agents.Codex.AuthSync do
   # else must be the same account and strictly older, and the candidate not
   # dated in the future.
   defp adopt_if_trusted(real, body, doc, current) do
-    if (current == nil or same_account?(doc, current)) and not future?(doc) and
+    if (current == nil or same_identity?(doc, current)) and not future?(doc) and
          newer?(doc, current),
        do: adopt(real, body),
        else: superseded(real)
   end
 
-  defp same_account?(a, b) do
+  defp same_identity?(a, b) do
     case {identity(a), identity(b)} do
       {nil, _} -> false
       {id, id} -> true

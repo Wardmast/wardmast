@@ -69,6 +69,7 @@ defmodule Wardmast.NodeAgent.Run do
   alias Wardmast.NodeAgent.{
     Cgroups,
     Checkout,
+    CredentialWatch,
     Exec,
     ImageGC,
     ImagePull,
@@ -89,6 +90,9 @@ defmodule Wardmast.NodeAgent.Run do
   @frame_bytes 16 * 1024
   @window_bytes 256 * 1024
   @default_retention_ms 30 * 60_000
+  # SI9a: how long `terminate/2` waits on a last credential upload (inside the run
+  # supervisor's 5-s shutdown; past it the watch finishes it and removes the home itself).
+  @terminate_credential_ms 3_000
 
   defstruct [
     :spec,
@@ -106,6 +110,9 @@ defmodule Wardmast.NodeAgent.Run do
     :cp_timer,
     :cp_task,
     :checkout_result,
+    # SI9a: `:watching` while a `CredentialWatch` carries the login's rotations back,
+    # `:held` once the run is over and the watch has the config home (it removes it), else nil.
+    :credential,
     phase: :preparing,
     quiesce?: false,
     buffer: nil,
@@ -344,9 +351,13 @@ defmodule Wardmast.NodeAgent.Run do
 
   @impl true
   def terminate(_reason, state) do
-    # Whatever the way out, no container and no secret outlive the process.
+    # Whatever the way out, no container and no secret outlive the process, but a login
+    # whose last upload is pending: its watch keeps it on the tmpfs until it lands (SI9a).
+    # The rest is cleaned up before that upload, so a shutdown that cuts it short (the
+    # watch then finishes it and removes the home) leaves nothing else behind.
     if state.phase in [:preparing, :running], do: stop_container(state)
-    cleanup_all(state)
+    cleanup(state)
+    state |> final_credential(@terminate_credential_ms) |> remove_config_home()
     :ok
   end
 
@@ -379,7 +390,10 @@ defmodule Wardmast.NodeAgent.Run do
     else
       case open(state, prepared.argv) do
         {:ok, port} ->
-          state = %{state | port: port, phase: :running} |> schedule_checkpoint()
+          state =
+            %{state | port: port, phase: :running}
+            |> schedule_checkpoint()
+            |> watch_credential(prepared.credential)
 
           {:noreply,
            push(state, "run.ready", %{"run" => state.spec.run, "container" => state.spec.name})}
@@ -448,7 +462,14 @@ defmodule Wardmast.NodeAgent.Run do
              pod: pod,
              service_env: service_env
            }) do
-      {:ok, %{argv: argv, pod: pod, secrets_file: secrets_file, known: known}}
+      {:ok,
+       %{
+         argv: argv,
+         pod: pod,
+         secrets_file: secrets_file,
+         known: known,
+         credential: credential_watch(spec, credential_home)
+       }}
     else
       {:error, {_code, _detail}} = error ->
         # Anything partly made is removed: a refused run leaves no secret behind.
@@ -935,7 +956,10 @@ defmodule Wardmast.NodeAgent.Run do
       files =
         Map.new(spec.secret_files, fn {_name, %{content: bytes, link: link}} -> {link, bytes} end)
 
-      with :ok <- make_sessions_dir(host),
+      # SI9a: a re-open of the run (a nudge) may find the home an earlier open left with its
+      # watch, that one's last upload still pending: one last try, and it goes first.
+      with :ok <- release_credential_home(spec.run),
+           :ok <- make_sessions_dir(host),
            {:ok, home} <-
              Secrets.write_config_home(
                spec.run,
@@ -955,6 +979,58 @@ defmodule Wardmast.NodeAgent.Run do
     case File.mkdir_p(Path.join(config_host, "sessions")) do
       :ok -> :ok
       {:error, reason} -> {:error, {:run_dir, reason}}
+    end
+  end
+
+  defp release_credential_home(run) do
+    case CredentialWatch.release(run) do
+      :ok -> :ok
+      {:error, :busy} -> {:error, :credential_home_busy}
+    end
+  end
+
+  # SI9a: a config home on the tmpfs whose files include a login a run rotates (Codex's
+  # `auth.json`) is watched; the watch compares the live file with the bytes delivered here.
+  defp credential_watch(_spec, nil), do: nil
+
+  defp credential_watch(spec, _home) do
+    Enum.find_value(spec.secret_files, fn {_name, %{content: bytes, link: link}} ->
+      if provider = CredentialWatch.provider_of(link),
+        do: %{provider: provider, delivered: CredentialWatch.digest(bytes)}
+    end)
+  end
+
+  # Once the container runs: the CLI rotates its login in the live copy, and the watch
+  # carries each rotation back (`final_credential/2` makes the last upload at the end).
+  defp watch_credential(state, nil), do: state
+
+  defp watch_credential(state, %{provider: provider, delivered: delivered}) do
+    renamed = [
+      credential_interval_ms: :interval_ms,
+      credential_backoff: :backoff,
+      credential_give_up_ms: :give_up_ms
+    ]
+
+    opts =
+      [
+        runtime_dir: runtime_dir(state.opts),
+        provider: provider,
+        delivered: delivered,
+        config: run_config(state)
+      ] ++
+        for({from, to} <- renamed, Keyword.has_key?(state.opts, from), do: {to, state.opts[from]})
+
+    case CredentialWatch.start(state.spec.run, opts) do
+      {:ok, _pid} ->
+        %{state | credential: :watching}
+
+      {:error, reason} ->
+        Logger.warning(
+          "node agent: run #{state.spec.run}'s #{provider} login is not watched: " <>
+            inspect(reason, limit: 5)
+        )
+
+        state
     end
   end
 
@@ -1117,9 +1193,12 @@ defmodule Wardmast.NodeAgent.Run do
   # ---- exit --------------------------------------------------------------------------
 
   # RW12: the container is gone because the primary no longer knows the run. Its work
-  # is kept on this node, not uploaded: nothing on the primary would accept it.
+  # is kept on this node, not uploaded: nothing on the primary would accept it. The login's
+  # last rotation is the exception (SI9a): its grant outlives the run, so it goes up first,
+  # and what cannot land waits with its watch on the tmpfs, never in `Retained`.
   defp finish(%{quiesce?: true} = state, _status) do
     stop_container(state)
+    state = final_credential(state)
     cleanup_all(state)
     retain(state)
   end
@@ -1127,8 +1206,11 @@ defmodule Wardmast.NodeAgent.Run do
   defp finish(state, status) do
     oom? = oom?(state)
     stop_container(state)
-    # The config home (a Codex run's login) goes after the final upload, not with the
-    # rest: the credential's carry-back (SI9) is ordered between the two.
+    # SI9a: the login's last rotation first (the container is gone, so the file is final):
+    # before the cleanup, the final checkout and the `exit` report, so the primary's mirror
+    # has it by the time a re-open's spec is built from it. A watched config home goes
+    # with its watch, as soon as nothing is left to send; any other goes here.
+    state = final_credential(state)
     cleanup(state)
     state = final_checkout(state)
     remove_config_home(state)
@@ -1224,17 +1306,39 @@ defmodule Wardmast.NodeAgent.Run do
     :ok
   end
 
-  # `cleanup/1` and the config home too: for every end that has no upload still to make.
-  # (A quiesced run's login is not carried back yet: SI9a uploads it before this.)
+  # `cleanup/1` and the config home too: for every end that has no upload still to make
+  # (`final_credential/2` comes first wherever the container ran).
   defp cleanup_all(state) do
     cleanup(state)
     remove_config_home(state)
   end
 
-  # SI8: recursive, following no link (`Secrets.remove_config_home/2`); idempotent.
+  # SI8: recursive, following no link (`Secrets.remove_config_home/2`); idempotent. A home
+  # whose login's last upload is pending is its watch's to remove (SI9a).
+  defp remove_config_home(%{credential: :held}), do: :ok
+
   defp remove_config_home(state) do
     Secrets.remove_config_home(runtime_dir(state.opts), state.spec.run)
   end
+
+  # SI9a: the watch makes the last upload now and takes the config home: `:done`, it has
+  # removed it; `:pending` (not landed, or no answer in time), it keeps it on the tmpfs,
+  # retries, and removes it when done; `:none` (no watch), the home is still the run's.
+  defp final_credential(state, timeout \\ nil)
+
+  defp final_credential(%{credential: :watching} = state, timeout) do
+    result =
+      if timeout,
+        do: CredentialWatch.finish(state.spec.run, timeout),
+        else: CredentialWatch.finish(state.spec.run)
+
+    case result do
+      :pending -> %{state | credential: :held}
+      _done_or_none -> %{state | credential: nil}
+    end
+  end
+
+  defp final_credential(state, _timeout), do: state
 
   defp release_bridges(%{spec: %{bridges: [_ | _], run: run}, opts: opts}) do
     case Keyword.get(opts, :bridges_release_fun) do

@@ -5,7 +5,8 @@ defmodule Wardmast.Nodes.CredentialSyncTest do
   file the primary owns, and handed to the unchanged `AuthSync.sync/2` against the
   operator's real login, whose trust rules stay the boundary; while the run's Worker lives
   its mirror (the run's copy on the primary, which a re-open's spec is built from) takes the
-  bytes too.
+  bytes too, but only a login `sync/2` adopted or the source already holds (bd-ahodw3), and
+  only of the account the mirror already holds (SI9a).
   """
   use ExUnit.Case, async: true
 
@@ -133,6 +134,45 @@ defmodule Wardmast.Nodes.CredentialSyncTest do
       assert File.ls!(elsewhere) == ["auth.json"]
     end
 
+    test "a mirror that holds no login is not given one by a node (SI9a)", ctx do
+      rotated = auth("rt-1", ago(5))
+
+      File.write!(ctx.mirror, "not a login")
+      assert {:ok, :adopted} = accept(ctx.live, rotated, ctx)
+      assert File.read!(ctx.mirror) == "not a login"
+
+      File.rm!(ctx.mirror)
+      assert {:ok, :unchanged} = accept(ctx.live, rotated, ctx)
+      refute File.exists?(ctx.mirror)
+      assert File.ls!(Path.dirname(ctx.mirror)) == []
+    end
+
+    # `:adopted` and `:unchanged` speak for the source, not for the mirror: a source the
+    # operator has since logged in to another account with, or one that is not a login at
+    # all, takes another account's login. The run's mirror does not.
+    test "a login of another account stays out of the mirror even when the source takes it (SI9a)",
+         ctx do
+      # the operator logged in to another account during the run
+      File.write!(ctx.source, auth("rt-b0", ago(60), "other-acct"))
+      other = auth("rt-b1", ago(5), "other-acct")
+
+      assert {:ok, :adopted} = accept(ctx.live, other, ctx)
+      assert File.read!(ctx.source) == other
+      assert File.read!(ctx.mirror) == ctx.seeded
+
+      assert {:ok, :unchanged} = accept(ctx.live, other, ctx)
+      assert File.read!(ctx.mirror) == ctx.seeded
+
+      # a source that is not a login adopts any account's
+      File.write!(ctx.source, "not a login")
+      forged = auth("rt-b2", ago(1), "other-acct")
+
+      assert {:ok, :adopted} = accept(ctx.live, forged, ctx)
+      assert File.read!(ctx.source) == forged
+      assert File.read!(ctx.mirror) == ctx.seeded
+      assert File.ls!(Path.dirname(ctx.mirror)) == ["auth.json"]
+    end
+
     test "a grant whose owner has died is treated as an orphan's: the mirror is left alone",
          ctx do
       ref = Process.monitor(ctx.live.owner)
@@ -164,25 +204,31 @@ defmodule Wardmast.Nodes.CredentialSyncTest do
   # The trust rules are `AuthSync`'s, unchanged (`Wardmast.Agents.Codex.AuthSyncTest`): an
   # upload is untrusted input to the operator's real login.
   describe "AuthSync's trust rules decide" do
+    # A superseded upload stays out of the live run's mirror too (bd-ahodw3), whatever
+    # superseded it: older, another account's, dated in the future, or the operator logged
+    # out (above).
     test "an older login than the source is superseded", ctx do
       newer = auth("rt-2", ago(60))
       File.write!(ctx.source, newer)
 
-      assert {:ok, :superseded} = accept(ctx.orphan, auth("rt-1", ago(600)), ctx)
+      assert {:ok, :superseded} = accept(ctx.live, auth("rt-1", ago(600)), ctx)
       assert File.read!(ctx.source) == newer
+      assert File.read!(ctx.mirror) == ctx.seeded
     end
 
     test "another account's login is superseded", ctx do
       assert {:ok, :superseded} = accept(ctx.live, auth("rt-x", ago(5), "other-acct"), ctx)
       assert File.read!(ctx.source) == ctx.seeded
       assert File.read!(ctx.mirror) == ctx.seeded
+      assert staged_files(ctx) == []
     end
 
     test "a stamp far in the future is superseded", ctx do
       future = DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.to_iso8601()
 
-      assert {:ok, :superseded} = accept(ctx.orphan, auth("rt-1", future), ctx)
+      assert {:ok, :superseded} = accept(ctx.live, auth("rt-1", future), ctx)
       assert File.read!(ctx.source) == ctx.seeded
+      assert File.read!(ctx.mirror) == ctx.seeded
     end
 
     test "bytes that are not a login are invalid, and change nothing", ctx do
