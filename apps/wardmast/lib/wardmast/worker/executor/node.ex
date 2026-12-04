@@ -22,7 +22,10 @@ defmodule Wardmast.Worker.Executor.Node do
   `prepare/3` takes `checkout: %{home, branch, base, seeded_paths}` (RW11): the
   primary's context for the run, which authorizes the seed and checkout
   endpoints (`Wardmast.Nodes.Checkout`). The spec's own `checkout` block tells the
-  agent to seed and upload.
+  agent to seed and upload. It also takes `credential: %{provider, source, mirror}`
+  (SI9, `Wardmast.Worker.ContainerSpawn.credential_grant/1`): the run's credential
+  grant, which authorizes its Codex carry-back past the run's end
+  (`Wardmast.Nodes.Session.credential_grant/3`).
 
   ## Stop is asynchronous
 
@@ -48,7 +51,7 @@ defmodule Wardmast.Worker.Executor.Node do
              run,
              run_spec,
              owner,
-             Keyword.take(opts, [:prepare_timeout_ms, :checkout])
+             Keyword.take(opts, [:prepare_timeout_ms, :checkout, :credential])
            ) do
       {:ok, %{handle: handle, node_id: node_id, run: run, session: pid}}
     end

@@ -682,7 +682,8 @@ defmodule Wardmast.Worker.ClaudeSession do
              {:ok, prepared} <-
                Wardmast.Worker.Executor.Node.prepare(remote.node, spec,
                  owner: owner,
-                 checkout: ContainerSpawn.checkout_context(remote.request, spec)
+                 checkout: ContainerSpawn.checkout_context(remote.request, spec),
+                 credential: ContainerSpawn.credential_grant(remote.request)
                ),
              {:ok, handle} <- Wardmast.Worker.Executor.Node.open(prepared) do
           {:ok, handle}

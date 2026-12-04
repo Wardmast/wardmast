@@ -7,8 +7,14 @@ defmodule Wardmast.Worker.ContainerSpawnRemoteCodexTest do
   spec's `secret_files` against a `"tmpfs": true` `config_dir`. The login must appear nowhere
   but there: not in the spec's env or secrets, not in a log.
 
+  SI9 (§21.3.3, the primary side of the carry-back): the mirror is the run's copy on the
+  primary. A re-open syncs it into the operator's login and pulls a newer login back into it
+  before the spec is built, so the spec carries the mirror as it is then; a teardown syncs a
+  remote run's mirror as it does a local run's copy; `AuthSync.Reaper` syncs it when the
+  owner dies; and the run is assigned with its credential grant.
+
   Placement does not send Codex to a node yet (no node advertises
-  `caps.credential_sync` until the carry-back lands): the last test pins that.
+  `caps.credential_sync` until the agent side, SI9a, lands): the last test pins that.
   """
   use Wardmast.DataCase, async: false
 
@@ -320,6 +326,156 @@ defmodule Wardmast.Worker.ContainerSpawnRemoteCodexTest do
     assert :ok = Run.cancel("run-si8-1", "test")
     assert_receive {:run_push, "run-si8-1", "exit", _}, 5_000
     refute File.exists?(Secrets.config_home(rt, "run-si8-1"))
+  end
+
+  describe "SI9: the mirror is the run's copy on the primary" do
+    # The same login, refreshed at `stamp` (the seeded copy says 2026-10-01).
+    defp auth_at(refresh, stamp) do
+      refresh |> auth() |> Jason.decode!() |> Map.put("last_refresh", stamp) |> Jason.encode!()
+    end
+
+    defp login_in(spec) do
+      Enum.find_value(spec["secret_files"], fn
+        {_name, %{"link" => "auth.json", "content" => content}} -> Base.decode64!(content)
+        _ -> nil
+      end)
+    end
+
+    defp source(ctx), do: Path.join(ctx.source_home, "auth.json")
+    defp mirror(request), do: Path.join(request.config_dir, "auth.json")
+
+    test "a re-open syncs the mirror into the operator's login, then carries it", ctx do
+      {:ok, request} = ContainerSpawn.prepare_remote(ctx.opts)
+      # what a node's carry-back left in the mirror
+      rotated = auth_at("rt-SI9-node", "2026-10-02T00:00:00Z")
+      File.write!(mirror(request), rotated)
+
+      wire = wire_spec!(ctx, request)
+
+      assert File.read!(source(ctx)) == rotated
+      assert login_in(wire) == rotated
+    end
+
+    test "a re-open pulls a newer login a sibling rotated into the mirror, and carries that",
+         ctx do
+      {:ok, request} = ContainerSpawn.prepare_remote(ctx.opts)
+      sibling = auth_at("rt-SI9-sibling", "2026-10-03T00:00:00Z")
+      File.write!(source(ctx), sibling)
+
+      wire = wire_spec!(ctx, request)
+
+      assert File.read!(mirror(request)) == sibling
+      assert login_in(wire) == sibling
+      refute Jason.encode!(wire) =~ @refresh
+    end
+
+    test "teardown of a remote run syncs its mirror into the operator's login", ctx do
+      {:ok, request} = ContainerSpawn.prepare_remote(ctx.opts)
+      rotated = auth_at("rt-SI9-final", "2026-10-02T00:00:00Z")
+      File.write!(mirror(request), rotated)
+
+      port_args = %{
+        argv: [ContainerSpawn.provider_path("codex"), "exec", "the prompt"],
+        cd: ctx.clone,
+        env: [],
+        remote: %{node: ctx.opts[:node], request: request, run_id: "run-si9", prepared: nil}
+      }
+
+      assert :ok = ContainerSpawn.teardown(port_args)
+      assert File.read!(source(ctx)) == rotated
+    end
+
+    test "AuthSync.Reaper syncs the mirror when the run's owner dies", ctx do
+      owner = spawn(fn -> Process.sleep(:infinity) end)
+      {:ok, request} = ContainerSpawn.prepare_remote(Keyword.put(ctx.opts, :owner, owner))
+      rotated = auth_at("rt-SI9-reaped", "2026-10-02T00:00:00Z")
+      File.write!(mirror(request), rotated)
+
+      ref = Process.monitor(owner)
+      Process.exit(owner, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^owner, :killed}
+      # the reaper handles its own DOWN; a call after it is ordered behind it
+      _ = :sys.get_state(Wardmast.Agents.Codex.AuthSync.Reaper)
+
+      assert File.read!(source(ctx)) == rotated
+    end
+
+    test "the grant a run asks its node's session for: the login and the mirror", ctx do
+      {:ok, request} = ContainerSpawn.prepare_remote(ctx.opts)
+
+      assert ContainerSpawn.credential_grant(request) == %{
+               provider: "codex",
+               source: source(ctx),
+               mirror: mirror(request)
+             }
+
+      {:ok, claude} = ContainerSpawn.prepare_remote(Keyword.put(ctx.opts, :provider, "claude"))
+      assert ContainerSpawn.credential_grant(claude) == nil
+
+      File.rm!(source(ctx))
+      {:ok, keyless} = ContainerSpawn.prepare_remote(ctx.opts)
+      assert ContainerSpawn.credential_grant(keyless) == nil
+    end
+
+    # The production re-open path (`ClaudeSession.place_reopen/2` -> `place_remote`) against a
+    # real node session: the spec the node is assigned carries the pulled mirror, and the
+    # session holds the run's credential grant from the assign on.
+    test "a re-open placed on a node: the spec carries the mirror, the grant is made", ctx do
+      alias Wardmast.Nodes
+      alias Wardmast.Nodes.{Registry, Session}
+      alias Wardmast.Worker.ClaudeSession
+
+      put_env!(:node_primary_version, "1.2.3")
+      {:ok, %{token: token}} = Nodes.mint_join_token([name: "si9-node"], "operator:test")
+      {:ok, %{node: enrolled}} = Nodes.redeem_join_token(token)
+
+      on_exit(fn ->
+        for {pid, _} <- Registry.list(),
+            do: Wardmast.ProcessTeardown.stop_child(Wardmast.Nodes.SessionSupervisor, pid)
+      end)
+
+      {:ok, %{pid: session}} =
+        Registry.attach(
+          enrolled,
+          self(),
+          %{
+            "agent_version" => "1.2.3",
+            "proto" => 1,
+            "arch" => "x86_64",
+            "caps" => %{"backend" => "podman"},
+            "capacity" => %{"cpus" => 8, "mem_total" => 16_000_000_000, "suggestion" => 4},
+            "runs" => []
+          },
+          tick_ms: :infinity
+        )
+
+      node = %{id: enrolled.id, name: enrolled.name, kind: "machine", caps: %{"image" => "registry"}}
+      {:ok, request} = ContainerSpawn.prepare_remote(Keyword.put(ctx.opts, :node, node))
+      sibling = auth_at("rt-SI9-sibling", "2026-10-03T00:00:00Z")
+      File.write!(source(ctx), sibling)
+
+      run = Ecto.UUID.generate()
+
+      port_args = %{
+        argv: [ContainerSpawn.provider_path("codex"), "exec", "the prompt"],
+        cd: ctx.clone,
+        env: ContainerSpawn.apply_env([], request),
+        remote: %{node: node, request: request, run_id: run, prepared: nil}
+      }
+
+      owner = self()
+      task = Task.async(fn -> ClaudeSession.place_reopen(port_args, owner) end)
+      assert_receive {:node_session, {:push, "assign", %{"run" => ^run, "spec" => spec}}}, 10_000
+      Session.node_event(session, "run.ready", %{"run" => run})
+      assert {:ok, %{remote: %{prepared: {:remote, _}}}} = Task.await(task, 10_000)
+
+      assert login_in(spec) == sibling
+
+      assert {:ok, grant} = Session.credential_grant(session, run, "codex")
+      assert grant.source == source(ctx)
+      assert grant.mirror == mirror(request)
+      assert grant.owner == owner
+    end
   end
 
   test "placement still keeps Codex off a machine node: nothing advertises credential_sync" do
