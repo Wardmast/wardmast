@@ -81,6 +81,27 @@ defmodule WardmastWeb.Api.NodeJSON do
     }
   end
 
+  @prepush_window_days 7
+
+  @doc """
+  The pre-push gate's coverage by node over the last #{@prepush_window_days} days
+  (`Wardmast.Workers.PrepushSteps.coverage/1`), read once for a listing.
+  """
+  def prepush_coverage do
+    DateTime.utc_now()
+    |> DateTime.add(-@prepush_window_days * 86_400)
+    |> Wardmast.Workers.PrepushSteps.coverage()
+  end
+
+  @doc """
+  One node's `prepush_checks` row (bd-1yxerr): of the `runs` placed on it in the window that
+  recorded gate steps, `unrun` had a step the node could not run (the gate failed open).
+  """
+  def prepush_checks(coverage, node_id) do
+    counts = Map.get(coverage, node_id, %{runs: 0, unrun: 0})
+    Map.put(counts, :window_days, @prepush_window_days)
+  end
+
   @doc "The `local` (primary) row, in the same shape as a node."
   def local(%{} = row), do: overview(row)
 

@@ -8,6 +8,8 @@ defmodule Wardmast.Workers.PrepushSteps do
   feed `arb worker show` / `worker_show`.
   """
 
+  import Ecto.Query, only: [from: 2]
+
   require Ash.Query
   require Logger
 
@@ -119,6 +121,44 @@ defmodule Wardmast.Workers.PrepushSteps do
   rescue
     _ -> []
   end
+
+  @doc """
+  How well the gate's checks covered the runs that recorded steps since `since`, per node
+  (bd-1yxerr): `%{node_id | nil => %{runs: n, unrun: m}}`, `nil` being the primary. `runs`
+  counts runs with at least one recorded step; `unrun` those where at least one step could
+  not be run (`:error`, the gate failed open) or was skipped for the environment
+  (`skipped: infra`). A node whose backend cannot execute the recipe (the Kubernetes
+  controller has no `exec`) shows `unrun == runs`, which `arb server doctor` turns into a
+  line, so the fail-open is visible without reading the journal.
+  """
+  @spec coverage(DateTime.t()) :: %{
+          optional(String.t() | nil) => %{runs: non_neg_integer(), unrun: non_neg_integer()}
+        }
+  def coverage(%DateTime{} = since) do
+    rows =
+      Wardmast.Repo.all(
+        from(s in "worker_prepush_steps",
+          join: r in "worker_runs",
+          on: r.id == s.run_id,
+          where: s.occurred_at >= type(^since, :utc_datetime_usec),
+          select: {r.node_id, s.run_id, s.status, fragment("substr(?, 1, 14)", s.output)}
+        )
+      )
+
+    rows
+    |> Enum.group_by(fn {node, _run, _status, _head} -> node end)
+    |> Map.new(fn {node, steps} ->
+      by_run = Enum.group_by(steps, fn {_node, run, _status, _head} -> run end)
+      unrun = Enum.count(by_run, fn {_run, rows} -> Enum.any?(rows, &unrun_step?/1) end)
+      {node, %{runs: map_size(by_run), unrun: unrun}}
+    end)
+  rescue
+    _ -> %{}
+  end
+
+  defp unrun_step?({_node, _run, "error", _head}), do: true
+  defp unrun_step?({_node, _run, "skipped", "skipped: infra"}), do: true
+  defp unrun_step?(_), do: false
 
   @doc "A step row as the JSON-ready map `arb worker show` / `worker_show` render."
   @spec to_map(PrepushStep.t()) :: map()

@@ -934,6 +934,32 @@ Four layers, cheapest first:
 3. **The sweeper**, on `hello_ok` and every 60 s: pods with this install's and this node's labels whose run is **not** in the primary's `live_set` (bd-bw8a0m §10.6) are quiesced (SIGTERM path, so the snapshotter uploads a *salvage* checkpoint if the primary will take it) and deleted; terminated pods are deleted once their outcome is acked (`retain_failed_s`, default 300, `0` for succeeded: a retained pod keeps its `emptyDir` and kubelet log for `kubectl describe`/`logs`). The sweeper **never deletes a pod without all three labels** (RBAC cannot scope `delete` by label, which is the main reason the namespace is dedicated, §7), and never its own pod.
 4. **Primary-gated:** like bd-bw8a0m, `reap` only arrives when `SingleInstance.primary?/1` is true.
 
+#### 3.7 Pre-push checks on cluster runs (bd-1yxerr)
+
+**Status: the checks do not run for a cluster-placed run, and that stays so until an operator rules on the design below.** The commit gate (`Wardmast.Worker.PrepushCheck`) runs the repo's `pre_push_checks` through `exec{run, id, command, timeout_s}` (§9, "Exec in a run's container", bd-9rrrgk). `Backend.Podman` implements it, by rebuilding a container from the options the run's container was built with. `Backend.K8s` does not implement `exec/4`, and its `hello` does not advertise `caps["exec"]`, so `Session.exec/5` answers `{:error, :unsupported}` and every step of every cluster run records *the check could not be run* (step status `error`). The gate fails open (an unrunnable check must not strand work), so lint and test mistakes on cluster runs surface only in CI. Measured on 2026-12-04 (read-only, `worker_prepush_steps` joined to `worker_runs`, since 2026-12-01): 53 of the 59 runs placed on the `mesaana` cluster had at least one such step; 0 of 73 local runs did.
+
+**What was decided here.**
+
+* **`pods/exec` is not added.** §7 lists it as deliberately absent from the controller's Role, and no operator ruling to add it exists. The cluster backend stays without `exec`.
+* **The gap is visible, not silent.** `GET /api/nodes` carries `prepush_checks{window_days, runs, unrun}` per node (the last 7 days; `Wardmast.Workers.PrepushSteps.coverage/1`: `runs` = runs that recorded gate steps, `unrun` = those with a step that could not be run or was skipped as `infra`). `arb server doctor` warns `node <name>: pre-push checks` when `unrun > 0`. The step's own output says the node offers no exec instead of printing a bare atom.
+* **Not built, and why it is a design question rather than a patch.** The agent pod's `work` `emptyDir` dies with the pod (§10: the final checkpoint leaves *before* the pod does), and the primary holds only the ingested, path-filtered checkout (no `deps/`, no `_build/`). A check has to run somewhere else.
+
+**Proposed design, for an operator ruling (not implemented).** The controller creates a short-lived *check pod* for `exec`, with no `pods/exec`:
+
+| Question | Proposal |
+|---|---|
+| Image and deps | The run's own digest-pinned image. The `seed` init container installs the image's seed layer for the checkout's lockfile (SI5), as for a run, so `deps/` and `_build/` come from the image, not from the dead pod. A branch that changed `mix.lock` falls back as it does for a run: offline, which the gate already records as `infra`. |
+| Workspace | Not the dead pod's volume (it does not outlive the pod). A new `seed` source: the run's final ingested checkout, served by the controller as a bundle keyed by the check's own id, so it is the exact tree the push would carry. |
+| Secrets | None. No boot-nonce secrets redemption, no bridges, no snapshotter, no test-service sidecars. Network as the worker pod: none (`dnsPolicy: None`, the egress policy of §9), and the proxy variables dropped as `Exec` does (`GateEnv`). |
+| Command and result | The main container is `sh -c <command>` under `tini`, same hardening as the worker (§8). Output comes from the existing `pods/log` follower, the status from `containerStatuses` (`PodState`), both already permitted. Output is bounded to its tail as `NodeAgent.Exec` does. The pod is deleted when done; `activeDeadlineSeconds` is the step's `timeout_s` plus the grace. |
+| Quota and capacity | It is a pod like any other: it counts against the namespace `ResourceQuota` and `max_concurrent` while it exists, with the run's own requests and limits (or a configured smaller `check` size). A refused or `Pending` check is an `exec` error, which the gate records and fails open on, never a wait. |
+| Admission | Same `create pods` grant, same `restricted` Pod Security and `ValidatingAdmissionPolicy`; the policy's expressions need to accept the check pod's labels (`wardmast.dev/role: check`) and its missing `snapshotter`. |
+| Protocol | `caps["exec"]` advertised by the cluster `hello`; no change to `exec`/`exec.result`. |
+
+The decisions an operator has to make before this is built: the check pod's size and whether it counts against `max_concurrent`; whether the checkout bundle for a check may be served from the quarantined ingest (it passed the primary-side filter, so it is the same tree CI would get); and whether seed-layer deps are enough for the repos placed on a cluster (a repo whose checks need network stays `infra`). Until then, a cluster run's author is told by the doctor line above, and CI is the check.
+
+**Acceptance as of this change.** *Pre-push checks run for a cluster-placed run* is **not met** (the decision above is that they do not, for now). *No `pods/exec` permission is added* is met. *A failing check on a cluster run bounces the run back* is not applicable: no check runs there, and the existing local path is covered by `prepush_check_gate_test.exs`. *Runs where the checks could not be run are countable or visible* is met (`prepush_checks` on `GET /api/nodes`, the doctor line).
+
 ### 4. Capacity and configuration
 
 #### 4.1 Where it lives: ConfigMap `wardmast-controller-config`

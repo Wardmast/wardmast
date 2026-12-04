@@ -3162,6 +3162,44 @@ defmodule WardmastCli.Cmd.DoctorTest do
       refute Enum.any?(nodes_results(), &(&1.name == "cluster k3s: shared kernel"))
     end
 
+    test "a node whose runs had pre-push checks that could not be run is called out (bd-1yxerr)" do
+      stub_nodes(
+        nodes_resp(%{
+          "nodes" => [
+            cluster_row(%{
+              "prepush_checks" => %{"window_days" => 7, "runs" => 59, "unrun" => 53}
+            })
+          ],
+          "public_url" => @url
+        })
+      )
+
+      assert %{status: :warn, detail: detail, hint: hint} =
+               named(nodes_results(), "node k3s: pre-push checks")
+
+      assert detail =~ "53 of 59"
+      assert detail =~ "7 days"
+      assert detail =~ "fails open"
+      assert hint =~ "arb worker show"
+    end
+
+    test "no pre-push line when every checked run was checked, or none ran (bd-1yxerr)" do
+      for counts <- [
+            %{"window_days" => 7, "runs" => 4, "unrun" => 0},
+            %{"window_days" => 7, "runs" => 0, "unrun" => 0},
+            nil
+          ] do
+        stub_nodes(
+          nodes_resp(%{
+            "nodes" => [cluster_row(%{"prepush_checks" => counts})],
+            "public_url" => @url
+          })
+        )
+
+        refute Enum.any?(nodes_results(), &(&1.name == "node k3s: pre-push checks"))
+      end
+    end
+
     test "a cluster node that has reported no readiness yet says so" do
       stub_nodes(
         nodes_resp(%{"nodes" => [cluster_row(%{"readiness" => []})], "public_url" => @url})

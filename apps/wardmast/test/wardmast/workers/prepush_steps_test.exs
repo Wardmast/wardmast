@@ -118,4 +118,65 @@ defmodule Wardmast.Workers.PrepushStepsTest do
       assert tests.log_path =~ run_id
     end
   end
+
+  describe "coverage/1 (bd-1yxerr)" do
+    alias Wardmast.Workers.Run
+
+    defp run!(node_id) do
+      Ash.create!(Run, %{
+        task_id: "bd-#{System.unique_integer([:positive])}",
+        repo: "app",
+        kind: :implement,
+        provider: "claude",
+        state: :finished,
+        node_id: node_id,
+        started_at: DateTime.utc_now()
+      })
+    end
+
+    test "counts, per node, the runs whose checks ran and the runs where one could not be run" do
+      node_a = Ash.UUID.generate()
+      node_b = Ash.UUID.generate()
+
+      unsupported =
+        result("format", :error, %{
+          exit_status: nil,
+          output: "the check could not be run: {:error, :unsupported}"
+        })
+
+      infra = result("tests", :skipped, %{exit_status: nil, output: "skipped: infra (deps)"})
+
+      # a cluster run whose every step could not be run
+      a1 = run!(node_a)
+      PrepushSteps.record(a1.id, a1.task_id, 1, [unsupported, unsupported])
+      # a cluster run that was checked (one gate pass red, one green)
+      a2 = run!(node_a)
+      PrepushSteps.record(a2.id, a2.task_id, 1, [result("format", :failed)])
+      PrepushSteps.record(a2.id, a2.task_id, 2, [result("format", :passed)])
+      # a run on another node skipped for infra
+      b1 = run!(node_b)
+      PrepushSteps.record(b1.id, b1.task_id, 1, [infra])
+      # a local run, checked
+      l1 = run!(nil)
+      PrepushSteps.record(l1.id, l1.task_id, 1, [result("format", :passed)])
+      # a run that recorded no steps counts nowhere
+      _none = run!(node_a)
+
+      since = DateTime.add(DateTime.utc_now(), -3600)
+
+      assert PrepushSteps.coverage(since) == %{
+               node_a => %{runs: 2, unrun: 1},
+               node_b => %{runs: 1, unrun: 1},
+               nil => %{runs: 1, unrun: 0}
+             }
+    end
+
+    test "steps recorded before `since` are not counted" do
+      node = Ash.UUID.generate()
+      r = run!(node)
+      PrepushSteps.record(r.id, r.task_id, 1, [result("format", :error, %{exit_status: nil})])
+
+      assert PrepushSteps.coverage(DateTime.add(DateTime.utc_now(), 3600)) == %{}
+    end
+  end
 end

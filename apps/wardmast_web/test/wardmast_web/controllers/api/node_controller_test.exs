@@ -131,6 +131,44 @@ defmodule WardmastWeb.Api.NodeControllerTest do
       assert hd(body["nodes"])["credential_prefix"]
     end
 
+    test "GET /api/nodes says how many recent runs on each node had pre-push checks that could not be run (bd-1yxerr)" do
+      node = enroll!("kube")
+      idle = enroll!("idle")
+
+      run =
+        Ash.create!(Wardmast.Workers.Run, %{
+          task_id: "bd-pp1",
+          repo: "app",
+          kind: :implement,
+          provider: "claude",
+          state: :finished,
+          node_id: node.id,
+          started_at: DateTime.utc_now()
+        })
+
+      Wardmast.Workers.PrepushSteps.record(run.id, run.task_id, 1, [
+        %{
+          name: "format",
+          cmd: "mix format",
+          scope: :all,
+          status: :error,
+          exit_status: nil,
+          duration_ms: 0,
+          output: "the check could not be run: {:error, :unsupported}",
+          reason: nil
+        }
+      ])
+
+      body = json_response(get(operator_conn(), "/api/nodes"), 200)
+      by_name = Map.new(body["nodes"], &{&1["name"], &1})
+
+      assert %{"window_days" => 7, "runs" => 1, "unrun" => 1} =
+               by_name["kube"]["prepush_checks"]
+
+      assert %{"runs" => 0, "unrun" => 0} = by_name["idle"]["prepush_checks"]
+      assert idle.id == by_name["idle"]["id"]
+    end
+
     test "GET /api/nodes reports the remote placements in flight and those past the timeout" do
       body = json_response(get(operator_conn(), "/api/nodes"), 200)
       assert %{"timeout_ms" => ms, "in_flight" => [], "stuck" => []} = body["placements"]

@@ -341,6 +341,14 @@ defmodule Wardmast.Worker.PrepushCheck do
 
   # coreutils `timeout`: 124 = the command timed out, 137 = it needed the
   # SIGKILL; 126/127 = `sh` could not exec the command itself.
+  # bd-1yxerr: the Kubernetes controller has no `exec` (no pods/exec by design), so every step
+  # of a cluster run lands here. Say so, rather than a bare atom.
+  defp classify({:error, :unsupported}, _worktree),
+    do:
+      {:error, :unsupported,
+       "the check could not be run: the run's node does not offer exec " <>
+         "(a Kubernetes controller has none), so the gate failed open; CI is the only check"}
+
   defp classify({:error, reason}, _worktree),
     do: {:error, reason, "the check could not be run: " <> inspect(reason, limit: 10)}
 

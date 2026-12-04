@@ -198,6 +198,27 @@ defmodule Wardmast.Worker.PrepushCheckTest do
     end
   end
 
+  describe "an executor that cannot run the recipe (bd-1yxerr)" do
+    @describetag :tmp_dir
+
+    test "the step says the node offers no exec, and the gate fails open", %{tmp_dir: dir} do
+      spec = %{
+        steps: [
+          %{name: "format", cmd: "mix format --check-formatted", timeout_s: 30, scope: :all}
+        ],
+        timeout_seconds: 60,
+        on_timeout: :proceed
+      }
+
+      assert %{result: {:error, _}, steps: [step]} =
+               PrepushCheck.run_steps(spec, dir, exec: fn _cmd, _s -> {:error, :unsupported} end)
+
+      assert step.status == :error
+      assert step.output =~ "could not be run"
+      assert step.output =~ "does not offer exec"
+    end
+  end
+
   describe "ExUnit failure digest" do
     defp exunit_output(noise_bytes) do
       """

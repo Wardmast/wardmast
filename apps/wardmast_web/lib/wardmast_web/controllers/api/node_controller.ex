@@ -181,9 +181,15 @@ defmodule WardmastWeb.Api.NodeController do
     overview = Overview.build()
     rows = Map.new(overview.nodes, &{&1.id, &1})
     url = Settings.nodes_public_url()
+    coverage = NodeJSON.prepush_coverage()
 
     json(conn, %{
-      nodes: Enum.map(Nodes.list_nodes(), &NodeJSON.node(&1, Map.fetch!(rows, &1.id))),
+      nodes:
+        Enum.map(Nodes.list_nodes(), fn node ->
+          node
+          |> NodeJSON.node(Map.fetch!(rows, node.id))
+          |> Map.put(:prepush_checks, NodeJSON.prepush_checks(coverage, node.id))
+        end),
       local: NodeJSON.local(overview.local),
       total: overview.total,
       remote_execution: overview.remote_execution?,
