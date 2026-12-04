@@ -107,15 +107,15 @@ defmodule Wardmast.Nodes.CredentialSyncTest do
       assert File.read!(ctx.source) == ctx.seeded
     end
 
-    test "with the operator logged out (no source), the source is not recreated, but the " <>
-           "mirror keeps the run's rotation for its re-open",
+    test "with the operator logged out (no source), the source is not recreated, and the " <>
+           "superseded upload stays out of the mirror",
          ctx do
       File.rm!(ctx.source)
       rotated = auth("rt-1", ago(5))
 
       assert {:ok, :superseded} = accept(ctx.live, rotated, ctx)
       refute File.exists?(ctx.source)
-      assert File.read!(ctx.mirror) == rotated
+      assert File.read!(ctx.mirror) == ctx.seeded
     end
 
     test "a mirror directory swapped for a link is not written through", ctx do
@@ -175,6 +175,7 @@ defmodule Wardmast.Nodes.CredentialSyncTest do
     test "another account's login is superseded", ctx do
       assert {:ok, :superseded} = accept(ctx.live, auth("rt-x", ago(5), "other-acct"), ctx)
       assert File.read!(ctx.source) == ctx.seeded
+      assert File.read!(ctx.mirror) == ctx.seeded
     end
 
     test "a stamp far in the future is superseded", ctx do
