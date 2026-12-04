@@ -67,11 +67,8 @@ defmodule Wardmast.NodeAgent.PodChannel.PodPlug do
       {"GET", [route]} when route in ["seed.bundle", "session"] ->
         control(conn, opts, &download(&1, &2, &3, route))
 
-      {"PUT", [route]} when route in ["checkpoint", "transcripts"] ->
-        control(conn, opts, &upload(&1, &2, &3, upload_kind(route)))
-
-      {"PUT", ["credential"]} ->
-        control(conn, opts, &credential/3)
+      {"PUT", [route]} when route in ["checkpoint", "transcripts", "credential"] ->
+        control(conn, opts, &put_route(&1, &2, &3, route))
 
       {"POST", ["events"]} ->
         control(conn, opts, &events/3)
@@ -154,6 +151,9 @@ defmodule Wardmast.NodeAgent.PodChannel.PodPlug do
   # The transcript a resumed run continues (bd-4ic681): moved, not parsed, like the seed.
   defp session(conn, opts, run),
     do: Upstream.stream_session(Keyword.fetch!(opts, :config), run, conn)
+
+  defp put_route(conn, opts, run, "credential"), do: credential(conn, opts, run)
+  defp put_route(conn, opts, run, route), do: upload(conn, opts, run, upload_kind(route))
 
   # SI10: the provider is the one the run table holds for the run (its spec's delivered
   # login, or the record it was adopted from), so a pod can only ever send its own run's

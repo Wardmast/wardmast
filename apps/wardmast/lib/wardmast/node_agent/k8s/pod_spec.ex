@@ -25,6 +25,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
   | the `.git` guards | `.git` itself (K1-A8) then the four guards, `readOnly` `subPath` mounts |
   | the objects overlay | not applicable: the clone is self-contained |
   | per-run `HOME`, config dir | `subPath`s of `work` at the primary's paths |
+  | a `tmpfs` config dir (SI8: a Codex run's `CODEX_HOME`) | SI10: the `config-home` memory `emptyDir` (`sizeLimit` 8Mi) at the primary's path, read-only in `snapshotter`, filled by `seed` at `/arb/config-home`; only its `sessions/` is on `work` (`subPath: claude-config/sessions`) |
   | `/tmp`, `/dev/shm` | a disk `emptyDir` for `/tmp` (not memory-backed); `/dev/shm` at the runtime default |
   | `-e NAME` | never in the spec: a memory file sourced and deleted by the entry wrapper |
   | `-e NAME=value` | `env:` literals |
@@ -60,6 +61,13 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
       digest-pinned `ref` the primary pushed in `spec.image.ref`.
     * `seed` and `snapshotter` take `services_resources`; a quota that counts
       requests needs every container to state some.
+    * SI10: a Codex run's login lives in its own memory volume, `config-home`, not on
+      `run` or `work`: a hard link cannot cross volumes, so the worker cannot place the
+      login on the disk `work` volume, and `sessions/` (a `work` subpath nested in it) is
+      what the transcripts upload takes. Nothing else may be mounted inside the home, the
+      home and the worktree hold neither the other, and a `tmpfs` config dir resumes no
+      session. The login's link (`ARB_CREDENTIAL_LINK`, `RunSpec.login/1`) is the only
+      thing about it in the pod: the bytes come from `/boot`.
   """
 
   alias Wardmast.NodeAgent.K8s.PodConfig

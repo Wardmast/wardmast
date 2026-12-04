@@ -12,7 +12,7 @@ defmodule Wardmast.NodeAgent.PodChannel.BootBundle do
   | `tls/<bridge>.crt`, `.key` | the run's leaf for each bridge in its spec (`CN` run, `OU` bridge) |
   | `tls/control.crt`, `.key` | the leaf for `:9444` (seed, checkpoint, transcripts, commands) |
   | `secrets.env` | the spec's `secrets` as `export NAME='value'` lines (mode `0600`), as `Wardmast.NodeAgent.Secrets.render/1` writes them |
-  | `secret_files/<name>` | the spec's `secret_files` (bd-b2t0kw: agy's service-account key, its MCP config), mode `0600`; `seed` keeps them at `/run/arb/creds/<name>` |
+  | `secret_files/<name>` | the spec's `secret_files` (bd-b2t0kw: agy's service-account key, its MCP config), mode `0600`; `seed` keeps them at `/run/arb/creds/<name>`, except on a pod with a memory config home (SI10: a Codex run's `CODEX_HOME`), where each is written at its `link` in that home, a regular file |
   | `secret_links` | one `<name> <link>` line per secret file that names a `link` (a path under the config dir). **No secret** |
   | `worktree/<path>` | the spec's worktree seed files (`.mcp.json` with the worker-tier bearer, `.claude/skills/…`) |
   | `config_dir/<name>` | the spec's config-dir files (`settings.json`, `CLAUDE.md`) |
