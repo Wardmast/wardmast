@@ -2895,10 +2895,34 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
   # take worker pods and why not. A `fail` is a `[warn]` here like every node problem: a
   # cluster's state is the operator's to act on, not a reason to roll back a deploy.
   defp node_results(%{"kind" => "cluster"} = n),
-    do: [node_result(n) | cluster_results(n)]
+    do: [node_result(n) | cluster_results(n)] ++ List.wrap(prepush_unrun_result(n))
 
   defp node_results(n),
-    do: [node_result(n)] ++ List.wrap(image_source_result(n)) ++ List.wrap(images_result(n))
+    do:
+      [node_result(n)] ++
+        List.wrap(image_source_result(n)) ++
+        List.wrap(images_result(n)) ++ List.wrap(prepush_unrun_result(n))
+
+  # bd-1yxerr: the commit gate fails open when a node cannot run its checks (the Kubernetes
+  # controller has no `exec`), which is silent in the run itself. `prepush_checks` is
+  # `GET /api/nodes`' count over the last N days; a server without it says nothing.
+  defp prepush_unrun_result(
+         %{"prepush_checks" => %{"unrun" => unrun, "runs" => runs} = counts} = n
+       )
+       when is_integer(unrun) and unrun > 0 and is_integer(runs) do
+    nodes_result(
+      "node #{n["name"]}: pre-push checks",
+      :warn,
+      "#{unrun} of #{runs} run(s) placed on #{n["name"]} in the last #{counts["window_days"] || 7} days " <>
+        "had a pre-push check that could not be run; the commit gate fails open, so lint and " <>
+        "test mistakes on those runs only surface in CI",
+      "`arb worker show <task-id>` lists the Pre-push checks per run (the check could not be run). " <>
+        "A Kubernetes controller cannot run them: see #{WardmastCli.Version.doc_url("docs/design/remote-workers.md")}, " <>
+        "section 3.7. Run them locally before pushing, or place the work on a machine node."
+    )
+  end
+
+  defp prepush_unrun_result(_n), do: nil
 
   defp cluster_results(n) do
     name = n["name"]
