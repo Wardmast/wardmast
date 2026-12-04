@@ -541,6 +541,236 @@ defmodule Wardmast.NodeAgent.K8s.PodRuntimeTest do
     end
   end
 
+  # SI10: a Codex run. Its `CODEX_HOME` is the pod's `config-home` memory volume (here a
+  # directory standing in for it, `ARB_CONFIG_HOME` in the seed, the config dir in the
+  # snapshotter); `/boot` delivers the login and the rest of the home as `secret_files`.
+  # The logins are stand-ins: no test reads or writes a real Codex login.
+  @codex_login ~s({"auth_mode":"chatgpt","tokens":{"refresh_token":"RT-SI10-DELIVERED","account_id":"acct-1"}})
+  @codex_config ~s(model = "gpt-5-codex"\n)
+  @codex_rules "prefix_rule()\n"
+
+  describe "a Codex run's memory config home (SI10)" do
+    # Linux-only: the pod scripts use GNU coreutils (sha256sum) and only run in the Linux worker image
+    @describetag :linux
+    @describetag spec: %{
+                   "mounts" => [
+                     %{"kind" => "worktree", "path" => "/work/tree"},
+                     %{
+                       "kind" => "config_dir",
+                       "path" => "/cfg/codex",
+                       "files" => %{},
+                       "tmpfs" => true
+                     }
+                   ],
+                   "secret_files" => %{
+                     "codex-auth" => %{
+                       "content" => Base.encode64(@codex_login),
+                       "link" => "auth.json"
+                     },
+                     "codex-config" => %{
+                       "content" => Base.encode64(@codex_config),
+                       "link" => "config.toml"
+                     },
+                     "codex-rules" => %{
+                       "content" => Base.encode64(@codex_rules),
+                       "link" => "rules/arbiter.rules"
+                     }
+                   },
+                   "command" => ["codex", "exec"]
+                 }
+
+    setup ctx do
+      home = Path.join(ctx.tmp_dir, "config-home")
+      File.mkdir_p!(home)
+
+      env =
+        ctx.env
+        |> put_env("ARB_CONFIG_HOME", home)
+        |> put_env("ARB_CREDENTIAL_LINK", "auth.json")
+
+      snap_env =
+        env ++
+          [
+            {"ARB_WORKTREE", Path.join(ctx.dirs.work, "wt")},
+            {"ARB_CONFIG_DIR", home},
+            {"ARB_SNAPSHOT_INTERVAL_S", "3600"},
+            {"ARB_COMMAND_POLL_S", "1"}
+          ]
+
+      %{home: home, env: env, snap_env: snap_env}
+    end
+
+    test "seed writes the login and the rest of CODEX_HOME into the memory home, owner-only",
+         ctx do
+      assert {out, 0} = sh("seed", ctx.env)
+      refute out =~ "RT-SI10"
+
+      assert File.read!(Path.join(ctx.home, "auth.json")) == @codex_login
+      assert File.read!(Path.join(ctx.home, "config.toml")) == @codex_config
+      assert File.read!(Path.join(ctx.home, "rules/arbiter.rules")) == @codex_rules
+
+      # regular files the CLI can rewrite in place, never links to another volume
+      for file <- ~w(auth.json config.toml rules/arbiter.rules) do
+        assert {:ok, %File.Stat{type: :regular, mode: mode}} =
+                 File.lstat(Path.join(ctx.home, file))
+
+        assert Bitwise.band(mode, 0o777) == 0o600, file
+      end
+
+      assert {:ok, %File.Stat{mode: rules}} = File.stat(Path.join(ctx.home, "rules"))
+      assert Bitwise.band(rules, 0o777) == 0o700
+
+      # `sessions/` is on work (the worker mounts that subpath at CODEX_HOME/sessions)
+      assert File.dir?(Path.join(ctx.dirs.work, "claude-config/sessions"))
+
+      # the login is nowhere else: not on work, not left in creds, not on the run volume
+      assert File.ls!(Path.join(ctx.dirs.run, "creds")) == []
+
+      for {path, :regular} <- walk(ctx.dirs.work) ++ walk(ctx.dirs.run) do
+        refute File.read!(path) =~ "RT-SI10", path
+      end
+
+      # what the snapshotter compares the live login with: the digest of the bytes delivered
+      assert File.read!(Path.join(ctx.dirs.run, "credential.sha256")) ==
+               sha256_hex(@codex_login) <> "\n"
+    end
+
+    test "the snapshotter carries each rotation back on its next poll, once", ctx do
+      assert {_, 0} = sh("seed", ctx.env)
+      snap = start_snapshotter(ctx.snap_env)
+
+      # the login as delivered is not sent back
+      refute_receive {:primary, "credentials/codex", _, _}, 2_500
+
+      rotate!(ctx.home, rotated(1))
+      expected = rotated(1)
+      assert_receive {:primary, "credentials/codex", "run-1", ^expected}, 10_000
+      assert_receive {:pod_channel_upload, "run-1", :credential, {:ok, 200}}
+      log = await_log(snap.port, "login carried back (status 200)", snap.log)
+
+      # the copy it sent was on the run's memory volume, and is gone
+      assert [scratch] = Path.wildcard(Path.join(ctx.dirs.run, "cred-scratch.*"))
+      assert File.ls!(scratch) == []
+
+      # answered: not sent again
+      refute_receive {:primary, "credentials/codex", _, _}, 2_500
+
+      rotate!(ctx.home, rotated(2))
+      expected = rotated(2)
+      assert_receive {:primary, "credentials/codex", "run-1", ^expected}, 10_000
+
+      # no checkpoint was due: the login rides the poll, not the snapshot
+      refute_received {:primary, "checkout", _, _}
+
+      assert {0, log} = collect_after_term(snap, log)
+      refute log =~ "RT-SI10"
+
+      for {path, :regular} <- walk(ctx.dirs.tmp) ++ walk(ctx.dirs.run) do
+        refute File.read!(path) =~ "RT-SI10", path
+      end
+    end
+
+    test "on SIGTERM the login goes before the final snapshot, the rollouts with the transcripts",
+         ctx do
+      assert {_, 0} = sh("seed", ctx.env)
+      rollout = Path.join(ctx.home, "sessions/2026/12/04/rollout-1.jsonl")
+      File.mkdir_p!(Path.dirname(rollout))
+      File.write!(rollout, ~s({"type":"session_meta"}\n))
+
+      # parked in the command long-poll, so only the final path can send the login
+      snap = start_snapshotter(put_env(ctx.snap_env, "ARB_COMMAND_POLL_S", "30"))
+      rotate!(ctx.home, rotated(1))
+
+      assert {0, log} = terminate(snap)
+      assert log =~ "final snapshot done"
+      refute log =~ "RT-SI10"
+
+      assert [
+               {"credentials/codex", login},
+               {"checkout", _bundle},
+               {"transcripts", transcripts}
+             ] = primary_uploads()
+
+      assert login == rotated(1)
+
+      assert {:ok, files} = :erl_tar.extract({:binary, transcripts}, [:memory, :compressed])
+      names = Enum.map(files, fn {name, _} -> to_string(name) end)
+      assert "sessions/2026/12/04/rollout-1.jsonl" in names
+      refute Enum.any?(names, &(&1 =~ ~r/auth\.json|config\.toml|rules/))
+    end
+
+    test "a link or a FIFO at the login's path is never read, and does not stall the loop",
+         ctx do
+      assert {_, 0} = sh("seed", ctx.env)
+      login = Path.join(ctx.home, "auth.json")
+      File.rm!(login)
+      File.ln_s!(Path.join(ctx.dirs.run, "tls/control.key"), login)
+
+      snap = start_snapshotter(ctx.snap_env)
+      refute_receive {:primary, "credentials/codex", _, _}, 2_500
+
+      File.rm!(login)
+      {_, 0} = System.cmd("mkfifo", [login])
+
+      :ok = Runs.push_command(ctx.channel.runs, "run-1", %{"op" => "checkpoint"})
+      assert_receive {:primary, "checkout", "run-1", _bundle}, 20_000
+      refute_received {:primary, "credentials/codex", _, _}
+
+      assert {0, log} = terminate(snap)
+      assert log =~ "not a regular file"
+      refute log =~ "PRIVATE KEY"
+    end
+
+    # A controller restart: the channel forgets the run (every PUT is refused), then takes it
+    # back from its record, which names the run's login provider.
+    test "a rotation the controller could not take is retried until it lands", ctx do
+      assert {_, 0} = sh("seed", ctx.env)
+      {:ok, record} = Runs.channel_record(ctx.channel.runs, "run-1")
+      snap = start_snapshotter(ctx.snap_env)
+
+      :ok = Runs.release(ctx.channel.runs, "run-1")
+      rotate!(ctx.home, rotated(1))
+      log = await_log(snap.port, "PUT /credential failed", snap.log)
+      refute_received {:primary, "credentials/codex", _, _}
+
+      assert {:ok, :adopted} = Runs.adopt(ctx.channel.runs, "run-1", record)
+      :ok = Runs.bind_pod_ip(ctx.channel.runs, "run-1", {127, 0, 0, 1})
+
+      expected = rotated(1)
+      assert_receive {:primary, "credentials/codex", "run-1", ^expected}, 10_000
+      assert {0, log} = collect_after_term(snap, log)
+      refute log =~ "RT-SI10"
+    end
+  end
+
+  defp rotated(n),
+    do:
+      ~s({"auth_mode":"chatgpt","tokens":{"refresh_token":"RT-SI10-ROTATED-#{n}","account_id":"acct-1"}})
+
+  # As the CLI writes it: a new file renamed over the old one, inside the home.
+  defp rotate!(home, bytes) do
+    tmp = Path.join(home, ".auth.json.tmp")
+    File.write!(tmp, bytes)
+    File.rename!(tmp, Path.join(home, "auth.json"))
+  end
+
+  defp sha256_hex(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+
+  # What the stand-in primary was sent, in the order it was sent.
+  defp primary_uploads(acc \\ []) do
+    receive do
+      {:primary, kind, "run-1", body} when is_binary(kind) ->
+        primary_uploads([{kind, body} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defp collect_after_term(%{os_pid: os_pid, port: port}, log) do
+    {_, 0} = System.cmd("kill", ["-TERM", Integer.to_string(os_pid)])
+    collect(port, log)
+  end
+
   defp put_env(env, key, value), do: List.keystore(env, key, 0, {key, value})
 
   # -- helpers -------------------------------------------------------------------------

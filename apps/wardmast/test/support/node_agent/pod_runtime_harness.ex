@@ -64,6 +64,17 @@ defmodule Wardmast.NodeAgent.PodRuntimeHarness do
       send_resp(conn, 200, ~s({"ingested":#{byte_size(body)}}))
     end
 
+    # SI10: a run's login, carried back by the snapshotter through the controller's relay
+    # (`NodeCredentialController`'s route); recorded as `"credentials/<provider>"`.
+    def call(
+          %{method: "PUT", path_info: ["nodes", "runs", run, "credentials", provider]} = conn,
+          opts
+        ) do
+      {:ok, body, conn} = read_all(conn, "")
+      send(Keyword.fetch!(opts, :test), {:primary, "credentials/" <> provider, run, body})
+      send_resp(conn, 200, ~s({"result":"adopted"}))
+    end
+
     def call(conn, _opts), do: send_resp(conn, 404, "")
 
     defp read_all(conn, acc) do

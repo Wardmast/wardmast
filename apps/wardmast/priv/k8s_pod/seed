@@ -12,6 +12,12 @@
 # Nothing in the config, the hooks or the refs comes from the bundle but the
 # objects and the refs the checkout names.
 #
+# SI10: a Codex run's config dir (its CODEX_HOME) is the pod's `config-home` memory
+# volume, mounted here at ARB_CONFIG_HOME. The run's login (`auth.json`) and the rest of
+# the home are written there as regular files (0600), never on a disk volume, and the
+# digest of the login delivered is left for the snapshotter, which carries every rotation
+# back. Only the home's `sessions/` is on `work` (`claude-config/sessions`).
+#
 # POSIX sh (the image's /bin/sh is dash). Runs as uid 10001 with a read-only
 # root file system; every path it writes is a volume.
 set -eu
@@ -29,6 +35,8 @@ ca_file=${ARB_CA_FILE:-/etc/arb/ca/ca.crt}
 root=${ARB_WORK_ROOT:?ARB_WORK_ROOT is required}
 seed_layer=${ARB_SEED_LAYER:-/opt/arbiter/seed}
 boot_timeout=${ARB_BOOT_TIMEOUT_S:-60}
+config_home=${ARB_CONFIG_HOME:-}
+credential_link=${ARB_CREDENTIAL_LINK:-}
 
 addr=${ARB_BRIDGE_ADDR:?ARB_BRIDGE_ADDR is required}
 case $addr in
@@ -44,6 +52,10 @@ die() {
   echo "arbiter seed: $1" >&2
   exit "${2:-1}"
 }
+
+if [ -n "$config_home" ] && [ ! -d "$config_home" ]; then
+  die "the config home $config_home is not mounted"
+fi
 
 # -- 1. redeem the boot nonce --------------------------------------------------
 # 200 is the tar; 409 means the controller has not bound this pod's IP yet (the
@@ -178,6 +190,10 @@ umask 022
 wt=$root/wt
 bundle=$root/seed.bundle
 mkdir -p "$wt" "$root/home" "$root/claude-config"
+if [ -n "$config_home" ]; then
+  # The source of the worker's CODEX_HOME/sessions subpath, and its mount point.
+  mkdir -p "$root/claude-config/sessions" "$config_home/sessions"
+fi
 
 # -- download with bounded retry --------------------------------------------------
 # `fetch_controller <route> <dest> <what>` downloads $channel/<route> into <dest>.
@@ -320,10 +336,12 @@ if [ -d "$stage/worktree" ]; then
   cp -R "$stage/worktree/." "$wt/"
 fi
 if [ -d "$stage/config_dir" ]; then
-  cp -R "$stage/config_dir/." "$root/claude-config/"
+  cp -R "$stage/config_dir/." "${config_home:-$root/claude-config}/"
 fi
 # A secret file the CLI looks for inside its config dir (agy's MCP config) is a
-# link there to the memory copy: the config dir is on the disk volume.
+# link there to the memory copy: the config dir is on the disk volume. A memory
+# config home (SI10) holds the file itself instead, a regular file the CLI may
+# rewrite (Codex's login rotates), and the memory copy goes.
 if [ -f "$stage/secret_links" ]; then
   while read -r name link; do
     [ -n "$name" ] || continue
@@ -334,10 +352,23 @@ if [ -f "$stage/secret_links" ]; then
       /*|*..*|*[!A-Za-z0-9_./-]*|"") die "the boot bundle names a bad secret link" ;;
     esac
     [ -f "$creds/$name" ] || die "the boot bundle links a secret file it does not carry"
-    mkdir -p "$(dirname "$root/claude-config/$link")"
-    rm -f "$root/claude-config/$link"
-    ln -s "$creds/$name" "$root/claude-config/$link"
+    if [ -n "$config_home" ]; then
+      dest=$config_home/$link
+      (umask 077 && mkdir -p "$(dirname "$dest")")
+      rm -f "$dest"
+      mv "$creds/$name" "$dest"
+      chmod 600 "$dest"
+    else
+      mkdir -p "$(dirname "$root/claude-config/$link")"
+      rm -f "$root/claude-config/$link"
+      ln -s "$creds/$name" "$root/claude-config/$link"
+    fi
   done <"$stage/secret_links"
+fi
+# What the snapshotter compares the live login with: a digest of the bytes delivered,
+# never the bytes, on the run's memory volume.
+if [ -n "$config_home" ] && [ -n "$credential_link" ] && [ -f "$config_home/$credential_link" ]; then
+  (umask 077 && sha256sum "$config_home/$credential_link" | cut -d' ' -f1 >"$run_dir/credential.sha256")
 fi
 
 # -- 7. the session transcript -------------------------------------------------
