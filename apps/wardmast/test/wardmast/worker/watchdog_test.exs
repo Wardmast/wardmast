@@ -1196,11 +1196,20 @@ defmodule Wardmast.Worker.WatchdogTest do
         start_watchdog(task_id, "!cfrestart",
           auto_merge: true,
           max_fix_passes: 3,
-          fix_pass_dispatcher: StubFixPassDispatcher
+          fix_pass_dispatcher: StubFixPassDispatcher,
+          # One poll only. The stubbed block never clears, so every further poll
+          # dispatches again and the third exhausts max_auto_resolve_attempts (2),
+          # parking :ci_failed -- which on a slow runner (macOS smoke) can happen
+          # before the assertion below runs (bd-a079ym).
+          interval_ms: 60_000
         )
 
       wait_until(fn -> StubFixPassDispatcher.call_count() >= 1 end)
-      refute :sys.get_state(wpid).park_reason == :ci_failed
+      # get_state queues behind the in-flight poll, so the dispatch is recorded.
+      state = :sys.get_state(wpid)
+      assert StubFixPassDispatcher.call_count() == 1
+      assert state.auto_resolve_attempts == 1
+      refute state.park_reason == :ci_failed
     end
 
     test "retry_auto_resolve/1 grants one more pass past the per-task cap" do
