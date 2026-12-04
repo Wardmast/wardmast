@@ -133,6 +133,19 @@ defmodule Wardmast.Nodes.CredentialSyncTest do
       assert File.ls!(elsewhere) == ["auth.json"]
     end
 
+    test "a mirror that holds no login is not given one by a node (SI9a)", ctx do
+      rotated = auth("rt-1", ago(5))
+
+      File.write!(ctx.mirror, "not a login")
+      assert {:ok, :adopted} = accept(ctx.live, rotated, ctx)
+      assert File.read!(ctx.mirror) == "not a login"
+
+      File.rm!(ctx.mirror)
+      assert {:ok, :unchanged} = accept(ctx.live, rotated, ctx)
+      refute File.exists?(ctx.mirror)
+      assert File.ls!(Path.dirname(ctx.mirror)) == []
+    end
+
     test "a grant whose owner has died is treated as an orphan's: the mirror is left alone",
          ctx do
       ref = Process.monitor(ctx.live.owner)
@@ -175,6 +188,26 @@ defmodule Wardmast.Nodes.CredentialSyncTest do
     test "another account's login is superseded", ctx do
       assert {:ok, :superseded} = accept(ctx.live, auth("rt-x", ago(5), "other-acct"), ctx)
       assert File.read!(ctx.source) == ctx.seeded
+    end
+
+    # SI9a: the mirror is the run's own login on the primary, which a re-open's spec carries:
+    # a forged login for another account must not become it, any more than the source.
+    test "another account's login changes neither the source nor the live run's mirror", ctx do
+      forged = auth("rt-x", ago(5), "other-acct")
+
+      assert {:ok, :superseded} = accept(ctx.live, forged, ctx)
+      assert File.read!(ctx.source) == ctx.seeded
+      assert File.read!(ctx.mirror) == ctx.seeded
+      assert staged_files(ctx) == []
+    end
+
+    test "with the operator logged out, another account's login still does not reach the mirror",
+         ctx do
+      File.rm!(ctx.source)
+
+      assert {:ok, :superseded} = accept(ctx.live, auth("rt-x", ago(5), "other-acct"), ctx)
+      refute File.exists?(ctx.source)
+      assert File.read!(ctx.mirror) == ctx.seeded
     end
 
     test "a stamp far in the future is superseded", ctx do

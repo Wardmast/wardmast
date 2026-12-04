@@ -21,7 +21,9 @@ defmodule Wardmast.Nodes.CredentialSync do
        beside it, `rename/2`d over it, never through a link), because the mirror *is* the
        run's copy on the primary: a re-open's spec carries it after `sync` and `pull`
        (`ContainerSpawn.remote_spec/3`), and `AuthSync.Reaper` and the teardown sync it.
-       Bytes that are not a usable login (`:invalid`) change nothing.
+       Bytes that are not a usable login (`:invalid`) change nothing, and the mirror takes
+       only a login of the account it already holds (`AuthSync.same_account?/2`, SI9a): a
+       node that uploads another account's login changes neither the source nor the mirror.
 
   The sync reads the staged copy, never the mirror, so a carry-back does not depend on the
   mirror's directory, which `RunTmp.Reaper` removes once the Worker is gone; that is also
@@ -104,12 +106,26 @@ defmodule Wardmast.Nodes.CredentialSync do
   # Worker's run tmp dir, and the mirror in it, are about to be removed.
   defp refresh_mirror(%{mirror: mirror, owner: owner}, body)
        when is_binary(mirror) and is_pid(owner) do
-    if Process.alive?(owner) and real_dir?(Path.dirname(mirror)),
+    if Process.alive?(owner) and real_dir?(Path.dirname(mirror)) and same_account?(mirror, body),
       do: replace(mirror, body),
       else: :ok
   end
 
   defp refresh_mirror(_grant, _body), do: :ok
+
+  # SI9a: the mirror takes only a login of the account it already holds. Another account's
+  # login, which `AuthSync.sync/2` supersedes at the source, must not become the run's copy a
+  # re-open's spec carries either. A mirror that is missing, not a regular file or not a
+  # login has no account to match, so it takes nothing.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp same_account?(mirror, body) do
+    with {:ok, %File.Stat{type: :regular}} <- File.lstat(mirror),
+         {:ok, current} <- File.read(mirror) do
+      AuthSync.same_account?(body, current)
+    else
+      _ -> false
+    end
+  end
 
   # `:exclusive` refuses a name that exists (a planted link included) and `rename/2`
   # replaces a link at `path` rather than following it.

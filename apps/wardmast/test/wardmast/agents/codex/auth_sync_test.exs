@@ -311,4 +311,45 @@ defmodule Wardmast.Agents.Codex.AuthSyncTest do
       assert File.read!(s) == auth("rt-1", "2026-10-02T00:00:00Z")
     end
   end
+
+  # SI9a: a remote run's mirror on the primary takes a node's upload only for the account it
+  # already holds (`Wardmast.Nodes.CredentialSync`); this is `sync/2`'s identity rule.
+  describe "same_account?/2" do
+    defp api_key_login(key), do: Jason.encode!(%{"OPENAI_API_KEY" => key})
+
+    test "two logins of one ChatGPT account are, whatever their tokens and stamps" do
+      assert AuthSync.same_account?(
+               auth("rt-1", "2026-10-02T00:00:00Z"),
+               auth("rt-0", "2026-10-01T00:00:00Z")
+             )
+
+      assert AuthSync.same_account?(auth("rt-0", nil), auth("rt-9", "2999-01-01T00:00:00Z"))
+    end
+
+    test "another ChatGPT account is not" do
+      refute AuthSync.same_account?(
+               auth("rt-x", "2026-10-02T00:00:00Z", "someone-else"),
+               auth("rt-0", "2026-10-01T00:00:00Z")
+             )
+    end
+
+    test "API-key logins match on the key, and never a ChatGPT login" do
+      assert AuthSync.same_account?(api_key_login("sk-1"), api_key_login("sk-1"))
+      refute AuthSync.same_account?(api_key_login("sk-2"), api_key_login("sk-1"))
+      refute AuthSync.same_account?(api_key_login("sk-1"), auth("rt-0", "2026-10-01T00:00:00Z"))
+    end
+
+    test "bytes that are not a usable login match nothing, not even themselves" do
+      login = auth("rt-0", "2026-10-01T00:00:00Z")
+
+      for bad <- ["", "not json", ~s({"tokens":{}}), ~s({"tokens":{"refresh_token":""}})] do
+        refute AuthSync.same_account?(bad, login)
+        refute AuthSync.same_account?(login, bad)
+        refute AuthSync.same_account?(bad, bad)
+      end
+
+      no_account = Jason.encode!(%{"tokens" => %{"refresh_token" => "rt-0"}})
+      refute AuthSync.same_account?(no_account, no_account)
+    end
+  end
 end
