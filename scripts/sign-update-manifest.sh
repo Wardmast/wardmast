@@ -48,7 +48,7 @@ fi
 # Ed25519 signing needs `pkeyutl -rawin` (OpenSSL 3.x). macOS's /usr/bin/openssl
 # is LibreSSL and rejects it, so look for a capable one: $OPENSSL, PATH, Homebrew.
 openssl_bin=""
-# OPENSSL_FALLBACKS (space-separated paths) overrides the Homebrew list; tests set it empty.
+# OPENSSL_FALLBACKS (space-separated paths) overrides the Homebrew list; tests point it at a nonexistent path (an empty value is unset by System.cmd).
 fallbacks="${OPENSSL_FALLBACKS-/opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl}"
 # shellcheck disable=SC2086
 for cand in "${OPENSSL:-}" openssl $fallbacks; do
