@@ -54,10 +54,24 @@ defmodule Wardmast.NodeAgent.SupervisorTest do
                Wardmast.NodeAgent.Upgrader,
                Wardmast.NodeAgent.RunRegistry,
                Wardmast.NodeAgent.Exec,
+               Wardmast.NodeAgent.CredentialRegistry,
+               Wardmast.NodeAgent.CredentialSupervisor,
                Wardmast.NodeAgent.RunSupervisor,
                Wardmast.NodeAgent.Bridge,
                Wardmast.NodeAgent.Monitor,
                Wardmast.NodeAgent.Connection
              ])
+  end
+
+  # SI9a: a supervisor stops its children in reverse start order, so the credential watches,
+  # started before the runs, are still there when a shutdown ends a run: its last credential
+  # upload goes through its watch.
+  test "the credential watches start before the runs, so they outlive them on a shutdown" do
+    ids = Enum.map(Wardmast.NodeAgent.Runs.child_specs(), &Supervisor.child_spec(&1, []).id)
+    watches = Enum.find_index(ids, &(&1 == Wardmast.NodeAgent.CredentialSupervisor))
+    runs = Enum.find_index(ids, &(&1 == Wardmast.NodeAgent.RunSupervisor))
+
+    assert is_integer(watches) and is_integer(runs)
+    assert watches < runs
   end
 end

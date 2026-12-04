@@ -14,14 +14,16 @@ defmodule Wardmast.NodeAgent.Runs do
   @registry Wardmast.NodeAgent.RunRegistry
   @supervisor Wardmast.NodeAgent.RunSupervisor
 
-  @doc "The children the agent supervisor starts for the run table."
-  @spec child_specs() :: [{module(), keyword()}]
+  @doc """
+  The children the agent supervisor starts for the run table. The credential watches
+  (SI9a, `Wardmast.NodeAgent.CredentialWatch`) come before the runs, so they outlive them
+  on a shutdown: a run's end makes its last credential upload through its watch.
+  """
+  @spec child_specs() :: [Supervisor.child_spec() | {module(), keyword()} | module()]
   def child_specs do
-    [
-      {Registry, keys: :unique, name: @registry},
-      Wardmast.NodeAgent.Exec,
-      {DynamicSupervisor, name: @supervisor, strategy: :one_for_one}
-    ]
+    [{Registry, keys: :unique, name: @registry}, Wardmast.NodeAgent.Exec] ++
+      Wardmast.NodeAgent.CredentialWatch.child_specs() ++
+      [{DynamicSupervisor, name: @supervisor, strategy: :one_for_one}]
   end
 
   @doc """

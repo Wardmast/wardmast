@@ -18,6 +18,7 @@ defmodule Wardmast.NodeAgent.Protocol do
 
   alias Wardmast.Machine.Monitor
   alias Wardmast.NodeAgent.Config
+  alias Wardmast.NodeAgent.CredentialWatch
   alias Wardmast.NodeAgent.ImagePull
   alias Wardmast.NodeAgent.Retained
 
@@ -53,7 +54,11 @@ defmodule Wardmast.NodeAgent.Protocol do
         "run_hold" => "quiesce",
         "exec" => "run",
         # bd-4p1vui: a held run can be handed to a new Worker (`adopt{run}`)
-        "run_adopt" => "attach"
+        "run_adopt" => "attach",
+        # SI9a: the logins whose rotation on this node is carried back to the primary
+        # (`PUT /nodes/runs/:run/credentials/<provider>`, `NodeAgent.CredentialWatch`);
+        # placement sends a Codex run only to a node that lists it.
+        "credential_sync" => CredentialWatch.providers()
       },
       "capacity" => capacity(config),
       "inventory" => %{

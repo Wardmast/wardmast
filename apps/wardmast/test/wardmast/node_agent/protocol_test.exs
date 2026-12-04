@@ -68,12 +68,17 @@ defmodule Wardmast.NodeAgent.ProtocolTest do
       assert caps["image"] == "registry"
     end
 
-    # SI8 builds the delivery of a Codex login to a node but not the carry-back of its
-    # rotation (SI9, SI9a): until then no node says it can, so placement keeps Codex
-    # (and its refresh token) off every machine node.
-    test "does not advertise credential_sync: Codex is not placed on a node yet" do
+    # SI9a (`docs/design/remote-workers.md` §21.3.3): the agent carries a Codex run's
+    # rotated login back (`NodeAgent.CredentialWatch`), so it says so, and placement
+    # (`Placement.credential_synced?/2`) may now send Codex to it. Nothing else is listed:
+    # Claude's credential is an env token a run does not rotate.
+    test "advertises credential_sync for Codex, the one login it carries back" do
       caps = Protocol.hello(config([]), %{})["caps"]
-      refute Map.has_key?(caps, "credential_sync")
+      assert caps["credential_sync"] == ["codex"]
+
+      node = %{id: "n1", kind: :machine, caps: caps, status: :online}
+      assert Wardmast.Nodes.Placement.credential_synced?(node, "codex")
+      assert Wardmast.Nodes.Placement.credential_synced?(node, :codex)
     end
   end
 

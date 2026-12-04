@@ -169,7 +169,9 @@ defmodule Wardmast.NodeAgent.RunCodexHomeTest do
     refute scan(home) =~ "RT-SI8-LIVE"
   end
 
-  test "the directory is removed after the final transcript upload, not before; only rollouts go up",
+  # SI9a moved the directory's removal: it goes with the login's last upload (here, nothing
+  # new to send), first in the end path, so it is gone before the transcripts go up.
+  test "the directory goes with the login's last upload, before the transcripts; only rollouts go up",
        %{opts: opts, stub: stub, home: home, rt: rt, config: config} do
     test = self()
     codex_home = Secrets.config_home(rt, "c2")
@@ -196,8 +198,8 @@ defmodule Wardmast.NodeAgent.RunCodexHomeTest do
     File.write!(Path.join(stub, "removed"), "")
     wait_event("c2", "exit")
 
-    # the upload ran while the directory was still there; it is gone by the exit report
-    assert_received {:upload, true, tar}
+    # the login was already gone when the transcripts went up (and is by the exit report)
+    assert_received {:upload, false, tar}
     refute File.exists?(codex_home)
 
     {:ok, names} = :erl_tar.table({:binary, tar}, [:compressed])

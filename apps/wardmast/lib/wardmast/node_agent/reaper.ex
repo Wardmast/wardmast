@@ -21,12 +21,14 @@ defmodule Wardmast.NodeAgent.Reaper do
     * **Run directories** (shadow clones, retained bundles) outside the live set
       are removed only past a minimum age (24 h, against `WorktreeSweeper`'s 1 h
       locally): they may hold the only copy of un-checkpointed work.
-    * **Secrets files** under the runtime dir for runs that are not live.
+    * **Secrets files** under the runtime dir for runs that are not live. A run whose
+      Codex login's last upload is still pending (SI9a, `Wardmast.NodeAgent.CredentialWatch`)
+      counts as the agent's own until its watch ends: the login waits there for the primary.
 
   An empty or missing install id reaps nothing.
   """
 
-  alias Wardmast.NodeAgent.{Config, Runs, Secrets}
+  alias Wardmast.NodeAgent.{Config, CredentialWatch, Runs, Secrets}
   alias Wardmast.Worker.{Container, TestServices}
 
   require Logger
@@ -39,13 +41,14 @@ defmodule Wardmast.NodeAgent.Reaper do
 
   @doc """
   Reap against `request`. Options: `:min_age_s`, `:runner`, `:podman`,
-  `:runtime_dir` (the secrets root) and `:own_runs` (default: the run table).
+  `:runtime_dir` (the secrets root) and `:own_runs` (default: the run table and the runs
+  a credential watch still holds).
   """
   @spec reap(Config.t(), request(), keyword()) :: result() | {:error, :no_install}
   def reap(%Config{} = config, %{install: install, live_set: live_set}, opts \\ [])
       when is_list(live_set) do
     if is_binary(install) and install != "" do
-      live = MapSet.new(live_set ++ Keyword.get_lazy(opts, :own_runs, &Runs.run_ids/0))
+      live = MapSet.new(live_set ++ Keyword.get_lazy(opts, :own_runs, &own_runs/0))
       labels = [{"arbiter.install", install}, {"arbiter.node", config.node_id}]
 
       result = %{
@@ -61,6 +64,8 @@ defmodule Wardmast.NodeAgent.Reaper do
       {:error, :no_install}
     end
   end
+
+  defp own_runs, do: Runs.run_ids() ++ CredentialWatch.run_ids()
 
   # ---- containers ---------------------------------------------------------------
 

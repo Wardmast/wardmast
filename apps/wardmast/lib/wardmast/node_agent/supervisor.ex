@@ -6,6 +6,9 @@ defmodule Wardmast.NodeAgent.Supervisor do
       Status              <node_home>/status.json (what `arbiter-node status` reads)
       Upgrader            one self-upgrade at a time
       RunRegistry         the run table (RW9: `Wardmast.NodeAgent.Runs`)
+      Exec                the runs' remembered shapes, for the offline gate (bd-9rrrgk)
+      CredentialRegistry  one `Wardmast.NodeAgent.CredentialWatch` per Codex run whose login
+      CredentialSupervisor  rotations it carries back (SI9a); before the runs, so they outlive them
       RunSupervisor       one `Wardmast.NodeAgent.Run` per assigned run
       Monitor             senses temperature and memory pressure, derates (bd-6w7usy)
       Connection          the WebSocket to the primary
