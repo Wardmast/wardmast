@@ -367,7 +367,8 @@ defmodule WardmastWeb.RemoteCredentialSyncTest do
     end
 
     @tag credential_interval_ms: 100
-    test "an older rotation is superseded: the operator's newer login stays", ctx do
+    test "an older rotation is superseded: the operator's newer login stays, and the run's mirror takes nothing",
+         ctx do
       handle = start_codex!(ctx, "c2")
       # meanwhile the operator's own Codex (or a sibling run) refreshed the source
       newer = auth("rt-operator", ago(30))
@@ -378,8 +379,9 @@ defmodule WardmastWeb.RemoteCredentialSyncTest do
 
       assert_eventually(fn -> results(ctx, "c2") == ["superseded"] end)
       assert File.read!(ctx.source) == newer
-      # the run's own copy on the primary still follows the run, for its re-open
-      assert File.read!(ctx.mirror) == older
+      # only an adopted or unchanged login reaches the mirror (bd-ahodw3): a re-open's
+      # `pull` replaces it with the source's newer login instead
+      assert File.read!(ctx.mirror) == ctx.seeded
 
       stop!(ctx, handle, "c2")
       assert results(ctx, "c2") == ["superseded"]
