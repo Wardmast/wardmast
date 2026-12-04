@@ -43,16 +43,14 @@ defmodule WardmastWeb.NodeCredentialController do
   defp checked(conn, grant) do
     cap = CredentialSync.max_bytes()
 
-    cond do
-      not octet_stream?(conn) ->
-        error(conn, 415, "Send the login's bytes as #{@media_type}")
-
-      true ->
-        case declared_length(conn) do
-          :missing -> error(conn, 411, "Content-Length is required")
-          length when length > cap -> too_large(conn, cap)
-          _length -> read_and_carry(conn, grant, cap)
-        end
+    if octet_stream?(conn) do
+      case declared_length(conn) do
+        :missing -> error(conn, 411, "Content-Length is required")
+        length when length > cap -> too_large(conn, cap)
+        _length -> read_and_carry(conn, grant, cap)
+      end
+    else
+      error(conn, 415, "Send the login's bytes as #{@media_type}")
     end
   end
 
