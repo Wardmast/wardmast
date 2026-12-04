@@ -354,10 +354,12 @@ defmodule WardmastWeb.RemoteCredentialSyncTest do
 
       rotate!(ctx, "c1", rotated)
 
-      assert_eventually(fn -> File.read!(ctx.source) == rotated end, 8_000)
+      # The event is the last thing the primary does for an upload before it answers (after
+      # the source, then the mirror), so the files are read once it is there.
+      assert_eventually(fn -> results(ctx, "c1") == ["adopted"] end, 8_000)
       assert System.monotonic_time(:millisecond) - rotated_at <= Timing.scale(6_500)
+      assert File.read!(ctx.source) == rotated
       assert File.read!(ctx.mirror) == rotated
-      assert results(ctx, "c1") == ["adopted"]
 
       # the run's end finds nothing newer to send
       stop!(ctx, handle, "c1")
@@ -423,7 +425,7 @@ defmodule WardmastWeb.RemoteCredentialSyncTest do
       assert File.read!(ctx.mirror) == rotated
       assert results(ctx, "c4") == ["adopted"]
       refute File.exists?(Secrets.config_home(ctx.rt, "c4"))
-      assert CredentialWatch.run_ids() == []
+      assert_eventually(fn -> CredentialWatch.run_ids() == [] end)
     end
 
     test "the owner's death: the session cancels the run, and the rotation lands through the orphaned grant",
@@ -479,7 +481,7 @@ defmodule WardmastWeb.RemoteCredentialSyncTest do
       assert calls(ctx.stub) =~ "rm --force --ignore --time 0 arb-#{run}"
       refute File.exists?(Secrets.config_home(ctx.rt, run))
       refute disk_holds_login?(ctx.home)
-      assert CredentialWatch.run_ids() == []
+      assert_eventually(fn -> CredentialWatch.run_ids() == [] end)
     end
   end
 end

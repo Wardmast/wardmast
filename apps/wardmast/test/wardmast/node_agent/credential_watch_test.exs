@@ -487,6 +487,25 @@ defmodule Wardmast.NodeAgent.CredentialWatchTest do
       assert :ok = CredentialWatch.release("r1", 5_000)
     end
 
+    # The new open watches the run under the same name; a registry frees a name only once
+    # its holder is dead, so `:ok` means the old watch is gone, not just that it answered.
+    test "it answers once the old watch is gone, so the new open can watch the run at once",
+         ctx do
+      delivered = login("rt-delivered")
+      home!(ctx.rt, "r3", delivered)
+      pid = start!(ctx, "r3", delivered, interval_ms: 60_000)
+      ref = Process.monitor(pid)
+
+      assert :ok = CredentialWatch.release("r3", 5_000)
+
+      # no waiting here: it was gone before the answer
+      assert_received {:DOWN, ^ref, :process, ^pid, :normal}
+      home!(ctx.rt, "r3", delivered)
+      new = start!(ctx, "r3", delivered, interval_ms: 60_000)
+      assert new != pid
+      assert CredentialWatch.run_ids() == ["r3"]
+    end
+
     test "a watch that cannot answer in time is busy: the new open must not write over it",
          ctx do
       delivered = login("rt-delivered")

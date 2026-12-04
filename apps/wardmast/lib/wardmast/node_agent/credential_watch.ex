@@ -136,15 +136,47 @@ defmodule Wardmast.NodeAgent.CredentialWatch do
   @doc """
   A new open of `run` takes its config home: what a watch still holds gets one last try,
   then the watch removes the home and ends, before it answers. `:ok` once no watch holds
-  it (or none ran); `{:error, :busy}` when the watch did not answer in `timeout`, so the
-  home may still go under a new one: the open is refused rather than raced.
+  it (or none ran): the old watch is gone, so the new open may watch the run under the
+  same name at once. `{:error, :busy}` when the watch did not answer, or end, in
+  `timeout`, so the home may still go under a new one: the open is refused rather than
+  raced.
   """
   @spec release(String.t(), timeout()) :: :ok | {:error, :busy}
   def release(run, timeout \\ @finish_timeout_ms) do
-    GenServer.call(via(run), :release, timeout)
+    case GenServer.whereis(via(run)) do
+      nil -> :ok
+      pid -> release_watch(pid, timeout)
+    end
+  end
+
+  # The watch ends as it answers, but a registry frees its name only once it is dead.
+  defp release_watch(pid, timeout) do
+    ref = Process.monitor(pid)
+
+    with :ok <- call_release(pid, timeout),
+         :ok <- await_down(ref, pid, timeout) do
+      :ok
+    else
+      :busy ->
+        Process.demonitor(ref, [:flush])
+        {:error, :busy}
+    end
+  end
+
+  defp call_release(pid, timeout) do
+    GenServer.call(pid, :release, timeout)
   catch
-    :exit, {:timeout, _} -> {:error, :busy}
+    :exit, {:timeout, _} -> :busy
+    # already ending, or gone: its `DOWN` follows
     :exit, _ -> :ok
+  end
+
+  defp await_down(ref, pid, timeout) do
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+    after
+      timeout -> :busy
+    end
   end
 
   @doc "The runs a watch is held for (the reaper leaves their secrets directory alone)."

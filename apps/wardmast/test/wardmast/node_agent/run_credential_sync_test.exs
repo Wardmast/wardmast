@@ -278,7 +278,7 @@ defmodule Wardmast.NodeAgent.RunCredentialSyncTest do
 
     # and by the exit report the login is gone from the tmpfs
     refute File.exists?(codex_home)
-    assert CredentialWatch.run_ids() == []
+    wait_until(fn -> CredentialWatch.run_ids() == [] end)
   end
 
   test "a cancelled run's last rotation lands before its exit", ctx do
@@ -350,7 +350,7 @@ defmodule Wardmast.NodeAgent.RunCredentialSyncTest do
     # the route is back: the bytes land, then the home goes
     primary_answers(ctx.primary, [], 200)
     wait_until(fn -> not File.exists?(codex_home) end)
-    assert CredentialWatch.run_ids() == []
+    wait_until(fn -> CredentialWatch.run_ids() == [] end)
     refute File.exists?(Secrets.dir(ctx.rt, "s5"))
   end
 
