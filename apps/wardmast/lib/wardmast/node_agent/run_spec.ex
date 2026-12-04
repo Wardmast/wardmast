@@ -57,6 +57,7 @@ defmodule Wardmast.NodeAgent.RunSpec do
   which a crash report prints.
   """
 
+  alias Wardmast.NodeAgent.CredentialWatch
   alias Wardmast.NodeAgent.PullAuth
 
   @derive {Inspect, except: [:secrets, :secret_files, :pull_auth]}
@@ -177,6 +178,31 @@ defmodule Wardmast.NodeAgent.RunSpec do
   end
 
   def validate(_other), do: refuse(:not_a_map)
+
+  @doc """
+  The login the run rotates and carries back (SI9a, SI10; `docs/design/remote-workers.md`
+  §21.3.3): `%{provider:, link:}` for the `secret_files` entry linked at a provider's login
+  file (`Wardmast.NodeAgent.CredentialWatch.provider_of/1`: Codex's `auth.json`) under a
+  tmpfs `config_dir`, else `nil`. Never the bytes. Takes a validated spec or an atom-keyed
+  map of the same shape, as `Wardmast.NodeAgent.K8s.PodSpec.build/2` does.
+  """
+  @spec login(t() | map()) :: %{provider: String.t(), link: String.t()} | nil
+  def login(%{secret_files: files, mounts: mounts}) when is_map(files) and is_list(mounts) do
+    if Enum.any?(mounts, &(is_map(&1) and &1[:kind] == "config_dir" and &1[:tmpfs] == true)) do
+      files
+      |> Enum.sort()
+      |> Enum.find_value(fn
+        {_name, %{link: link}} when is_binary(link) ->
+          if provider = CredentialWatch.provider_of(link),
+            do: %{provider: provider, link: link}
+
+        _file ->
+          nil
+      end)
+    end
+  end
+
+  def login(_spec), do: nil
 
   @doc "Whether `spec` names `secrets` (so a caller can avoid logging it)."
   @spec redact(map()) :: map()

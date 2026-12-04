@@ -37,10 +37,19 @@ defmodule Wardmast.NodeAgent.PodChannel.Runs do
   The run table also holds each run's **command mailbox** (`push_command/3`,
   `await_commands/3`): what the controller tells the in-pod snapshotter over
   `GET :9444/commands`, long-polled.
+
+  And, from SI10, which **login** the run's pod carries back (`credential/2`): the provider
+  (`"codex"`) whose `auth.json` the spec delivered under a memory config home
+  (`Wardmast.NodeAgent.RunSpec.login/1`), so `PUT :9444/credential` is relayed to the
+  primary's `PUT /nodes/runs/:run/credentials/<provider>` with the provider *this table*
+  names, never one the pod asks for. The name (not the login) rides the record as
+  `"credential"`, so an adopted run keeps it; a run without a login writes the record it
+  always did.
   """
 
   use GenServer
 
+  alias Wardmast.NodeAgent.CredentialWatch
   alias Wardmast.NodeAgent.PodChannel.{BootBundle, BootNonce, Cert}
   alias Wardmast.NodeAgent.RunSpec
 
@@ -131,6 +140,15 @@ defmodule Wardmast.NodeAgent.PodChannel.Runs do
           {:ok, [map()]} | {:error, :unknown_run}
   def await_commands(server \\ __MODULE__, run, wait_ms),
     do: GenServer.call(server, {:await, run, wait_ms}, wait_ms + 5_000)
+
+  @doc """
+  The provider whose login `run`'s pod may carry back over `PUT :9444/credential` (SI10):
+  `{:ok, "codex"}`, `{:error, :no_login}` (the run's spec delivered none), or
+  `{:error, :unknown_run}` (not in the table, released, or past its deadline).
+  """
+  @spec credential(GenServer.server(), String.t()) ::
+          {:ok, String.t()} | {:error, :no_login | :unknown_run}
+  def credential(server \\ __MODULE__, run), do: GenServer.call(server, {:credential, run})
 
   @doc "The ids of the runs in the table."
   @spec live_runs(GenServer.server()) :: [String.t()]
@@ -232,6 +250,14 @@ defmodule Wardmast.NodeAgent.PodChannel.Runs do
     end
   end
 
+  def handle_call({:credential, run}, _from, state) do
+    case fetch(state, run) do
+      {:ok, %{credential: provider}} when is_binary(provider) -> {:reply, {:ok, provider}, state}
+      {:ok, _r} -> {:reply, {:error, :no_login}, state}
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
   def handle_call(:live_runs, _from, state), do: {:reply, Map.keys(state.runs), state}
 
   def handle_call({:waiting, run}, _from, state),
@@ -287,6 +313,7 @@ defmodule Wardmast.NodeAgent.PodChannel.Runs do
       spec_bridges: names,
       bridges: MapSet.new(names),
       leaves: leaves,
+      credential: login_provider(spec),
       deadline: deadline,
       pod_ip: nil,
       commands: [],
@@ -297,14 +324,23 @@ defmodule Wardmast.NodeAgent.PodChannel.Runs do
     {:ok, nonce, %{state | nonces: nonces, runs: Map.put(state.runs, spec.run, run)}}
   end
 
+  defp login_provider(spec) do
+    case RunSpec.login(spec) do
+      %{provider: provider} -> provider
+      nil -> nil
+    end
+  end
+
   # ---- the record, across a restart ----------------------------------------------------
 
   defp record_of(r) do
-    %{
+    record = %{
       "bridges" => r.spec_bridges,
       "leaves" => Map.new(r.leaves, fn {ou, leaf} -> {ou, fingerprint(leaf)} end),
       "deadline" => DateTime.to_iso8601(r.deadline)
     }
+
+    if r.credential, do: Map.put(record, "credential", r.credential), else: record
   end
 
   defp fingerprint(%{der: der}), do: Base.encode16(:crypto.hash(:sha256, der), case: :lower)
@@ -314,6 +350,7 @@ defmodule Wardmast.NodeAgent.PodChannel.Runs do
     now = state.now.()
 
     with {:ok, names, leaves, deadline} <- parse_record(record),
+         {:ok, credential} <- record_credential(record),
          :ok <- not_expired(deadline, now) do
       ms = min(max(DateTime.diff(deadline, now, :millisecond), 0), @max_timer_ms)
       timer = Process.send_after(self(), {:expire, run}, ms)
@@ -323,6 +360,7 @@ defmodule Wardmast.NodeAgent.PodChannel.Runs do
         spec_bridges: names,
         bridges: MapSet.new(names),
         leaves: leaves,
+        credential: credential,
         deadline: deadline,
         pod_ip: nil,
         commands: [],
@@ -347,6 +385,16 @@ defmodule Wardmast.NodeAgent.PodChannel.Runs do
   end
 
   defp parse_record(_record), do: {:error, :bad_record}
+
+  # Absent: the run carries no login back (every record before SI10). Present: one of the
+  # providers this agent syncs, or the record is damaged.
+  defp record_credential(%{"credential" => provider}) do
+    if provider in CredentialWatch.providers(),
+      do: {:ok, provider},
+      else: {:error, :bad_record}
+  end
+
+  defp record_credential(_record), do: {:ok, nil}
 
   defp sha256_hex?(hex), do: is_binary(hex) and hex =~ ~r/\A[0-9a-f]{64}\z/
 

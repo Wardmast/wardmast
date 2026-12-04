@@ -713,5 +713,36 @@ defmodule Wardmast.NodeAgent.RunSpecTest do
       refute inspect(s) =~ "RT-SI8-SPEC"
       refute inspect(RunSpec.redact(raw)) =~ Base.encode64(@auth)
     end
+
+    # SI10: the pod builder and the controller's relay name the run's login by this, so a
+    # pod carries back exactly what a machine agent's `CredentialWatch` would.
+    test "login/1 names the provider and the link of the run's login, never its bytes" do
+      {:ok, s} = RunSpec.validate(codex_spec(codex_files()))
+      assert RunSpec.login(s) == %{provider: "codex", link: "auth.json"}
+      refute inspect(RunSpec.login(s)) =~ "RT-SI8-SPEC"
+
+      # a plain atom-keyed map of the same shape (what `PodSpec.build/2` also takes)
+      assert RunSpec.login(Map.from_struct(s)) == %{provider: "codex", link: "auth.json"}
+    end
+
+    test "login/1 is nil without a delivered login or without a tmpfs config dir" do
+      {:ok, no_login} = RunSpec.validate(codex_spec(Map.delete(codex_files(), "codex-auth")))
+      assert RunSpec.login(no_login) == nil
+
+      {:ok, plain} = RunSpec.validate(spec())
+      assert RunSpec.login(plain) == nil
+
+      # agy's file credentials ride `secret_files` too, linked under a disk config dir
+      agy =
+        spec(%{
+          "mounts" => spec()["mounts"] ++ [%{"kind" => "config_dir", "path" => "/w/.gemini"}],
+          "secret_files" => %{
+            "agy-mcp.json" => %{"content" => Base.encode64("{}"), "link" => "auth.json"}
+          }
+        })
+
+      {:ok, agy} = RunSpec.validate(agy)
+      assert RunSpec.login(agy) == nil
+    end
   end
 end

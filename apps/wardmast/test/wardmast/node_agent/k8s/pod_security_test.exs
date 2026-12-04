@@ -22,17 +22,39 @@ defmodule Wardmast.NodeAgent.K8s.PodSecurityTest do
       "no mounts but the worktree" =>
         build!(
           run_spec(%{"mounts" => [%{"kind" => "worktree", "path" => "/w/t"}], "cwd" => "/w/t"})
-        )
+        ),
+      # SI10: a Codex run's `CODEX_HOME` is a memory emptyDir of its own
+      "codex" => build!(codex_spec())
     }
   end
 
   defp opts, do: [registry: registry(), image_prefixes: ["docker.io/pgsty/"]]
 
   describe "built pods" do
-    for name <- ["minimal", "bridges", "services", "no mounts but the worktree"] do
+    for name <- ["minimal", "bridges", "services", "no mounts but the worktree", "codex"] do
       test "#{name} passes baseline, restricted and the arbiter rules" do
         pod = Map.fetch!(pods(), unquote(name))
         assert PodSecurity.check(pod, opts()) == :ok
+      end
+    end
+
+    # SI10: the login lives in the `config-home` volume, so nothing may put it on storage.
+    test "the Codex home swapped for a hostPath, a PVC or a Secret is a violation" do
+      for {swap, rule} <- [
+            {%{"hostPath" => %{"path" => "/var/lib/codex"}}, :host_path_volumes},
+            {%{"persistentVolumeClaim" => %{"claimName" => "codex"}}, :volumes},
+            {%{"secret" => %{"secretName" => "codex-login"}}, :volumes}
+          ] do
+        pod =
+          update_in(pods()["codex"], ["spec", "volumes"], fn volumes ->
+            Enum.map(volumes, fn
+              %{"name" => "config-home"} -> Map.put(swap, "name", "config-home")
+              v -> v
+            end)
+          end)
+
+        assert {:error, violations} = PodSecurity.check(pod, opts())
+        assert rule in Enum.map(violations, & &1.rule), inspect(swap)
       end
     end
 

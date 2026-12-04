@@ -164,6 +164,9 @@ defmodule Wardmast.NodeAgent.Backend.K8sTest do
                "namespace" => "wardmast-workers",
                "install" => %{"method" => "manifest"},
                "registries" => ["#{Fx.registry()}/"],
+               # SI10: the pod's snapshotter carries a Codex login's rotations back
+               # through the controller's `:9444/credential` relay
+               "credential_sync" => ["codex"],
                # bd-b2t0kw: no word from the primary yet, so no agy
                "agy" => false,
                "agy_missing" => "image"

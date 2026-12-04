@@ -485,6 +485,44 @@ defmodule Wardmast.Worker.ContainerSpawnRemoteCodexTest do
     end
   end
 
+  # SI10: the same primary-side spec, for a cluster node, through the controller's two gates
+  # (`RunSpec.validate/1`, `PodSpec.build/2`): the pod holds `CODEX_HOME` on its memory
+  # volume, with `sessions/` on `work`, and the login is nowhere in the pod object.
+  test "a cluster node's pod puts the run's CODEX_HOME on its memory volume (SI10)", ctx do
+    alias Wardmast.NodeAgent.K8s.PodSpec
+    alias Wardmast.Test.K8sPodFixtures, as: Fx
+
+    node = %{id: Ecto.UUID.generate(), kind: "cluster", caps: %{"image" => "registry"}}
+    {:ok, request} = ContainerSpawn.prepare_remote(Keyword.put(ctx.opts, :node, node))
+    wire = wire_spec!(ctx, request)
+
+    assert {:ok, run_spec} = RunSpec.validate(wire)
+    assert RunSpec.login(run_spec) == %{provider: "codex", link: "auth.json"}
+
+    assert {:ok, pod} =
+             PodSpec.build(Fx.put_ref(run_spec), Fx.config(%{install_id: run_spec.install}))
+
+    home = request.config_dir
+
+    assert %{"emptyDir" => %{"medium" => "Memory", "sizeLimit" => "8Mi"}} =
+             Enum.find(pod["spec"]["volumes"], &(&1["name"] == "config-home"))
+
+    assert %{"name" => "config-home", "mountPath" => ^home} =
+             Enum.find(Fx.worker(pod)["volumeMounts"], &(&1["mountPath"] == home))
+
+    assert %{"name" => "work", "subPath" => "claude-config/sessions"} =
+             Enum.find(Fx.worker(pod)["volumeMounts"], &(&1["mountPath"] == home <> "/sessions"))
+
+    assert %{"name" => "ARB_CREDENTIAL_LINK", "value" => "auth.json"} in Fx.container(
+             pod,
+             "snapshotter"
+           )["env"]
+
+    text = Jason.encode!(pod)
+    refute text =~ @refresh
+    refute text =~ Base.encode64(auth(@refresh))
+  end
+
   test "placement sends Codex only to a node whose agent carries its login back (SI9a)" do
     config = %Wardmast.NodeAgent.Config{node_id: "n1", version: "1.0.0"}
     caps = Wardmast.NodeAgent.Protocol.hello(config, %{})["caps"]

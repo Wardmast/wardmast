@@ -1,0 +1,442 @@
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    wardmast.dev/events: '1'
+  labels:
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/name: wardmast-worker
+    wardmast.dev/install: inst-1
+    wardmast.dev/node: node-1
+    wardmast.dev/run: run-0123456789abcdef
+    wardmast.dev/task: bd-1nfuq5
+  name: arb-run-0123456789ab
+  namespace: wardmast-workers
+  ownerReferences:
+    - apiVersion: apps/v1
+      kind: Deployment
+      name: wardmast-controller
+      uid: '0b6c1d7e-8f35-4a58-9c1f-3d2f1b1c1a11'
+spec:
+  activeDeadlineSeconds: 5400
+  automountServiceAccountToken: false
+  containers:
+    - command:
+        - tini
+        - --
+        - sh
+        - -c
+        - |
+          set -eu
+          set -a
+          # shellcheck source=/dev/null
+          . /run/arb/env
+          set +a
+          rm -f /run/arb/env
+
+          if [ "$${ARB_EVENTS:-}" != 1 ]; then
+            exec "$$@"
+          fi
+
+          # The event feed (bd-1nl506). The agent's stdout and stderr are teed to an NDJSON file
+          # and shipped to the controller in byte-offset chunks (POST /events), which the primary
+          # reads instead of the kubelet's log; the log keeps the same bytes for a human. The
+          # command keeps its argv and its exit status; SIGTERM/SIGINT are forwarded to it.
+          umask 077
+          events_dir=$${ARB_EVENTS_DIR:-$${HOME:-/tmp}/.arb-events}
+          run_dir=$${ARB_RUN_DIR:-/run/arb}
+          ca_file=$${ARB_CA_FILE:-/etc/arb/ca/ca.crt}
+          chunk=$${ARB_EVENTS_CHUNK:-262144}
+          addr=$${ARB_BRIDGE_ADDR:-}
+          case $$addr in
+            *:*) addr="[$$addr]" ;;
+          esac
+          channel=$${ARB_EVENTS_URL:-https://$${addr}:$${ARB_CHANNEL_PORT:-9444}/events}
+          mkdir -p "$$events_dir"
+          events=$$events_dir/events.ndjson
+          fifo=$$events_dir/events.fifo
+          part=$$events_dir/part
+          reply=$$events_dir/reply
+          rm -f "$$events" "$$fifo"
+          : >"$$events"
+          mkfifo "$$fifo"
+
+          tee -a "$$events" <"$$fifo" &
+          tee_pid=$$!
+          "$$@" <&0 >"$$fifo" 2>&1 &
+          cmd_pid=$$!
+          trap 'echo "arbiter entry: got a signal, forwarding SIGTERM to the command (pid $$cmd_pid)" >&2; printf "\narbiter entry: got a signal, forwarding SIGTERM to the command (pid %s)\n" "$$cmd_pid" >>"$$events"; kill -TERM "$$cmd_pid" 2>/dev/null || true' TERM INT
+
+          # Bytes of the file the controller holds. It is the controller's word (`next` in the
+          # reply) that moves it, in either direction: a restarted controller asks for a rewind.
+          sent=0
+          code=000
+
+          post() {
+            tail -c +$$((sent + 1)) "$$events" 2>/dev/null | head -c "$$chunk" >"$$part"
+            # --noproxy '*' (and -q, no curlrc): this script runs with the agent's environment,
+            # whose HTTPS_PROXY names the egress proxy; the controller is not behind it, and a
+            # CONNECT to the proxy is refused, so no chunk would ever arrive (bd-db8ez4).
+            code=$$(curl -q -sS --noproxy '*' --cacert "$$ca_file" \
+              --cert "$$run_dir/tls/control.crt" --key "$$run_dir/tls/control.key" \
+              --max-time 30 -X POST -H "x-arb-offset: $$sent" -H "x-arb-final: $$1" \
+              --data-binary @"$$part" -o "$$reply" -w '%{http_code}' "$$channel" 2>/dev/null) || code=000
+            case $$code in
+              200 | 409)
+                next=$$(sed -n 's/.*"next" *: *\([0-9][0-9]*\).*/\1/p' "$$reply" 2>/dev/null | head -n 1)
+                if [ -n "$$next" ]; then
+                  sent=$$next
+                elif [ "$$code" = 200 ]; then
+                  sent=$$((sent + $$(wc -c <"$$part")))
+                fi
+                return 0
+                ;;
+            esac
+            return 1
+          }
+
+          # While the command runs: ship whatever has been written, poll for more.
+          while kill -0 "$$cmd_pid" 2>/dev/null; do
+            size=$$(wc -c <"$$events")
+            if [ "$$sent" -lt "$$size" ]; then
+              if post 0; then continue; fi
+              sleep 2
+            fi
+            sleep 0.5
+          done
+
+          status=0
+          wait "$$cmd_pid" || status=$$?
+          if [ "$$status" -gt 128 ]; then
+            end_note="arbiter entry: the command ended by signal $$((status - 128)) (exit $$status)"
+          else
+            end_note="arbiter entry: the command exited with status $$status"
+          fi
+          echo "$$end_note" >&2
+
+          # The tee ends with the command's last write; a background process of the command that
+          # still holds the pipe open does not get to hold the run back.
+          waited=0
+          while kill -0 "$$tee_pid" 2>/dev/null && [ "$$waited" -lt 50 ]; do
+            sleep 0.1
+            waited=$$((waited + 1))
+          done
+
+          # The same line goes into the shipped feed (the primary reads it, not the kubelet log),
+          # so a review gate can say who ended the CLI (bd-1wb8k1). The leading newline keeps it
+          # off a last write that had none.
+          printf '\n%s\n' "$$end_note" >>"$$events"
+
+          # The rest, and then the end of the feed: a chunk marked final. A feed that is cut short
+          # (this loop gives up, or the container is killed) is the controller's to notice: it
+          # drops a last line with no newline and reports the stream as truncated.
+          tries=0
+          rounds=0
+          while [ "$$tries" -lt "$${ARB_EVENTS_FINAL_TRIES:-30}" ] && [ "$$rounds" -lt 100000 ]; do
+            rounds=$$((rounds + 1))
+            size=$$(wc -c <"$$events")
+            final=0
+            if [ "$$sent" -ge "$$size" ]; then final=1; fi
+            if post "$$final"; then
+              if [ "$$final" = 1 ] && [ "$$code" = 200 ]; then break; fi
+            else
+              tries=$$((tries + 1))
+              sleep 1
+            fi
+          done
+
+          exit "$$status"
+        - sh
+        - codex
+        - exec
+        - --json
+        - do the thing
+      env:
+        - name: ARB_BRIDGES
+          value: ''
+        - name: ARB_BRIDGE_ADDR
+          value: 10.43.98.199
+        - name: ARB_EVENTS
+          value: '1'
+        - name: ARB_WORKER_BEAD_ID
+          value: bd-1nfuq5
+        - name: CODEX_HOME
+          value: /var/lib/arb/run/codex-home
+        - name: HEX_HOME
+          value: /var/lib/arb/run/home/.hex
+        - name: HOME
+          value: /var/lib/arb/run/home
+        - name: MIX_HOME
+          value: /opt/toolchain/mix
+      image: registry.example.test/arbiter/beam@sha256:abababababababababababababababababababababababababababababababab
+      imagePullPolicy: IfNotPresent
+      name: worker
+      resources:
+        limits:
+          cpu: 1500m
+          ephemeral-storage: 9Gi
+          memory: 3Gi
+        requests:
+          cpu: '1'
+          ephemeral-storage: 4Gi
+          memory: 2Gi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        privileged: false
+        procMount: Default
+        readOnlyRootFilesystem: true
+      volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+        - mountPath: /run/arb
+          name: run
+        - mountPath: /etc/arb/ca
+          name: ca
+          readOnly: true
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5
+          name: work
+          subPath: wt
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git
+          name: work
+          subPath: wt/.git
+        - mountPath: /var/lib/arb/run/home
+          name: work
+          subPath: home
+        - mountPath: /var/lib/arb/run/codex-home
+          name: config-home
+        - mountPath: /var/lib/arb/run/prompt.md
+          name: run
+          readOnly: true
+          subPath: prompt-0
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git/config
+          name: work
+          readOnly: true
+          subPath: wt/.git/config
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git/hooks
+          name: work
+          readOnly: true
+          subPath: wt/.git/hooks
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git/commondir
+          name: work
+          readOnly: true
+          subPath: wt/.git/commondir
+        - mountPath: /var/lib/arb/run/codex-home/sessions
+          name: work
+          subPath: claude-config/sessions
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git/objects/info/alternates
+          name: work
+          readOnly: true
+          subPath: wt/.git/objects/info/alternates
+      workingDir: /home/arbiter/worktrees/bd-1nfuq5
+  dnsConfig:
+    nameservers:
+      - 127.0.0.1
+  dnsPolicy: None
+  enableServiceLinks: false
+  hostUsers: false
+  initContainers:
+    - command:
+        - sh
+        - -c
+        - |
+          set -eu
+          # step 0: the netpol gate (K1-A3). Refused means the policy is programmed.
+          gate_host=$${ARB_GATE_ADDR%:*}
+          gate_port=$${ARB_GATE_ADDR##*:}
+          tries=0
+          max=$$(( $${ARB_GATE_TIMEOUT_S:-30} * 10 ))
+          while socat -T1 /dev/null "TCP:$${gate_host}:$${gate_port},connect-timeout=1" >/dev/null 2>&1; do
+            tries=$$((tries + 1))
+            if [ "$$tries" -ge "$$max" ]; then
+              echo "arbiter seed: the network policy is not enforced (netpol_unenforced)" >&2
+              exit 70
+            fi
+            sleep 0.1
+          done
+          exec /opt/arbiter/bin/seed
+      env:
+        - name: ARB_BOOT_NONCE
+          value: nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+        - name: ARB_BRIDGE_ADDR
+          value: 10.43.98.199
+        - name: ARB_CONFIG_DIR
+          value: /var/lib/arb/run/codex-home
+        - name: ARB_CONFIG_HOME
+          value: /arb/config-home
+        - name: ARB_CREDENTIAL_LINK
+          value: auth.json
+        - name: ARB_GATE_ADDR
+          value: 10.43.0.1:443
+        - name: ARB_GATE_TIMEOUT_S
+          value: '30'
+        - name: ARB_HOME
+          value: /var/lib/arb/run/home
+        - name: ARB_RUN
+          value: run-0123456789abcdef
+        - name: ARB_WORKTREE
+          value: /home/arbiter/worktrees/bd-1nfuq5
+        - name: ARB_WORK_ROOT
+          value: /arb/work
+        - name: HOME
+          value: /tmp
+      image: registry.example.test/arbiter/beam@sha256:abababababababababababababababababababababababababababababababab
+      imagePullPolicy: IfNotPresent
+      name: seed
+      resources:
+        limits:
+          cpu: 400m
+          ephemeral-storage: 1Gi
+          memory: 512Mi
+        requests:
+          cpu: 100m
+          ephemeral-storage: 128Mi
+          memory: 256Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        privileged: false
+        procMount: Default
+        readOnlyRootFilesystem: true
+      terminationMessagePolicy: FallbackToLogsOnError
+      volumeMounts:
+        - mountPath: /arb/work
+          name: work
+        - mountPath: /tmp
+          name: tmp
+        - mountPath: /run/arb
+          name: run
+        - mountPath: /etc/arb/ca
+          name: ca
+          readOnly: true
+        - mountPath: /arb/config-home
+          name: config-home
+    - command:
+        - tini
+        - --
+        - /opt/arbiter/bin/snapshotter
+      env:
+        - name: ARB_BRIDGE_ADDR
+          value: 10.43.98.199
+        - name: ARB_CONFIG_DIR
+          value: /var/lib/arb/run/codex-home
+        - name: ARB_CREDENTIAL_LINK
+          value: auth.json
+        - name: ARB_RUN
+          value: run-0123456789abcdef
+        - name: ARB_SNAPSHOT_INTERVAL_S
+          value: '300'
+        - name: ARB_TERMINATION_GRACE_S
+          value: '120'
+        - name: ARB_WORKTREE
+          value: /home/arbiter/worktrees/bd-1nfuq5
+        - name: ARB_WORK_LIMIT_BYTES
+          value: '8589934592'
+        - name: HOME
+          value: /var/lib/arb/run/home
+      image: registry.example.test/arbiter/beam@sha256:abababababababababababababababababababababababababababababababab
+      imagePullPolicy: IfNotPresent
+      name: snapshotter
+      resources:
+        limits:
+          cpu: 400m
+          ephemeral-storage: 1Gi
+          memory: 512Mi
+        requests:
+          cpu: 100m
+          ephemeral-storage: 128Mi
+          memory: 256Mi
+      restartPolicy: Always
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        privileged: false
+        procMount: Default
+        readOnlyRootFilesystem: true
+      volumeMounts:
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5
+          name: work
+          subPath: wt
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git
+          name: work
+          subPath: wt/.git
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git/config
+          name: work
+          readOnly: true
+          subPath: wt/.git/config
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git/hooks
+          name: work
+          readOnly: true
+          subPath: wt/.git/hooks
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git/commondir
+          name: work
+          readOnly: true
+          subPath: wt/.git/commondir
+        - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git/objects/info/alternates
+          name: work
+          readOnly: true
+          subPath: wt/.git/objects/info/alternates
+        - mountPath: /var/lib/arb/run/home
+          name: work
+          subPath: home
+        - mountPath: /var/lib/arb/run/codex-home
+          name: config-home
+          readOnly: true
+        - mountPath: /var/lib/arb/run/codex-home/sessions
+          name: work
+          readOnly: true
+          subPath: claude-config/sessions
+        - mountPath: /tmp
+          name: tmp
+        - mountPath: /run/arb
+          name: run
+        - mountPath: /etc/arb/ca
+          name: ca
+          readOnly: true
+  priorityClassName: wardmast-worker
+  restartPolicy: Never
+  securityContext:
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+    runAsGroup: 10001
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccountName: wardmast-worker
+  terminationGracePeriodSeconds: 120
+  topologySpreadConstraints:
+    - labelSelector:
+        matchLabels:
+          app.kubernetes.io/component: worker
+          wardmast.dev/node: node-1
+      maxSkew: 1
+      nodeAffinityPolicy: Honor
+      nodeTaintsPolicy: Honor
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+  volumes:
+    - emptyDir:
+        sizeLimit: 8Gi
+      name: work
+    - emptyDir:
+        sizeLimit: 1Gi
+      name: tmp
+    - emptyDir:
+        medium: Memory
+        sizeLimit: 64Mi
+      name: run
+    - configMap:
+        name: wardmast-ca
+      name: ca
+    - emptyDir:
+        medium: Memory
+        sizeLimit: 8Mi
+      name: config-home

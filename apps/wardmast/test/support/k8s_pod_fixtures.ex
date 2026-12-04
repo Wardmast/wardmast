@@ -59,6 +59,61 @@ defmodule Wardmast.Test.K8sPodFixtures do
     %{spec | image: Map.put(image, :ref, ref || "#{@registry}/beam@sha256:#{@digest}")}
   end
 
+  @codex_home "/var/lib/arb/run/codex-home"
+  @codex_login ~s({"auth_mode":"chatgpt","tokens":{"refresh_token":"RT-SI10-POD-LOGIN","account_id":"acct-1"}})
+
+  @doc "The Codex run's `CODEX_HOME` (the primary's path) in `codex_wire_spec/1`."
+  def codex_home, do: @codex_home
+
+  @doc "The login `codex_wire_spec/1` delivers: it must never appear in a pod."
+  def codex_login, do: @codex_login
+
+  @doc """
+  The wire form of a Codex run (SI8, SI10) as `ContainerSpawn.remote_spec/3` builds it: the
+  `config_dir` is the run's `CODEX_HOME` with `"tmpfs": true`, and the login, the backend
+  config, the worker memory and the exec-policy rules ride `secret_files`, each linked at
+  its path under that home.
+  """
+  def codex_wire_spec(overrides \\ %{}) do
+    mounts =
+      Enum.map(wire_spec()["mounts"], fn
+        %{"kind" => "config_dir"} ->
+          %{"kind" => "config_dir", "path" => @codex_home, "files" => %{}, "tmpfs" => true}
+
+        mount ->
+          mount
+      end)
+
+    wire_spec(
+      Map.merge(
+        %{
+          "mounts" => mounts,
+          "env" => %{"ARB_WORKER_BEAD_ID" => "bd-1nfuq5", "CODEX_HOME" => @codex_home},
+          "secrets" => %{"ARBITER_MCP_TOKEN" => "arb-mcp-SECRET-VALUE"},
+          "secret_files" => %{
+            "codex-auth" => %{"content" => Base.encode64(@codex_login), "link" => "auth.json"},
+            "codex-config" => %{
+              "content" => Base.encode64("model = \"gpt-5-codex\"\n"),
+              "link" => "config.toml"
+            },
+            "codex-agents" => %{"content" => Base.encode64("# worker\n"), "link" => "AGENTS.md"},
+            "codex-rules" => %{
+              "content" => Base.encode64("prefix_rule()\n"),
+              "link" => "rules/arbiter.rules"
+            }
+          },
+          "command" => ["codex", "exec", "--json", "do the thing"]
+        },
+        overrides
+      )
+    )
+  end
+
+  def codex_spec(overrides \\ %{}) do
+    {:ok, spec} = RunSpec.validate(codex_wire_spec(overrides))
+    put_ref(spec)
+  end
+
   def with_bridges(overrides \\ %{}) do
     wire_spec(
       Map.merge(
