@@ -67,7 +67,9 @@ defmodule Wardmast.Nodes.CredentialSync do
       with {:ok, staged} <- stage(scratch, body) do
         try do
           result = AuthSync.sync(source, staged)
-          if result != :invalid, do: refresh_mirror(grant, body)
+          # Only a login AuthSync trusts reaches the mirror: a :superseded upload (older,
+          # future-stamped or another account's) must not become the run's re-open credential.
+          if result in [:adopted, :unchanged], do: refresh_mirror(grant, body)
           {:ok, result}
         after
           File.rm(staged)
