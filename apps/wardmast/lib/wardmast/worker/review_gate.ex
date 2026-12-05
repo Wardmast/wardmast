@@ -308,6 +308,11 @@ defmodule Wardmast.Worker.ReviewGate do
   # from looping forever.
   @default_interrupt_retries 3
 
+  # bd-aje0xn: re-runs of a reviewer pass that died on a transient gateway /
+  # network error (a timed-out request, a dropped connection), per round. One:
+  # a blip that outlasts it is an outage worth a human's attention, not a loop.
+  @default_transient_retries 1
+
   # Cap on the implementer transcript recorded into the thread and re-embedded
   # into every round-2+ re-review prompt (`rereview_prompt/1`). Left uncapped, a
   # real implementer's full stdout — every file read, tool-call narration, and
@@ -1129,6 +1134,10 @@ defmodule Wardmast.Worker.ReviewGate do
       interrupt_retries_left: Keyword.get(opts, :interrupt_retries, @default_interrupt_retries),
       initial_interrupt_retries:
         Keyword.get(opts, :interrupt_retries, @default_interrupt_retries),
+      # bd-aje0xn: per-round budget of re-runs after a transient gateway error.
+      transient_retries_left: Keyword.get(opts, :transient_retries, @default_transient_retries),
+      initial_transient_retries:
+        Keyword.get(opts, :transient_retries, @default_transient_retries),
       # Stored so finish_revise/1 can reset retries_left at the start of each
       # new round — the retry budget is per-round, not ReviewGate-lifetime.
       initial_retries: Keyword.get(opts, :verdict_retries, @default_verdict_retries),
@@ -4367,6 +4376,13 @@ defmodule Wardmast.Worker.ReviewGate do
       %StopReason{category: :quota_exhausted} = reason ->
         handle_reviewer_quota_exhausted(state, reason)
 
+      # bd-aje0xn: a gateway / network error (a timed-out request, a dropped
+      # connection) is transient, unlike the rest of the infra failures: the same
+      # pass re-run once the connection is back converges. Re-run it once before
+      # parking.
+      %StopReason{category: :gateway_error} = reason ->
+        handle_reviewer_gateway_error(state, reason)
+
       %StopReason{category: category} = reason when category in @infra_failure_categories ->
         Logger.warning(
           "ReviewGate: reviewer for task=#{state.task_id} died of an infrastructure " <>
@@ -5634,6 +5650,8 @@ defmodule Wardmast.Worker.ReviewGate do
         retries_left: state.initial_retries,
         interrupt_retries_left:
           Map.get(state, :initial_interrupt_retries, @default_interrupt_retries),
+        transient_retries_left:
+          Map.get(state, :initial_transient_retries, @default_transient_retries),
         attempt: 0,
         disposition_check: nil,
         disposition_source: nil,
@@ -6043,7 +6061,10 @@ defmodule Wardmast.Worker.ReviewGate do
       when category in [:stream_schema_drift, :agent_print_timeout] ->
         reason
 
-      %StopReason{category: :quota_exhausted} = reason ->
+      # bd-aje0xn: Codex also exits 0 after a timed-out turn. The same banner gate
+      # applies, so the pass takes the transient re-run a non-zero exit would.
+      %StopReason{category: category} = reason
+      when category in [:quota_exhausted, :gateway_error] ->
         if codex_failure_banner?(ordered), do: reason
 
       _ ->
@@ -6322,6 +6343,56 @@ defmodule Wardmast.Worker.ReviewGate do
   end
 
   # ---- reviewer print-timeout rotation (bd-3hb4ih) -----------------------
+
+  # bd-aje0xn: the reviewer died of a transient gateway / network error. Re-run the
+  # SAME pass (same prompt, fresh reviewer mind) while this round's transient budget
+  # lasts; once it is spent, or the re-run cannot be launched, park exactly as every
+  # other infrastructure failure does. Draws on neither the verdict-retry nor the
+  # round budget: nobody has judged the work yet.
+  defp handle_reviewer_gateway_error(state, %StopReason{} = reason) do
+    left = Map.get(state, :transient_retries_left, 0)
+
+    if left > 0 and is_binary(state.current_prompt) do
+      stop_worker(state)
+      prompt = state.current_prompt
+      state = %{state | transient_retries_left: left - 1}
+
+      case launch_worker(
+             state,
+             timeout_retry_id(state.current_id, state.attempt),
+             :reviewer,
+             prompt,
+             state.command
+           ) do
+        {:ok, relaunched} ->
+          Logger.warning(
+            "ReviewGate: reviewer for task=#{state.task_id} died of a transient gateway " <>
+              "error; re-running the pass (#{left - 1} re-run(s) left this round)"
+          )
+
+          {:reprompt, relaunched}
+
+        # The re-run is waiting for a seat, not failed: hold and ask again, as the
+        # node-loss re-dispatch does.
+        {:error, {:placement_held, info}} ->
+          {:reprompt, hold_for_placement(state, info, {:redispatch, prompt})}
+
+        {:error, _reason} ->
+          park_gateway_error(state, reason)
+      end
+    else
+      park_gateway_error(state, reason)
+    end
+  end
+
+  defp park_gateway_error(state, reason) do
+    Logger.warning(
+      "ReviewGate: reviewer for task=#{state.task_id} died of an infrastructure " <>
+        "failure (gateway_error) with no re-run left; escalating"
+    )
+
+    {:done, finish(state, {:parked, :reviewer_failed, infra_failure_message(reason)})}
+  end
 
   # A reviewer pass ended as `:agent_print_timeout` — the reviewer CLI's OWN
   # internal print-mode wall fired mid-review (bd-1xss5z: agy hard-codes one,
