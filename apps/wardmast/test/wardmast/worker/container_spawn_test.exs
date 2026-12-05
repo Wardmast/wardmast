@@ -298,6 +298,54 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
     end
   end
 
+  describe "prepare_remote/1 test services (bd-4cjf9b)" do
+    test "worker.repos.<repo>.test_services drives the run spec's services and the worker env",
+         ctx do
+      ref = "registry.example/arbiter/x@sha256:" <> String.duplicate("b", 64)
+      node = %{id: Ecto.UUID.generate(), kind: :ssh, caps: %{"image" => "registry"}}
+
+      ws = %Wardmast.Tasks.Workspace{
+        config: %{
+          "worker" => %{"repos" => %{"svc" => %{"test_services" => ["postgres:16", "minio"]}}}
+        }
+      }
+
+      opts =
+        Keyword.merge(ctx.opts,
+          node: node,
+          publish: [stub: fn _ -> {:ok, %{ref: ref}} end],
+          workspace: ws,
+          repo: "svc"
+        )
+
+      assert {:ok, request} = ContainerSpawn.prepare_remote(opts)
+
+      assert request.services == [
+               %{"preset" => "postgres", "version" => 16},
+               %{"preset" => "s3"}
+             ]
+
+      env = Map.new(request.env)
+      assert env["DATABASE_URL"] == "postgres://postgres:postgres@127.0.0.1:5432/app_test"
+      assert env["S3_ENDPOINT"] == "http://127.0.0.1:9000"
+    end
+
+    test "a repo that declares none sends none", ctx do
+      ref = "registry.example/arbiter/x@sha256:" <> String.duplicate("b", 64)
+      node = %{id: Ecto.UUID.generate(), kind: :ssh, caps: %{"image" => "registry"}}
+
+      opts =
+        Keyword.merge(ctx.opts,
+          node: node,
+          publish: [stub: fn _ -> {:ok, %{ref: ref}} end],
+          workspace: %Wardmast.Tasks.Workspace{config: %{"worker" => %{}}},
+          repo: "plain"
+        )
+
+      assert {:ok, %{services: []}} = ContainerSpawn.prepare_remote(opts)
+    end
+  end
+
   # SI4 (`docs/design/remote-workers.md` §21.2.1, §21.4): a run that takes the published
   # image is sent no CLI files, and a machine node that pulls it gets a read credential
   # for that pull, never a push credential.
@@ -1043,6 +1091,42 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
       # And the DATABASE_URL travels as a value in the client's env, named on argv.
       assert {"DATABASE_URL", "postgres://postgres:postgres@127.0.0.1:5432/pgrepo_test"} in wrapped.env
       refute Enum.any?(argv, &String.contains?(&1, "postgres://"))
+    end
+
+    test "worker.repos.<repo>.test_services starts the same pod the app config does", ctx do
+      ws = %Wardmast.Tasks.Workspace{
+        config: %{
+          "worker" => %{"repos" => %{"cfgrepo" => %{"test_services" => ["postgres:16", "minio"]}}}
+        }
+      }
+
+      opts = Keyword.merge(ctx.opts, repo: "cfgrepo", workspace: ws)
+
+      assert {:ok, request} = ContainerSpawn.prepare(opts)
+
+      env = Map.new(request.env)
+      assert env["DATABASE_URL"] == "postgres://postgres:postgres@127.0.0.1:5432/app_test"
+      assert env["S3_ENDPOINT"] == "http://127.0.0.1:9000"
+
+      images =
+        for ["run", "-d" | _] = args <- podman_calls(),
+            do: Enum.at(args, Enum.find_index(args, &(&1 == "--")) + 1)
+
+      assert images == ["docker.io/library/postgres:16-alpine", "docker.io/pgsty/silo"]
+    end
+
+    test "a malformed worker.repos.<repo>.test_services refuses the spawn, starting nothing",
+         ctx do
+      ws = %Wardmast.Tasks.Workspace{
+        config: %{"worker" => %{"repos" => %{"cfgrepo" => %{"test_services" => ["mysql"]}}}}
+      }
+
+      opts = Keyword.merge(ctx.opts, repo: "cfgrepo", workspace: ws)
+
+      assert {:error, {:test_services_unavailable, {:bad_test_service, "mysql"}}} =
+               ContainerSpawn.prepare(opts)
+
+      assert [] = podman_calls()
     end
 
     test "vstim gets no pod and no DATABASE_URL", ctx do

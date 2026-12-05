@@ -930,6 +930,46 @@ defmodule Wardmast.Tasks.WorkspaceTest do
     end
   end
 
+  # bd-4cjf9b
+  describe "worker.test_services validation (bd-4cjf9b)" do
+    defp ts_ws(worker) do
+      Ash.create(Workspace, %{
+        name: "ts-#{System.unique_integer([:positive])}",
+        config: %{"worker" => worker}
+      })
+    end
+
+    test "accepts presets as strings or maps, per repo and workspace-wide, and []" do
+      assert {:ok, _} =
+               ts_ws(%{
+                 "test_services" => ["postgres:15"],
+                 "repos" => %{
+                   "tonic" => %{
+                     "test_services" => [
+                       %{"preset" => "postgres", "version" => 16, "database" => "x_test"},
+                       "minio"
+                     ]
+                   }
+                 }
+               })
+
+      assert {:ok, _} = ts_ws(%{"repos" => %{"tonic" => %{"test_services" => []}}})
+    end
+
+    test "rejects an unknown service, naming the key and the entry" do
+      for {worker, label} <- [
+            {%{"test_services" => ["mysql"]}, "worker.test_services"},
+            {%{"repos" => %{"tonic" => %{"test_services" => ["postgres:1;2"]}}},
+             "worker.repos.tonic.test_services"},
+            {%{"repos" => %{"tonic" => %{"test_services" => "postgres"}}},
+             "worker.repos.tonic.test_services"}
+          ] do
+        assert {:error, %Ash.Error.Invalid{} = err} = ts_ws(worker)
+        assert Exception.message(err) =~ label <> " "
+      end
+    end
+  end
+
   # #1126
   describe "worker.repos.<repo>.ci_backpressure validation (#1126)" do
     defp bp_ws(block) do

@@ -597,6 +597,28 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchema do
       pre_push_max_attempts
                       non-negative integer — send-backs before the run escalates
                       (default 2).
+      test_services   list — the databases and stores a repo's tests run against,
+                      started fresh for EVERY run and gone with it (bd-4cjf9b).
+                      Set under worker.repos.<repo>.test_services, or
+                      worker.test_services for every repo (the repo's list
+                      replaces it). Entries: "postgres" or "postgres:16" (the
+                      docker.io/library/postgres:<version>-alpine image, default 16;
+                      database app_test; DATABASE_URL, PGHOST,
+                      PGPORT, PGUSER, PGPASSWORD), "minio" or "s3" (docker.io/pgsty/silo,
+                      the MinIO fork: S3_ENDPOINT, AWS_ACCESS_KEY_ID,
+                      AWS_SECRET_ACCESS_KEY), or a map {preset: postgres, version, database}
+                      / {preset: minio, image}. [] switches a built-in default off.
+                      The same list drives every backend: the local podman pod
+                      (--network none, services on the worker's 127.0.0.1), a machine
+                      node's podman pod, and a cluster pod's native sidecars (inside
+                      the worker's NetworkPolicy, sized from services_resources, torn
+                      down with the pod). A repo that declares services is placed on a
+                      node only if it advertises caps.test_services for each preset (a
+                      cluster advertises "s3" once service_image_allowlist or a
+                      registries prefix admits docker.io/pgsty/); otherwise it stays on
+                      this machine with "test services (…) not supported on <node>".
+                      A custom service definition (any image) is app config only
+                      (:worker_test_services) and never leaves the primary's podman.
       image           map — which worker image a repo's remote runs use (KH11,
                       docs/design/remote-workers.md §20.9). Set under
                       worker.repos.<repo>.image, or worker.image for every repo;
@@ -831,7 +853,7 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchema do
                       prepush_check_timeout_seconds, prepush_check_on_timeout,
                       pre_push_checks, pre_push_budget_seconds,
                       pre_push_max_attempts, visual_baselines, screenshots, preview, max_concurrent,
-                      ci_backpressure},
+                      ci_backpressure, test_services},
                       deep-merged over the workspace-level value (per-repo wins)
                       max_concurrent (per repo only) is a positive integer, unset
                       by default: the most implementer runs (the implementer,
