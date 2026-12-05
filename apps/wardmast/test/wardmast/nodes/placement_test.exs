@@ -36,6 +36,64 @@ defmodule Wardmast.Nodes.PlacementTest do
     )
   end
 
+  # bd-4cjf9b: a repo that declares test services (`worker.repos.<repo>.test_services`) goes
+  # only to a node whose agent advertises them (`caps.test_services`).
+  describe "test services (bd-4cjf9b)" do
+    test "a run needing postgres + s3 is placed on the node that advertises them" do
+      none = row("none", caps: %{})
+      pg_only = row("pg", caps: %{"test_services" => ["postgres"]})
+      both = row("both", caps: %{"test_services" => ["postgres", "s3"]}, live: 1)
+
+      assert {:ok, {:node, %{name: "both"}}} =
+               place([test_services: ["postgres", "s3"]], [none, pg_only, both])
+    end
+
+    test "a run that declares none is placed as before, on any node" do
+      assert {:ok, {:node, %{name: "none"}}} =
+               place([test_services: []], [row("none", caps: %{})])
+
+      assert {:ok, {:node, %{name: "none"}}} = place([], [row("none", caps: %{})])
+    end
+
+    test "on a node that does not advertise them the run stays local, with the reason" do
+      rows = [row("mesaana", caps: %{}), row("pg", caps: %{"test_services" => ["postgres"]})]
+
+      assert {:ok, {:local, {:node_skipped, skipped}}} =
+               place([test_services: ["postgres", "s3"]], rows)
+
+      assert skipped == [
+               %{name: "mesaana", test_services: ["postgres", "s3"]},
+               %{name: "pg", test_services: ["s3"]}
+             ]
+
+      assert Placement.skipped_phrase(skipped) ==
+               "remote skipped: test services (postgres, s3) not supported on mesaana, " <>
+                 "test services (s3) not supported on pg"
+    end
+
+    test "a custom service definition is never carried to a node" do
+      node = row("n", caps: %{"test_services" => ["postgres", "s3"]})
+
+      assert {:ok, {:local, {:node_skipped, [%{test_services: ["custom"]}]}}} =
+               place([test_services: ["custom"]], [node])
+    end
+
+    test "a supporting node that is merely full is not reported as skipped" do
+      rows = [row("full", caps: %{"test_services" => ["postgres"]}, live: 2)]
+      assert {:ok, {:local, :no_node}} = place([test_services: ["postgres"]], rows)
+    end
+
+    test "remote_only holds with the test-services reason rather than a bare 'no capacity'" do
+      rows = [row("mesaana", caps: %{})]
+
+      assert {:error, {:no_node_capacity, info}} =
+               place([test_services: ["postgres"], mode: :remote_only], rows)
+
+      assert info.reason == :test_services_unavailable
+      assert info.message =~ "test services (postgres) not supported on mesaana"
+    end
+  end
+
   describe "mode/1" do
     test "defaults to local_only and reads worker.placement from a workspace config" do
       assert Placement.mode(nil) == :local_only

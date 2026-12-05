@@ -42,6 +42,17 @@ defmodule Wardmast.Worker.TestServices do
       credentials `minioadmin`, with the SSE-S3 test key the app needs, on
       `127.0.0.1:9000`.
 
+  ## One repo setting for every backend (bd-4cjf9b)
+
+  `worker.repos.<repo>.test_services: ["postgres:16", "minio"]` (or `worker.test_services`
+  for every repo) names the presets. `terms_for/2` is the one reader: the local podman
+  pod (`start/1`), a machine node's pod and a cluster pod's native sidecars
+  (`Wardmast.NodeAgent.K8s.PodSpec`, from the same `resolve/1` services) all start from
+  its terms, so one setting works locally and remotely. The bwrap local backend has no pod
+  to share and does not start them (bd-bea9q3 builds that; it reads the same terms).
+  Placement gates a remote run on the node's `caps.test_services` (`presets/0`,
+  `kinds/1`, `presets_admitted/1`).
+
   `for_repo/1` resolves a repo's list: `config :wardmast, :worker_test_services`
   (`%{"repo" => [spec, …]}`, a spec being a preset atom, `{preset, opts}`, or a
   full service map) over the built-in default for the app (Postgres 15 + S3).
@@ -72,7 +83,7 @@ defmodule Wardmast.Worker.TestServices do
   start is removed before `start/1` returns.
   """
 
-  alias Wardmast.Worker.Container
+  alias Wardmast.Worker.{Container, SeedPaths}
 
   require Logger
 
@@ -102,6 +113,172 @@ defmodule Wardmast.Worker.TestServices do
   @defaults %{
     "tonic" => [{:postgres, version: 15, database: "tonic_test"}, :s3]
   }
+
+  # -- repo config (bd-4cjf9b) --------------------------------------------------------
+
+  @presets ["postgres", "s3"]
+  @pg_entry ~r/\Apostgres(?::([0-9]{1,2}))?\z/
+  @database_re ~r/\A[a-z][a-z0-9_]{0,62}\z/
+
+  @doc """
+  The preset names an agent can run: what a node advertises as `caps.test_services`
+  and what `kinds/1` is checked against. Both backends build the same presets
+  (`postgres/1`, `s3/1`): the podman pod on a machine node and the native sidecars
+  of a cluster pod (`Wardmast.NodeAgent.K8s.PodSpec`).
+  """
+  @spec presets() :: [String.t()]
+  def presets, do: @presets
+
+  @doc """
+  The presets whose image starts with one of `prefixes`: what a cluster whose pods admit
+  only those image prefixes (`PodSpec`) can start. `postgres` is a `docker.io/library/`
+  image; the S3 store (`docker.io/pgsty/silo`) needs a `service_image_allowlist` entry.
+  """
+  @spec presets_admitted([String.t()]) :: [String.t()]
+  def presets_admitted(prefixes) do
+    for {kind, service} <- [{"postgres", postgres()}, {"s3", s3()}],
+        Enum.any?(prefixes, &String.starts_with?(service.image, &1)),
+        do: kind
+  end
+
+  @doc """
+  Parse `worker.repos.<repo>.test_services` (or `worker.test_services`) into the
+  terms `resolve/1` takes. Each entry is a string, `"postgres"`, `"postgres:16"`,
+  `"s3"` or `"minio"` (the S3-compatible store is `pgsty/silo`, the MinIO fork), or a
+  map `%{"preset" => "postgres", "version" => 16, "database" => "app_test"}` /
+  `%{"preset" => "minio", "image" => "<image>"}`. A custom service definition (any
+  image) is not expressible here: it stays app config (`:worker_test_services`) and
+  runs on the primary's podman only.
+  """
+  @spec parse_config(term()) :: {:ok, [term()]} | {:error, term()}
+  def parse_config(list) when is_list(list) do
+    list
+    |> Enum.reduce_while({:ok, []}, fn entry, {:ok, acc} ->
+      case config_term(entry) do
+        {:ok, term} -> {:cont, {:ok, [term | acc]}}
+        :error -> {:halt, {:error, {:bad_test_service, entry}}}
+      end
+    end)
+    |> case do
+      {:ok, terms} -> terms |> Enum.reverse() |> unique_kinds()
+      error -> error
+    end
+  end
+
+  def parse_config(_), do: {:error, :not_a_list}
+
+  defp unique_kinds(terms) do
+    kinds = kinds(terms)
+
+    case kinds -- Enum.uniq(kinds) do
+      [] -> {:ok, terms}
+      [dup | _] -> {:error, {:duplicate_service, dup}}
+    end
+  end
+
+  defp config_term("postgres"), do: {:ok, :postgres}
+  defp config_term(s3) when s3 in ["s3", "minio"], do: {:ok, :s3}
+
+  defp config_term(entry) when is_binary(entry) do
+    case Regex.run(@pg_entry, entry) do
+      [_, version] -> {:ok, {:postgres, version: String.to_integer(version)}}
+      _ -> :error
+    end
+  end
+
+  defp config_term(%{"preset" => preset} = entry) when preset in ["postgres", "s3", "minio"] do
+    kind = if preset == "postgres", do: :postgres, else: :s3
+
+    case config_opts(kind, Map.delete(entry, "preset")) do
+      {:ok, []} -> {:ok, kind}
+      {:ok, opts} -> {:ok, {kind, opts}}
+      :error -> :error
+    end
+  end
+
+  defp config_term(_), do: :error
+
+  defp config_opts(:postgres, opts) do
+    with :ok <- only_keys(opts, ["version", "database"]),
+         {:ok, version} <- opt(opts, "version", &(is_integer(&1) and &1 in 1..99)),
+         {:ok, database} <-
+           opt(opts, "database", &(is_binary(&1) and Regex.match?(@database_re, &1))) do
+      {:ok, Enum.reject([version: version, database: database], &is_nil(elem(&1, 1)))}
+    end
+  end
+
+  defp config_opts(_s3, opts) do
+    with :ok <- only_keys(opts, ["image"]),
+         {:ok, image} <- opt(opts, "image", &valid_image?/1) do
+      {:ok, Enum.reject([image: image], &is_nil(elem(&1, 1)))}
+    end
+  end
+
+  defp only_keys(opts, keys), do: if(Map.keys(opts) -- keys == [], do: :ok, else: :error)
+
+  defp opt(opts, key, valid?) do
+    case Map.fetch(opts, key) do
+      :error -> {:ok, nil}
+      {:ok, value} -> if valid?.(value), do: {:ok, value}, else: :error
+    end
+  end
+
+  @doc """
+  The service terms a repo's run needs, for `workspace` (a `Workspace` or any
+  config-bearing map, or `nil`): `worker.repos.<repo>.test_services` over a
+  workspace-level `worker.test_services`, else `config :wardmast,
+  :worker_test_services` over the built-in default (`for_repo/1`'s source). The
+  one answer the podman backend, a machine node and a cluster pod all start from.
+  An empty list switches a default off.
+  """
+  @spec terms_for(term(), String.t() | nil) :: {:ok, [term()]} | {:error, term()}
+  def terms_for(workspace, repo) do
+    case configured(workspace, repo) do
+      {:ok, list} -> parse_config(list)
+      :none -> {:ok, app_terms(repo)}
+    end
+  end
+
+  defp configured(%{config: %{"worker" => %{} = worker}}, repo) do
+    case SeedPaths.effective(worker, repo) do
+      %{"test_services" => list} when not is_nil(list) -> {:ok, list}
+      _ -> :none
+    end
+  end
+
+  defp configured(_workspace, _repo), do: :none
+
+  defp app_terms(repo) when is_binary(repo) and repo != "" do
+    configured = Application.get_env(:wardmast, :worker_test_services, %{})
+    @defaults |> Map.merge(configured) |> Map.get(repo, [])
+  end
+
+  defp app_terms(_), do: []
+
+  @doc """
+  The preset names `terms` need (`"postgres"`, `"s3"`), `"custom"` for a service
+  definition no agent advertises. Placement checks them against a node's
+  `caps.test_services`.
+  """
+  @spec kinds([term()]) :: [String.t()]
+  def kinds(terms) do
+    Enum.map(terms, fn
+      :postgres -> "postgres"
+      {:postgres, _} -> "postgres"
+      :s3 -> "s3"
+      {:s3, _} -> "s3"
+      _ -> "custom"
+    end)
+  end
+
+  @doc "`kinds/1` of `terms_for/2`; `[]` when the repo declares none or its config is malformed."
+  @spec declared_kinds(term(), String.t() | nil) :: [String.t()]
+  def declared_kinds(workspace, repo) do
+    case terms_for(workspace, repo) do
+      {:ok, terms} -> kinds(terms)
+      {:error, _} -> []
+    end
+  end
 
   # -- definitions ---------------------------------------------------------------
 

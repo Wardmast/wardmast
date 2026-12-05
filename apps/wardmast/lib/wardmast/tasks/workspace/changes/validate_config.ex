@@ -379,7 +379,35 @@ defmodule Wardmast.Tasks.Workspace.Changes.ValidateConfig do
     |> validate_pre_push_recipe(block, label)
     |> validate_preview(block, label)
     |> validate_screenshots(block, label)
+    |> validate_test_services(block, label)
   end
+
+  # bd-4cjf9b: `worker.test_services` / `worker.repos.<repo>.test_services`
+  # (`Wardmast.Worker.TestServices.parse_config/1`), at either level.
+  defp validate_test_services(changeset, block, label) do
+    case Map.fetch(block, "test_services") do
+      :error ->
+        changeset
+
+      {:ok, value} ->
+        case Wardmast.Worker.TestServices.parse_config(value) do
+          {:ok, _terms} ->
+            changeset
+
+          {:error, reason} ->
+            Changeset.add_error(changeset,
+              field: :config,
+              message:
+                "#{label}.test_services is invalid: #{test_services_reason(reason)} " <>
+                  "(entries: postgres, postgres:<version>, minio/s3, or a map with preset, version, database, image)"
+            )
+        end
+    end
+  end
+
+  defp test_services_reason({:bad_test_service, entry}), do: "unknown service #{inspect(entry)}"
+  defp test_services_reason({:duplicate_service, name}), do: "#{name} listed twice"
+  defp test_services_reason(:not_a_list), do: "must be a list"
 
   # UI screenshot capture (`Wardmast.Screenshots.Config`, design §6), at either level. A repo
   # block may set just the keys it overrides, so required keys are checked on the resolved

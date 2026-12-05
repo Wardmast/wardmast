@@ -139,6 +139,8 @@ defmodule Wardmast.NodeAgent.Backend.K8s do
           "namespace" => Map.get(cluster, :namespace),
           "install" => install_caps(cluster),
           "registries" => Map.get(report, :registries, []),
+          # bd-4cjf9b: the presets this cluster's pods can start (`Controller.report/1`)
+          "test_services" => Map.get(report, :test_services, []),
           # SI10: a run's login (Codex's `auth.json`) lives in its pod's memory config home;
           # the snapshotter uploads each rotation to `:9444/credential` and the controller
           # relays it to `PUT /nodes/runs/:run/credentials/<provider>`. The providers are the

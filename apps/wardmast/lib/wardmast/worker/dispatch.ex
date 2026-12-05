@@ -128,6 +128,7 @@ defmodule Wardmast.Worker.Dispatch do
   alias Wardmast.Worker.SeedPaths
   alias Wardmast.Worker.StopReason
   alias Wardmast.Worker.TargetBranch
+  alias Wardmast.Worker.TestServices
   alias Wardmast.Worker.Watchdog
   alias Wardmast.Worker.Withholding
   alias Wardmast.Worker.Worktree
@@ -3480,7 +3481,9 @@ defmodule Wardmast.Worker.Dispatch do
       last_digest: PublishLedger.last_ref(Keyword.get(opts, :repo) || task.repo),
       mode: Placement.mode(workspace),
       allowed_nodes: Wardmast.Nodes.Allowlist.selectors(workspace),
-      agy_credential?: agy_credential?(workspace, quota_gate_provider(task, workspace, opts))
+      agy_credential?: agy_credential?(workspace, quota_gate_provider(task, workspace, opts)),
+      # bd-4cjf9b: a node takes the run only if it can start the repo's test services.
+      test_services: TestServices.declared_kinds(workspace, Keyword.get(opts, :repo) || task.repo)
     }
   end
 
