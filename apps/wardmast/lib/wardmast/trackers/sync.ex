@@ -384,9 +384,14 @@ defmodule Wardmast.Trackers.Sync do
     )
   end
 
+  @doc false
   # GitHub issues carry a top-level "state" field.
-  defp upstream_closed?(:github, %{"state" => "closed"}), do: true
-  defp upstream_closed?(:github, _), do: false
+  def upstream_closed?(:github, %{"state" => "closed"}), do: true
+  def upstream_closed?(:github, _), do: false
+
+  # GitLab REST issues carry "state" => "closed"; Work Items (GraphQL) carry "state" => "CLOSED".
+  def upstream_closed?(:gitlab, %{"state" => state}) when state in ["closed", "CLOSED"], do: true
+  def upstream_closed?(:gitlab, _), do: false
 
   # Jira issues carry fields.status.statusCategory.key; "done" covers all
   # Done-category statuses (e.g. "Code Merged", "Done", "Closed") without
@@ -394,18 +399,18 @@ defmodule Wardmast.Trackers.Sync do
   # intermediate status ("Code Complete") is not in that category, so the
   # exact target status (or one the transition_graph puts downstream of it)
   # counts as closed too — otherwise every such close read as "still open".
-  defp upstream_closed?(:jira, raw) do
+  def upstream_closed?(:jira, raw) do
     get_in(raw, ["fields", "status", "statusCategory", "key"]) == "done" or
       Jira.at_or_past_target?(raw, :closed)
   end
 
   # Shortcut stories have a top-level "completed" boolean.
-  defp upstream_closed?(:shortcut, %{"completed" => true}), do: true
-  defp upstream_closed?(:shortcut, _), do: false
+  def upstream_closed?(:shortcut, %{"completed" => true}), do: true
+  def upstream_closed?(:shortcut, _), do: false
 
   # Unknown tracker type or :none — assume closed to avoid spurious retries.
   # :none is already gated out by the callers before this is reached.
-  defp upstream_closed?(_, _), do: true
+  def upstream_closed?(_, _), do: true
 
   # Bounded retries with backoff for a rate-limited tracker (bd-2wilou): a
   # transient 403/429 used to be treated as a genuine failure and escalated
@@ -554,7 +559,10 @@ defmodule Wardmast.Trackers.Sync do
   end
 
   defp upstream_at_target?(:github, :closed, %{"state" => "closed"}), do: true
-  defp upstream_at_target?(:gitlab, :closed, %{"state" => "closed"}), do: true
+
+  defp upstream_at_target?(:gitlab, :closed, %{"state" => state})
+       when state in ["closed", "CLOSED"],
+       do: true
 
   # Jira supports the recovery check for any mapped event (not just
   # :closed) — e.g. :merged rejected because the ticket already advanced
