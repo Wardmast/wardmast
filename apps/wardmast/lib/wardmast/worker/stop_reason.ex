@@ -484,6 +484,22 @@ defmodule Wardmast.Worker.StopReason do
   # dir. Deterministic: a retry with the same `--resume` fails identically.
   @session_not_found_signature ~r/no[ _]conversation[ _]found[ _]with[ _]session[ _]id/i
 
+  # bd-aje0xn: Codex's own report of a transient transport failure — a `turn.failed`
+  # (rendered `⚠ codex turn failed: …`) or an `error` item / event (`⚠ codex: …`)
+  # whose message says a request timed out or the connection dropped ("workspace
+  # routing discovery timed out", "request timed out"). Anchored to the start of the
+  # line so only a line the Codex stream parser itself rendered counts: agent prose
+  # or a file the agent read that merely says "timed out" never does, and the drift
+  # marker (also a `⚠ codex:` line) is excluded explicitly. Ordered ahead of
+  # `@schema_drift_signature` because an unknown `error` item used to put a drift
+  # marker next to exactly this line, and the specific, retryable cause must win.
+  @codex_transient_signature ~r/
+      ^⚠[ ]codex(?:[ ]turn[ ]failed)?:[ ]+(?!unrecognized[ ]stream[ ]event)
+      [^\n]{0,300}?
+      (?:timed[ ]?out|time[ ]?out|connection[ ](?:refused|reset|closed|error)
+        |error[ ]sending[ ]request|network[ ](?:error|is[ ]unreachable)|stream[ ]disconnected)
+  /imxu
+
   # bd-80kdgy: the marker an agent stream parser emits when it meets an event
   # vocabulary it doesn't know (see `Wardmast.Agents.Codex.Stream`). Its presence
   # means the transcript is incomplete by construction, so whatever the exit
@@ -807,6 +823,23 @@ defmodule Wardmast.Worker.StopReason do
           remediation:
             "Transient network blip between the harness proxy and Anthropic. " <>
               "Auto-resuming the session — if retries are exhausted, check proxy logs.",
+          exit_status: exit_status,
+          signal: signal
+        }
+
+      # bd-aje0xn: Codex reported a timeout / dropped connection itself. Checked
+      # before schema drift: a drift marker next to this line is an unparsed
+      # `error` item, not proof the whole run is a harness bug, and a re-run of
+      # a network blip does succeed.
+      not clean_end? and Regex.match?(@codex_transient_signature, haystack) ->
+        %__MODULE__{
+          category: :gateway_error,
+          summary:
+            "agent lost connectivity to the API (transient network / timeout error " <>
+              "reported by the agent CLI)",
+          remediation:
+            "Transient network blip: the CLI reported a timeout. Re-running the same " <>
+              "work is expected to succeed once connectivity returns.",
           exit_status: exit_status,
           signal: signal
         }
