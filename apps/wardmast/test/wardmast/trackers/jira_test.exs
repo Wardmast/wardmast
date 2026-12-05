@@ -1098,6 +1098,161 @@ defmodule Wardmast.Trackers.JiraTest do
     end
   end
 
+  describe "native epics" do
+    defp body_of(conn) do
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      {Jason.decode!(raw), conn}
+    end
+
+    test "create/1 with issue_type: :epic creates an Epic issue" do
+      stub(fn conn ->
+        {body, conn} = body_of(conn)
+        assert body["fields"]["issuetype"] == %{"name" => "Epic"}
+        refute Map.has_key?(body["fields"], "parent")
+
+        conn |> Plug.Conn.put_status(201) |> Req.Test.json(%{"key" => "AX-50"})
+      end)
+
+      assert {:ok, "AX-50"} = Jira.create(%{title: "Big", issue_type: :epic})
+    end
+
+    test "create/1 honours a configured epic issue type name" do
+      Config.put_active(%{
+        "host" => @host,
+        "project_key" => @project,
+        "credentials_ref" => "env:#{@env_var}",
+        "email" => "tester@example.com",
+        "epic_issue_type" => "Initiative"
+      })
+
+      stub(fn conn ->
+        {body, conn} = body_of(conn)
+        assert body["fields"]["issuetype"] == %{"name" => "Initiative"}
+        conn |> Plug.Conn.put_status(201) |> Req.Test.json(%{"key" => "AX-51"})
+      end)
+
+      assert {:ok, "AX-51"} = Jira.create(%{title: "Big", issue_type: "epic"})
+    end
+
+    test "create/1 with parent_ref sets fields.parent and no customfield_10014" do
+      stub(fn conn ->
+        {body, conn} = body_of(conn)
+        assert body["fields"]["parent"] == %{"key" => "AX-50"}
+        refute Map.has_key?(body["fields"], "customfield_10014")
+        conn |> Plug.Conn.put_status(201) |> Req.Test.json(%{"key" => "AX-52"})
+      end)
+
+      assert {:ok, "AX-52"} =
+               Jira.create(%{title: "Kid", issue_type: :feature, parent_ref: "AX-50"})
+    end
+
+    test "link_parent/2 PUTs fields.parent" do
+      stub(fn conn ->
+        assert conn.method == "PUT"
+        assert conn.request_path == "/rest/api/3/issue/AX-52"
+        {body, conn} = body_of(conn)
+        assert body == %{"fields" => %{"parent" => %{"key" => "AX-50"}}}
+        Plug.Conn.send_resp(conn, 204, "")
+      end)
+
+      assert :ok = Jira.link_parent("AX-52", "AX-50")
+    end
+
+    test "unlink_parent/2 PUTs fields.parent null" do
+      stub(fn conn ->
+        {body, conn} = body_of(conn)
+        assert body == %{"fields" => %{"parent" => nil}}
+        Plug.Conn.send_resp(conn, 204, "")
+      end)
+
+      assert :ok = Jira.unlink_parent("AX-52", "AX-50")
+    end
+
+    test "link_parent/2 surfaces HTTP errors" do
+      stub(fn conn -> conn |> Plug.Conn.put_status(400) |> Req.Test.json(%{"errors" => %{}}) end)
+      assert {:error, %Error{}} = Jira.link_parent("AX-52", "AX-50")
+    end
+
+    test "extract_issue_type/1 maps Jira issue types" do
+      t = fn name -> %{"fields" => %{"issuetype" => %{"name" => name}}} end
+      assert {:ok, :epic} = Jira.extract_issue_type(t.("Epic"))
+      assert {:ok, :bug} = Jira.extract_issue_type(t.("Bug"))
+      assert {:ok, :feature} = Jira.extract_issue_type(t.("Story"))
+      assert {:ok, :chore} = Jira.extract_issue_type(t.("Task"))
+      assert {:ok, :chore} = Jira.extract_issue_type(t.("Sub-task"))
+      assert Jira.extract_issue_type(t.("Whatever")) == nil
+      assert Jira.extract_issue_type(%{}) == nil
+    end
+
+    test "extract_issue_type/1 treats hierarchyLevel 1 as an epic" do
+      assert {:ok, :epic} =
+               Jira.extract_issue_type(%{
+                 "fields" => %{"issuetype" => %{"name" => "Saga", "hierarchyLevel" => 1}}
+               })
+    end
+
+    test "epic_for/1 returns the parent when it is an Epic" do
+      issue = %{
+        "fields" => %{
+          "parent" => %{
+            "key" => "AX-50",
+            "fields" => %{"summary" => "Big", "issuetype" => %{"name" => "Epic"}}
+          }
+        }
+      }
+
+      stub(fn conn ->
+        assert conn.request_path == "/rest/api/3/issue/AX-50"
+
+        Req.Test.json(conn, %{
+          "key" => "AX-50",
+          "fields" => %{
+            "summary" => "Big",
+            "description" => nil,
+            "issuetype" => %{"name" => "Epic"}
+          }
+        })
+      end)
+
+      assert {:ok, %{ref: "AX-50", title: "Big", description: ""}} = Jira.epic_for(issue)
+    end
+
+    test "epic_for/1 is nil for a non-epic parent or no parent" do
+      sub = %{
+        "fields" => %{
+          "parent" => %{
+            "key" => "AX-9",
+            "fields" => %{"summary" => "s", "issuetype" => %{"name" => "Story"}}
+          }
+        }
+      }
+
+      assert Jira.epic_for(sub) == nil
+      assert Jira.epic_for(%{"fields" => %{}}) == nil
+    end
+
+    test "search_stories({:epic, key}) queries parent = KEY" do
+      stub(fn conn ->
+        assert conn.request_path == "/rest/api/3/search/jql"
+        {body, conn} = body_of(conn)
+        assert body["jql"] =~ ~s(parent = "AX-50")
+        Req.Test.json(conn, %{"issues" => [issue("AX-52")]})
+      end)
+
+      assert {:ok, [%{ref: "AX-52"}]} = Jira.search_stories({:epic, "AX-50"})
+    end
+
+    test "search_stories({:query, text}) searches text" do
+      stub(fn conn ->
+        {body, conn} = body_of(conn)
+        assert body["jql"] =~ ~s(text ~ "foo")
+        Req.Test.json(conn, %{"issues" => []})
+      end)
+
+      assert {:ok, []} = Jira.search_stories({:query, "foo"})
+    end
+  end
+
   describe "create/1" do
     test "POSTs /issue with project, issuetype, summary and ADF description; returns the key" do
       stub(fn conn ->
