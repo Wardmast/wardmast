@@ -208,7 +208,8 @@ defmodule Wardmast.Trackers.Jira.Config do
           priority_map: %{String.t() => 0..4},
           story_points_field: String.t() | nil,
           difficulty_buckets: [{non_neg_integer(), 0..5}] | nil,
-          fix_version_name: String.t() | nil
+          fix_version_name: String.t() | nil,
+          epic_issue_type: String.t()
         }
 
   @doc """
@@ -287,7 +288,8 @@ defmodule Wardmast.Trackers.Jira.Config do
          priority_map: priority_map(raw),
          story_points_field: story_points_field(raw),
          difficulty_buckets: difficulty_buckets(raw),
-         fix_version_name: stringy(Map.get(raw, "fix_version_name"))
+         fix_version_name: stringy(Map.get(raw, "fix_version_name")),
+         epic_issue_type: stringy(Map.get(raw, "epic_issue_type")) || "Epic"
        }}
     end
   end

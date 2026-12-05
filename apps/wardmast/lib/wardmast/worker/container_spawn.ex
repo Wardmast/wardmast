@@ -750,9 +750,15 @@ defmodule Wardmast.Worker.ContainerSpawn do
   end
 
   defp services_for(opts) do
+    with {:ok, terms} <- service_terms(opts), do: TestServices.resolve(terms)
+  end
+
+  # `:services` (a caller's explicit terms) wins; else the repo's config, one answer for the
+  # podman pod here and the node's pod (`remote_services/1`): `TestServices.terms_for/2`.
+  defp service_terms(opts) do
     case Keyword.fetch(opts, :services) do
-      {:ok, specs} -> TestServices.resolve(specs)
-      :error -> TestServices.for_repo(Keyword.get(opts, :repo))
+      {:ok, specs} -> {:ok, specs}
+      :error -> TestServices.terms_for(Keyword.get(opts, :workspace), Keyword.get(opts, :repo))
     end
   end
 
@@ -1472,18 +1478,8 @@ defmodule Wardmast.Worker.ContainerSpawn do
   # Presets only cross the wire (`Wardmast.NodeAgent.RunSpec`); a custom service
   # definition cannot be placed remotely.
   defp remote_services(opts) do
-    configured = Application.get_env(:wardmast, :worker_test_services, %{})
-
-    terms =
-      case Keyword.fetch(opts, :services) do
-        {:ok, specs} ->
-          specs
-
-        :error ->
-          Map.get(Map.merge(TestServices.defaults(), configured), Keyword.get(opts, :repo), [])
-      end
-
-    with {:ok, presets} <- presets(terms),
+    with {:ok, terms} <- service_terms(opts),
+         {:ok, presets} <- presets(terms),
          {:ok, resolved} <- TestServices.resolve(terms) do
       {:ok, %{presets: presets, env: TestServices.worker_env(resolved)}}
     else

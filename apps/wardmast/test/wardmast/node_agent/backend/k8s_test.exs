@@ -169,7 +169,9 @@ defmodule Wardmast.NodeAgent.Backend.K8sTest do
                "credential_sync" => ["codex"],
                # bd-b2t0kw: no word from the primary yet, so no agy
                "agy" => false,
-               "agy_missing" => "image"
+               "agy_missing" => "image",
+               # bd-4cjf9b: the library images only; the S3 image needs an allowlist entry
+               "test_services" => ["postgres"]
              }
 
       # SI10: so placement may send a Codex run to a cluster node (SI11's check)
@@ -184,6 +186,30 @@ defmodule Wardmast.NodeAgent.Backend.K8sTest do
 
       # The JSON the channel will carry: string keys all the way down.
       assert hello == hello |> Jason.encode!() |> Jason.decode!()
+    end
+
+    # bd-4cjf9b: a cluster advertises the presets its pods can start: Postgres (a
+    # `docker.io/library/` image) always, the S3 store (`docker.io/pgsty/silo`) only when the
+    # operator's `service_image_allowlist` admits it, as `PodSpec` and the admission policy do.
+    test "hello advertises caps.test_services by the controller's service_image_allowlist", env do
+      assert Backend.K8s.hello(env.config, Backend.K8s.readiness())["caps"]["test_services"] ==
+               ["postgres"]
+
+      File.write!(
+        env.path,
+        "max_concurrent: 2\nservice_image_allowlist: [\"docker.io/pgsty/\"]\n"
+      )
+
+      :ok = ConfigLoader.reload(env.loader)
+
+      caps = Backend.K8s.hello(env.config, Backend.K8s.readiness())["caps"]
+      assert caps["test_services"] == ["postgres", "s3"]
+
+      cluster = %{id: "c1", kind: :cluster, caps: caps, status: :online}
+
+      assert Wardmast.Nodes.Placement.test_services_ready?(cluster, %{
+               test_services: ["postgres", "s3"]
+             })
     end
 
     # bd-b2t0kw: `caps.agy` is the sum of the image half (a published worker image lists

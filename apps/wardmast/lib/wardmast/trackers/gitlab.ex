@@ -31,10 +31,23 @@ defmodule Wardmast.Trackers.Gitlab do
 
   ## `ref`
 
-  The canonical ref is the bare issue `iid` as a string (`"42"`). Host / project
-  come from the resolved workspace config. `parse_ref/1` accepts the bare
-  number, the `"gitlab:"`/`"gl-"`/`"#"` prefixes, and full issue URLs
-  (`.../-/issues/42`).
+  The canonical ref for a project issue is its bare `iid` as a string (`"42"`).
+  For a Premium/Ultimate Group Epic Work Item, the canonical ref is
+  `"epic-<group>-<iid>"` (e.g. `"epic-acme-12"` or `"epic-acme/sub-12"`).
+  Host / project / group come from the resolved workspace config. `parse_ref/1`
+  accepts bare numbers, `"epic-<group>-<iid>"`, `"gitlab:"`/`"gl-"`/`"#"`
+  prefixes, full issue URLs (`.../-/issues/42`), and group epic / work-item
+  URLs (`.../groups/<group>/-/epics/12`, `.../groups/<group>/-/work_items/12`).
+
+  ## Group Epics & Free-tier fallback
+
+  When `group_id` is configured (and `epic_mode` is not `"issue_links"`),
+  `create/1` with `issue_type: :epic` creates a Group Epic Work Item via
+  GraphQL (`workItemCreate`), and child issues attach via `workItemUpdate`
+  (`hierarchyWidget`). On GitLab Free (`403` or missing `"Epic"` work item
+  type), or when `group_id` is unset / `epic_mode: "issue_links"`, creation
+  falls back seamlessly to a Project Issue labelled `"type: epic"` and child
+  linking uses `POST /projects/:id/issues/:iid/links` (`link_type: "relates_to"`).
 
   ## Auth
 
@@ -79,6 +92,8 @@ defmodule Wardmast.Trackers.Gitlab do
 
   @behaviour Wardmast.Trackers.Tracker
 
+  require Logger
+
   alias Wardmast.Http.Client
   alias Wardmast.Http.Error, as: ErrorSpec
   alias Wardmast.Mergers.Gitlab.Endpoint
@@ -106,6 +121,14 @@ defmodule Wardmast.Trackers.Gitlab do
   end
 
   @impl true
+  def fetch("epic-" <> _ = ref) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, group, iid} <- parse_epic_ref_err(ref),
+         {:ok, full_path} <- resolve_group_full_path(cfg, group) do
+      fetch_work_item(cfg, full_path, iid)
+    end
+  end
+
   def fetch(ref) when is_binary(ref) do
     with {:ok, cfg} <- Config.resolve() do
       request(cfg, :get, issue_path(ref), [])
@@ -114,6 +137,21 @@ defmodule Wardmast.Trackers.Gitlab do
   end
 
   @impl true
+  def transition("epic-" <> _ = ref, status) when is_atom(status) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, %{state: target_state}} <- map_status(cfg, status),
+         {:ok, wi} <- fetch(ref) do
+      current_state = if wi["state"] == "CLOSED", do: "closed", else: "opened"
+
+      if current_state == target_state do
+        :ok
+      else
+        state_event = if target_state == "closed", do: "CLOSE", else: "REOPEN"
+        update_work_item(cfg, %{"id" => wi["id"], "stateEvent" => state_event})
+      end
+    end
+  end
+
   def transition(ref, status) when is_binary(ref) and is_atom(status) do
     with {:ok, cfg} <- Config.resolve(),
          {:ok, %{state: state, label: label}} <- map_status(cfg, status),
@@ -132,6 +170,20 @@ defmodule Wardmast.Trackers.Gitlab do
   end
 
   @impl true
+  def update_fields("epic-" <> _ = ref, fields_map) when is_map(fields_map) do
+    with {:ok, cfg} <- Config.resolve() do
+      input = translate_work_item_fields(fields_map)
+
+      if input == %{} do
+        :ok
+      else
+        with {:ok, wi_id} <- fetch_work_item_id(cfg, ref) do
+          update_work_item(cfg, Map.put(input, "id", wi_id))
+        end
+      end
+    end
+  end
+
   def update_fields(ref, fields_map) when is_binary(ref) and is_map(fields_map) do
     with {:ok, cfg} <- Config.resolve() do
       payload = translate_fields(fields_map)
@@ -146,6 +198,15 @@ defmodule Wardmast.Trackers.Gitlab do
   end
 
   @impl true
+  def link_for("epic-" <> _ = ref) do
+    base = Config.active_base_url() || "https://#{Config.active_host() || "gitlab.com"}"
+
+    case parse_epic_ref(ref) do
+      {:ok, group, iid} -> "#{base}/groups/#{group}/-/epics/#{iid}"
+      :error -> "#{base}/groups/#{Config.active_project_id() || "group"}/-/epics/#{ref}"
+    end
+  end
+
   def link_for(ref) when is_binary(ref) do
     base = Config.active_base_url() || "https://#{Config.active_host() || "gitlab.com"}"
     project = Config.active_project_id() || "group/project"
@@ -178,19 +239,19 @@ defmodule Wardmast.Trackers.Gitlab do
   def parse_ref(s) when is_binary(s) do
     cond do
       String.starts_with?(s, "gitlab:") ->
-        s |> String.replace_prefix("gitlab:", "") |> integer_ref()
+        s |> String.replace_prefix("gitlab:", "") |> parse_prefixed_ref()
 
       String.starts_with?(s, "gl-") ->
-        s |> String.replace_prefix("gl-", "") |> integer_ref()
+        s |> String.replace_prefix("gl-", "") |> parse_prefixed_ref()
 
       String.starts_with?(s, "#") ->
         s |> String.replace_prefix("#", "") |> integer_ref()
 
+      String.starts_with?(s, "epic-") ->
+        parse_epic_ref_string(s)
+
       String.starts_with?(s, "http://") or String.starts_with?(s, "https://") ->
-        case Regex.run(~r{/issues/(\d+)}, s) do
-          [_, id] -> {:ok, id}
-          _ -> :error
-        end
+        parse_url_ref(s)
 
       true ->
         integer_ref(s)
@@ -198,6 +259,24 @@ defmodule Wardmast.Trackers.Gitlab do
   end
 
   def parse_ref(_), do: :error
+
+  defp parse_prefixed_ref("epic-" <> _ = ref), do: parse_epic_ref_string(ref)
+  defp parse_prefixed_ref(rest), do: integer_ref(rest)
+
+  defp parse_url_ref(url) do
+    cond do
+      match = Regex.run(~r{/groups/(.+?)/-/(?:epics|work_items)/(\d+)}, url) ->
+        [_, group, iid] = match
+        with {:ok, n} <- integer_ref(iid), do: {:ok, "epic-#{group}-#{n}"}
+
+      match = Regex.run(~r{/issues/(\d+)}, url) ->
+        [_, id] = match
+        integer_ref(id)
+
+      true ->
+        :error
+    end
+  end
 
   @impl true
   def list_open(opts) when is_list(opts) do
@@ -211,6 +290,17 @@ defmodule Wardmast.Trackers.Gitlab do
   end
 
   @impl true
+  def list_transitions("epic-" <> _ = ref) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, _wi} <- fetch(ref) do
+      statuses =
+        [:open, :in_progress, :closed]
+        |> Enum.filter(&Map.has_key?(cfg.status_map, &1))
+
+      {:ok, statuses}
+    end
+  end
+
   def list_transitions(ref) when is_binary(ref) do
     # GitLab imposes no transition state machine — an issue can move to any of
     # the mapped statuses at any time — so we validate the ref exists, then
@@ -229,29 +319,22 @@ defmodule Wardmast.Trackers.Gitlab do
   def create(attrs) when is_map(attrs) do
     with {:ok, cfg} <- Config.resolve(),
          {:ok, title} <- fetch_title(attrs) do
-      payload = build_create_payload(cfg, attrs, title)
-
-      case request(cfg, :post, "/issues", json: payload) do
-        {:ok, %Req.Response{status: status, body: %{"iid" => iid}}}
-        when status in 200..299 and is_integer(iid) ->
-          {:ok, Integer.to_string(iid)}
-
-        {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
-          {:error,
-           %Error{
-             kind: :validation_failed,
-             status: status,
-             message: "GitLab create response missing \"iid\"",
-             raw: body
-           }}
-
-        {:ok, %Req.Response{status: status, body: body}} ->
-          {:error, http_error(status, body)}
-
-        {:error, exception} ->
-          {:error, transport_error(exception)}
+      if group_epic_enabled?(cfg, attrs) do
+        create_group_epic_with_fallback(cfg, attrs, title)
+      else
+        create_project_issue(cfg, attrs, title)
       end
     end
+  end
+
+  @impl true
+  def link_parent(child_ref, parent_ref) when is_binary(child_ref) and is_binary(parent_ref) do
+    set_parent(child_ref, parent_ref, :link)
+  end
+
+  @impl true
+  def unlink_parent(child_ref, parent_ref) when is_binary(child_ref) and is_binary(parent_ref) do
+    set_parent(child_ref, parent_ref, :unlink)
   end
 
   # ---- Tracker behaviour: claim callbacks ------------------------------------
@@ -263,7 +346,7 @@ defmodule Wardmast.Trackers.Gitlab do
   def assignees(issue_map), do: assignee_usernames(issue_map)
 
   @impl true
-  def issue_status(%{"state" => "closed"}), do: :closed
+  def issue_status(%{"state" => state}) when state in ["closed", "CLOSED"], do: :closed
   def issue_status(_), do: :open
 
   @impl true
@@ -272,7 +355,76 @@ defmodule Wardmast.Trackers.Gitlab do
 
   @impl true
   def extract_description(%{"description" => body}) when is_binary(body), do: body
+
+  def extract_description(%{"widgets" => widgets}) when is_list(widgets) do
+    Enum.find_value(widgets, "", fn
+      %{"type" => "DESCRIPTION", "description" => desc} when is_binary(desc) -> desc
+      %{"description" => desc} when is_binary(desc) -> desc
+      _ -> nil
+    end)
+  end
+
   def extract_description(_), do: ""
+
+  @issue_type_labels %{
+    "bug" => :bug,
+    "defect" => :bug,
+    "feature" => :feature,
+    "enhancement" => :feature,
+    "chore" => :chore,
+    "maintenance" => :chore,
+    "epic" => :epic,
+    "task" => :task,
+    "research" => :research,
+    "decision" => :decision
+  }
+
+  @impl true
+  def extract_issue_type(issue_map) when is_map(issue_map) do
+    case work_item_type_name(issue_map) do
+      "epic" -> {:ok, :epic}
+      "bug" -> {:ok, :bug}
+      _ -> extract_issue_type_from_labels(issue_map)
+    end
+  end
+
+  def extract_issue_type(_), do: nil
+
+  defp work_item_type_name(%{"workItemType" => %{"name" => name}}) when is_binary(name),
+    do: String.downcase(String.trim(name))
+
+  defp work_item_type_name(%{"issue_type" => name}) when is_binary(name),
+    do: String.downcase(String.trim(name))
+
+  defp work_item_type_name(_), do: nil
+
+  defp extract_issue_type_from_labels(issue_map) do
+    names = label_names(issue_map)
+
+    case Enum.find_value(names, &match_explicit_issue_type_label/1) ||
+           Enum.find_value(names, &match_bare_issue_type_label/1) do
+      nil -> nil
+      type -> {:ok, type}
+    end
+  end
+
+  defp match_explicit_issue_type_label(name) do
+    case name |> String.trim() |> String.downcase() do
+      "type: " <> rest -> Map.get(@issue_type_labels, rest)
+      _ -> nil
+    end
+  end
+
+  defp match_bare_issue_type_label(name) do
+    case name |> String.trim() |> String.downcase() do
+      "type: " <> _rest ->
+        nil
+
+      normalized ->
+        type = Map.get(@issue_type_labels, normalized)
+        if Wardmast.Tasks.Issue.no_pr_type?(type), do: nil, else: type
+    end
+  end
 
   # Parse "priority: N" label written by create/1 for round-trip stability.
   @impl true
@@ -379,6 +531,50 @@ defmodule Wardmast.Trackers.Gitlab do
     end
   end
 
+  @impl true
+  def search_stories({:epic, epic_ref}) when is_binary(epic_ref) do
+    with {:ok, cfg} <- Config.resolve() do
+      case parse_epic_ref(epic_ref) do
+        {:ok, group, iid} ->
+          search_work_item_children(cfg, group, iid)
+
+        :error ->
+          search_bare_epic_children(cfg, epic_ref)
+      end
+    end
+  end
+
+  def search_stories({:query, query}) when is_binary(query) do
+    with {:ok, cfg} <- Config.resolve() do
+      case paginate(cfg, "/issues", params: [search: query, per_page: 100]) do
+        {:ok, issues} -> {:ok, Enum.map(issues, &summarize/1)}
+        {:error, _} = err -> err
+      end
+    end
+  end
+
+  @impl true
+  def epic_for(%{"widgets" => widgets}) when is_list(widgets) do
+    case hierarchy_parent(widgets) do
+      %{"iid" => _} = parent -> epic_from_work_item_parent(parent)
+      _ -> nil
+    end
+  end
+
+  def epic_for(%{"epic" => %{"iid" => _} = epic}) do
+    epic_from_rest_epic(epic)
+  end
+
+  def epic_for(%{"iid" => iid} = issue_map) do
+    if extract_issue_type(issue_map) == {:ok, :epic} do
+      nil
+    else
+      lookup_epic_for_issue(to_string(iid))
+    end
+  end
+
+  def epic_for(_), do: nil
+
   # ---- Public helpers ------------------------------------------------------
 
   @doc """
@@ -427,9 +623,16 @@ defmodule Wardmast.Trackers.Gitlab do
   end
 
   @doc """
-  Post a note (comment) on a GitLab issue.
+  Post a note (comment) on a GitLab issue or Group Epic Work Item.
   """
   @spec post_comment(String.t(), String.t()) :: :ok | {:error, Error.t()}
+  def post_comment("epic-" <> _ = ref, body) when is_binary(body) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, wi_id} <- fetch_work_item_id(cfg, ref) do
+      create_work_item_note(cfg, wi_id, body)
+    end
+  end
+
   def post_comment(ref, body) when is_binary(ref) and is_binary(body) do
     with {:ok, cfg} <- Config.resolve() do
       request(cfg, :post, issue_path(ref) <> "/notes", json: %{"body" => body})
@@ -438,9 +641,15 @@ defmodule Wardmast.Trackers.Gitlab do
   end
 
   @doc """
-  List notes (comments) on a GitLab issue (first page, up to 100).
+  List notes (comments) on a GitLab issue or Group Epic Work Item.
   """
   @spec list_notes(String.t()) :: {:ok, [map()]} | {:error, Error.t()}
+  def list_notes("epic-" <> _ = ref) do
+    with {:ok, wi} <- fetch(ref) do
+      {:ok, extract_work_item_notes(wi)}
+    end
+  end
+
   def list_notes(ref) when is_binary(ref) do
     with {:ok, cfg} <- Config.resolve() do
       request(cfg, :get, issue_path(ref) <> "/notes", params: [per_page: 100])
@@ -449,13 +658,25 @@ defmodule Wardmast.Trackers.Gitlab do
   end
 
   @doc """
-  Assign a user (by username) to a GitLab issue. Non-fatal: callers should
-  treat errors as soft failures (assignment requires project membership).
+  Assign a user (by username) to a GitLab issue or Group Epic Work Item.
+  Non-fatal: callers should treat errors as soft failures (assignment requires
+  project/group membership).
 
   GitLab assignment is by numeric user ID, so the username is resolved to an ID
   first via `GET /users?username=`.
   """
   @spec assign_user(String.t(), String.t()) :: :ok | {:error, Error.t()}
+  def assign_user("epic-" <> _ = ref, username) when is_binary(username) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, wi_id} <- fetch_work_item_id(cfg, ref),
+         {:ok, user_id} <- resolve_user_id(cfg, username) do
+      update_work_item(cfg, %{
+        "id" => wi_id,
+        "assigneesWidget" => %{"assigneeIds" => ["gid://gitlab/User/#{user_id}"]}
+      })
+    end
+  end
+
   def assign_user(ref, username) when is_binary(ref) and is_binary(username) do
     with {:ok, cfg} <- Config.resolve(),
          {:ok, user_id} <- resolve_user_id(cfg, username) do
@@ -482,9 +703,135 @@ defmodule Wardmast.Trackers.Gitlab do
   def assignee_usernames(%{"assignee" => %{"username" => username}}) when is_binary(username),
     do: [username]
 
+  def assignee_usernames(%{"widgets" => widgets}) when is_list(widgets) do
+    Enum.find_value(widgets, [], fn
+      %{"type" => "ASSIGNEES", "assignees" => %{"nodes" => nodes}} when is_list(nodes) ->
+        nodes
+        |> Enum.flat_map(fn
+          %{"username" => username} when is_binary(username) -> [username]
+          _ -> []
+        end)
+        |> Enum.uniq()
+
+      _ ->
+        nil
+    end)
+  end
+
   def assignee_usernames(_), do: []
 
   # ---- Internals: create --------------------------------------------------
+
+  defp group_epic_enabled?(%{epic_mode: :auto, group_id: gid}, attrs)
+       when is_binary(gid) and gid != "",
+       do: epic_create?(attrs)
+
+  defp group_epic_enabled?(_cfg, _attrs), do: false
+
+  defp epic_create?(attrs) do
+    case normalize_issue_type_str(pluck(attrs, [:issue_type, "issue_type"])) do
+      "epic" -> true
+      _ -> false
+    end
+  end
+
+  defp create_group_epic_with_fallback(cfg, attrs, title) do
+    case create_group_epic(cfg, attrs, title) do
+      {:ok, ref} ->
+        {:ok, ref}
+
+      {:error, reason} ->
+        if fallback_worthy_error?(reason) do
+          Logger.info(
+            "Gitlab: Group Epic Work Item unavailable (#{inspect(reason)}); " <>
+              "falling back to Project Issue with \"type: epic\" label"
+          )
+
+          create_project_issue(cfg, attrs, title)
+        else
+          {:error, reason}
+        end
+    end
+  end
+
+  defp create_group_epic(cfg, attrs, title) do
+    with {:ok, group_path} <- resolve_group_full_path(cfg, cfg.group_id),
+         {:ok, type_id} <- fetch_epic_work_item_type_id(cfg, group_path),
+         {:ok, wi} <- create_epic_work_item(cfg, group_path, type_id, attrs, title),
+         :ok <- maybe_close_created_work_item(cfg, wi["id"], attrs) do
+      ref = "epic-#{group_path}-#{wi["iid"]}"
+      maybe_attach_created_parent(ref, attrs)
+      {:ok, ref}
+    end
+  end
+
+  defp create_project_issue(cfg, attrs, title) do
+    payload = build_create_payload(cfg, attrs, title)
+
+    case request(cfg, :post, "/issues", json: payload) do
+      {:ok, %Req.Response{status: status, body: %{"iid" => iid}}}
+      when status in 200..299 and is_integer(iid) ->
+        ref = Integer.to_string(iid)
+        maybe_attach_created_parent(ref, attrs)
+        {:ok, ref}
+
+      {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
+        {:error,
+         %Error{
+           kind: :validation_failed,
+           status: status,
+           message: "GitLab create response missing \"iid\"",
+           raw: body
+         }}
+
+      {:ok, %Req.Response{status: status, body: body}} ->
+        {:error, http_error(status, body)}
+
+      {:error, exception} ->
+        {:error, transport_error(exception)}
+    end
+  end
+
+  defp maybe_attach_created_parent(child_ref, attrs) do
+    case pluck(attrs, [:parent_ref, "parent_ref"]) do
+      parent_ref when is_binary(parent_ref) and parent_ref != "" ->
+        case link_parent(child_ref, parent_ref) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            Logger.warning(
+              "Gitlab: created #{child_ref} but failed to link parent #{parent_ref}: #{inspect(reason)}"
+            )
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp maybe_close_created_work_item(cfg, wi_id, attrs) when is_binary(wi_id) do
+    case pluck(attrs, [:status, "status"]) do
+      :closed -> update_work_item(cfg, %{"id" => wi_id, "stateEvent" => "CLOSE"})
+      "closed" -> update_work_item(cfg, %{"id" => wi_id, "stateEvent" => "CLOSE"})
+      _ -> :ok
+    end
+  end
+
+  defp maybe_close_created_work_item(_cfg, _wi_id, _attrs), do: :ok
+
+  defp fallback_worthy_error?(:epic_type_missing), do: true
+  defp fallback_worthy_error?(%Error{kind: :forbidden}), do: true
+
+  defp fallback_worthy_error?(%Error{kind: kind, message: msg})
+       when kind in [:graphql_error, :validation_failed] and is_binary(msg) do
+    Regex.match?(
+      ~r/(forbidden|403|permission|not authorized|unauthorized|not available|license|tier|plan|epic.*not.*(support|avail|found|enabled))/i,
+      msg
+    )
+  end
+
+  defp fallback_worthy_error?(_), do: false
 
   defp fetch_title(%{title: title}) when is_binary(title) and title != "", do: {:ok, title}
   defp fetch_title(%{"title" => title}) when is_binary(title) and title != "", do: {:ok, title}
@@ -549,7 +896,7 @@ defmodule Wardmast.Trackers.Gitlab do
       end
 
     type_label =
-      case issue_type do
+      case normalize_issue_type_str(issue_type) do
         t when is_binary(t) and t != "" -> ["type: #{t}"]
         _ -> []
       end
@@ -679,7 +1026,7 @@ defmodule Wardmast.Trackers.Gitlab do
   # An "in progress" issue is an opened issue carrying one of the in_progress
   # labels in the workspace's status_map. Anything else opened is :open;
   # anything closed is :closed.
-  defp status_for(%{"state" => "closed"}), do: :closed
+  defp status_for(%{"state" => state}) when state in ["closed", "CLOSED"], do: :closed
 
   defp status_for(issue) do
     cfg = active_status_map()
@@ -765,12 +1112,27 @@ defmodule Wardmast.Trackers.Gitlab do
   end
 
   # GitLab returns issue labels as a list of strings; tolerate the map shape
-  # (`%{"name" => ...}`) too, in case a caller passes a richer payload.
+  # (`%{"name" => ...}`) and WorkItem `LABELS` widgets too.
   defp label_names(%{"labels" => labels}) when is_list(labels) do
     Enum.flat_map(labels, fn
       name when is_binary(name) -> [name]
       %{"name" => name} when is_binary(name) -> [name]
+      %{"title" => name} when is_binary(name) -> [name]
       _ -> []
+    end)
+  end
+
+  defp label_names(%{"widgets" => widgets}) when is_list(widgets) do
+    Enum.find_value(widgets, [], fn
+      %{"type" => "LABELS", "labels" => %{"nodes" => nodes}} when is_list(nodes) ->
+        Enum.flat_map(nodes, fn
+          %{"title" => name} when is_binary(name) -> [name]
+          %{"name" => name} when is_binary(name) -> [name]
+          _ -> []
+        end)
+
+      _ ->
+        nil
     end)
   end
 
@@ -810,7 +1172,691 @@ defmodule Wardmast.Trackers.Gitlab do
     end
   end
 
+  defp parse_epic_ref("epic-" <> _ = ref) do
+    case Regex.run(~r/^epic-(.+)-(\d+)$/, ref) do
+      [_, group, iid] when group != "" ->
+        with {:ok, n} <- integer_ref(iid), do: {:ok, group, n}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp parse_epic_ref(_), do: :error
+
+  defp parse_epic_ref_string(ref) do
+    case parse_epic_ref(ref) do
+      {:ok, group, iid} -> {:ok, "epic-#{group}-#{iid}"}
+      :error -> :error
+    end
+  end
+
   defp issue_path(ref), do: "/issues/#{ref}"
+
+  defp normalize_issue_type_str(t) when is_atom(t) and not is_nil(t),
+    do: t |> Atom.to_string() |> String.downcase()
+
+  defp normalize_issue_type_str(t) when is_binary(t) do
+    case String.trim(t) do
+      "" -> nil
+      trimmed -> String.downcase(trimmed)
+    end
+  end
+
+  defp normalize_issue_type_str(_), do: nil
+
+  defp parse_epic_ref_err(ref) do
+    case parse_epic_ref(ref) do
+      {:ok, group, iid} ->
+        {:ok, group, iid}
+
+      :error ->
+        {:error,
+         %Error{
+           kind: :validation_failed,
+           status: nil,
+           message: "invalid GitLab epic ref #{inspect(ref)}",
+           raw: nil
+         }}
+    end
+  end
+
+  # ---- Internals: parent linking (Work Items GraphQL + REST issue links) ---
+
+  defp set_parent(child_ref, "epic-" <> _ = parent_ref, mode) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, _, _} <- parse_epic_ref_err_or_not_supported(parent_ref),
+         {:ok, child_gid} <- fetch_work_item_id(cfg, child_ref),
+         {:ok, parent_id_val} <- parent_gid_for_mode(cfg, parent_ref, mode) do
+      update_work_item(cfg, %{
+        "id" => child_gid,
+        "hierarchyWidget" => %{"parentId" => parent_id_val}
+      })
+    end
+  end
+
+  defp set_parent("epic-" <> _, _parent_ref, _mode), do: {:error, :not_supported}
+
+  defp set_parent(child_ref, parent_ref, mode) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, child_iid} <- integer_ref_or_not_supported(child_ref),
+         {:ok, parent_iid} <- integer_ref_or_not_supported(parent_ref) do
+      case mode do
+        :link -> link_project_issues(cfg, child_iid, parent_iid)
+        :unlink -> unlink_project_issues(cfg, child_iid, parent_iid)
+      end
+    end
+  end
+
+  defp parse_epic_ref_err_or_not_supported(ref) do
+    case parse_epic_ref(ref) do
+      {:ok, group, iid} -> {:ok, group, iid}
+      :error -> {:error, :not_supported}
+    end
+  end
+
+  defp integer_ref_or_not_supported(ref) do
+    case integer_ref(ref) do
+      {:ok, _} = ok -> ok
+      :error -> {:error, :not_supported}
+    end
+  end
+
+  defp parent_gid_for_mode(_cfg, _parent_ref, :unlink), do: {:ok, nil}
+  defp parent_gid_for_mode(cfg, parent_ref, :link), do: fetch_work_item_id(cfg, parent_ref)
+
+  defp link_project_issues(cfg, child_iid, parent_iid) do
+    payload = %{
+      "target_project_id" => cfg.project_id,
+      "target_issue_iid" => parent_iid,
+      "link_type" => "relates_to"
+    }
+
+    case request(cfg, :post, "/issues/#{child_iid}/links", json: payload) do
+      {:ok, %Req.Response{status: status}} when status in 200..299 or status == 409 ->
+        :ok
+
+      {:ok, %Req.Response{status: status, body: body}} ->
+        {:error, http_error(status, body)}
+
+      {:error, exception} ->
+        {:error, transport_error(exception)}
+    end
+  end
+
+  defp unlink_project_issues(cfg, child_iid, parent_iid) do
+    with {:ok, links} <- fetch_issue_links(cfg, child_iid) do
+      case Enum.find(links, &(to_string(&1["iid"]) == parent_iid)) do
+        %{"issue_link_id" => link_id} ->
+          request(cfg, :delete, "/issues/#{child_iid}/links/#{link_id}", [])
+          |> expect_ok()
+
+        _ ->
+          :ok
+      end
+    end
+  end
+
+  defp fetch_issue_links(cfg, issue_iid) do
+    case request(cfg, :get, "/issues/#{issue_iid}/links", []) |> handle_json() do
+      {:ok, links} when is_list(links) -> {:ok, links}
+      {:ok, _} -> {:ok, []}
+      {:error, _} = err -> err
+    end
+  end
+
+  # ---- Internals: Work Items GraphQL --------------------------------------
+
+  defp resolve_group_full_path(cfg, group) when is_binary(group) do
+    if Regex.match?(~r/^\d+$/, group) do
+      case root_request(cfg, :get, "/groups/#{group}", []) |> handle_json() do
+        {:ok, %{"full_path" => fp}} when is_binary(fp) and fp != "" ->
+          {:ok, fp}
+
+        {:ok, body} ->
+          {:error,
+           %Error{
+             kind: :validation_failed,
+             status: nil,
+             message: "GET /groups/#{group} missing full_path",
+             raw: body
+           }}
+
+        {:error, _} = err ->
+          err
+      end
+    else
+      {:ok, group}
+    end
+  end
+
+  defp resolve_project_full_path(cfg) do
+    if Regex.match?(~r/^\d+$/, cfg.project_id) do
+      case request(cfg, :get, "", []) |> handle_json() do
+        {:ok, %{"path_with_namespace" => path}} when is_binary(path) and path != "" ->
+          {:ok, path}
+
+        {:ok, body} ->
+          {:error,
+           %Error{
+             kind: :validation_failed,
+             status: nil,
+             message: "GET /projects/#{cfg.project_id} missing path_with_namespace",
+             raw: body
+           }}
+
+        {:error, _} = err ->
+          err
+      end
+    else
+      {:ok, cfg.project_id}
+    end
+  end
+
+  defp fetch_epic_work_item_type_id(cfg, group_full_path) do
+    with {:ok, namespace} <-
+           cfg
+           |> graphql(work_item_types_query(), %{"fullPath" => group_full_path})
+           |> extract_graphql_data(["namespace"]) do
+      nodes = get_in(namespace, ["workItemTypes", "nodes"]) || []
+
+      case Enum.find(nodes, fn
+             %{"name" => name, "id" => id} when is_binary(name) and is_binary(id) ->
+               String.downcase(String.trim(name)) == "epic"
+
+             _ ->
+               false
+           end) do
+        %{"id" => type_id} -> {:ok, type_id}
+        nil -> {:error, :epic_type_missing}
+      end
+    end
+  end
+
+  defp create_epic_work_item(cfg, group_full_path, type_id, attrs, title) do
+    description = pluck(attrs, [:description, "description"])
+
+    input =
+      %{
+        "namespacePath" => group_full_path,
+        "workItemTypeId" => type_id,
+        "title" => title
+      }
+      |> maybe_put_description_widget(description)
+
+    case cfg
+         |> graphql(work_item_create_mutation(), %{"input" => input})
+         |> extract_graphql_mutation("workItemCreate") do
+      {:ok, %{"workItem" => %{"id" => _, "iid" => _} = wi}} ->
+        {:ok, wi}
+
+      {:ok, other} ->
+        {:error,
+         %Error{
+           kind: :graphql_error,
+           status: nil,
+           message: "GitLab workItemCreate response missing workItem",
+           raw: other
+         }}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp fetch_work_item(cfg, full_path, iid) do
+    with {:ok, namespace} <-
+           cfg
+           |> graphql(work_item_query(), %{"fullPath" => full_path, "iid" => to_string(iid)})
+           |> extract_graphql_data(["namespace"]) do
+      case Map.get(namespace, "workItem") do
+        %{} = wi ->
+          {:ok, wi}
+
+        nil ->
+          {:error,
+           %Error{
+             kind: :not_found,
+             status: 404,
+             message: "GitLab work item #{full_path}##{iid} not found",
+             raw: nil
+           }}
+      end
+    end
+  end
+
+  defp fetch_work_item_id(cfg, "epic-" <> _ = ref) do
+    with {:ok, group, iid} <- parse_epic_ref_err(ref),
+         {:ok, full_path} <- resolve_group_full_path(cfg, group) do
+      fetch_work_item_id_in_namespace(cfg, full_path, iid)
+    end
+  end
+
+  defp fetch_work_item_id(cfg, ref) do
+    with {:ok, iid} <- integer_ref_or_not_supported(ref),
+         {:ok, project_path} <- resolve_project_full_path(cfg) do
+      fetch_work_item_id_in_namespace(cfg, project_path, iid)
+    end
+  end
+
+  defp fetch_work_item_id_in_namespace(cfg, full_path, iid) do
+    with {:ok, namespace} <-
+           cfg
+           |> graphql(work_item_id_query(), %{"fullPath" => full_path, "iid" => to_string(iid)})
+           |> extract_graphql_data(["namespace"]) do
+      case get_in(namespace, ["workItem", "id"]) do
+        id when is_binary(id) and id != "" ->
+          {:ok, id}
+
+        _ ->
+          {:error,
+           %Error{
+             kind: :not_found,
+             status: 404,
+             message: "GitLab work item #{full_path}##{iid} not found",
+             raw: namespace
+           }}
+      end
+    end
+  end
+
+  defp update_work_item(cfg, input) do
+    with {:ok, _res} <-
+           cfg
+           |> graphql(work_item_update_mutation(), %{"input" => input})
+           |> extract_graphql_mutation("workItemUpdate") do
+      :ok
+    end
+  end
+
+  defp create_work_item_note(cfg, noteable_id, body) do
+    input = %{"noteableId" => noteable_id, "body" => body}
+
+    with {:ok, _res} <-
+           cfg
+           |> graphql(create_note_mutation(), %{"input" => input})
+           |> extract_graphql_mutation("createNote") do
+      :ok
+    end
+  end
+
+  defp extract_work_item_notes(%{"widgets" => widgets}) when is_list(widgets) do
+    Enum.find_value(widgets, [], fn
+      %{"type" => "NOTES", "discussions" => %{"nodes" => discussions}}
+      when is_list(discussions) ->
+        Enum.flat_map(discussions, fn
+          %{"notes" => %{"nodes" => notes}} when is_list(notes) ->
+            Enum.filter(notes, &is_map/1)
+
+          _ ->
+            []
+        end)
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp extract_work_item_notes(_), do: []
+
+  defp translate_work_item_fields(fields_map) do
+    Enum.reduce(fields_map, %{}, fn {key, value}, acc ->
+      atom_key = if is_atom(key), do: key, else: safe_atom(key)
+
+      case atom_key do
+        :title when is_binary(value) ->
+          Map.put(acc, "title", value)
+
+        :description when is_binary(value) ->
+          Map.put(acc, "descriptionWidget", %{"description" => value})
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp maybe_put_description_widget(input, desc) when is_binary(desc) and desc != "" do
+    Map.put(input, "descriptionWidget", %{"description" => desc})
+  end
+
+  defp maybe_put_description_widget(input, _), do: input
+
+  defp work_item_types_query do
+    """
+    query($fullPath: ID!) {
+      namespace(fullPath: $fullPath) {
+        id
+        fullPath
+        workItemTypes {
+          nodes {
+            id
+            name
+          }
+        }
+      }
+    }
+    """
+  end
+
+  defp work_item_id_query do
+    """
+    query($fullPath: ID!, $iid: String!) {
+      namespace(fullPath: $fullPath) {
+        workItem(iid: $iid) {
+          id
+        }
+      }
+    }
+    """
+  end
+
+  defp work_item_query do
+    """
+    query($fullPath: ID!, $iid: String!) {
+      namespace(fullPath: $fullPath) {
+        id
+        fullPath
+        workItem(iid: $iid) {
+          id
+          iid
+          title
+          state
+          webUrl
+          author {
+            username
+          }
+          workItemType {
+            name
+          }
+          widgets {
+            type
+            ... on WorkItemWidgetDescription {
+              description
+            }
+            ... on WorkItemWidgetAssignees {
+              assignees {
+                nodes {
+                  username
+                }
+              }
+            }
+            ... on WorkItemWidgetLabels {
+              labels {
+                nodes {
+                  title
+                }
+              }
+            }
+            ... on WorkItemWidgetHierarchy {
+              parent {
+                id
+                iid
+                title
+                webUrl
+                namespace {
+                  fullPath
+                }
+                workItemType {
+                  name
+                }
+              }
+              children {
+                nodes {
+                  id
+                  iid
+                  title
+                  state
+                  webUrl
+                  namespace {
+                    fullPath
+                  }
+                  workItemType {
+                    name
+                  }
+                }
+              }
+            }
+            ... on WorkItemWidgetNotes {
+              discussions {
+                nodes {
+                  notes {
+                    nodes {
+                      body
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+  end
+
+  defp work_item_create_mutation do
+    """
+    mutation($input: WorkItemCreateInput!) {
+      workItemCreate(input: $input) {
+        workItem {
+          id
+          iid
+          title
+          state
+          webUrl
+        }
+        errors
+      }
+    }
+    """
+  end
+
+  defp work_item_update_mutation do
+    """
+    mutation($input: WorkItemUpdateInput!) {
+      workItemUpdate(input: $input) {
+        workItem {
+          id
+          iid
+          state
+        }
+        errors
+      }
+    }
+    """
+  end
+
+  defp create_note_mutation do
+    """
+    mutation($input: CreateNoteInput!) {
+      createNote(input: $input) {
+        errors
+      }
+    }
+    """
+  end
+
+  # ---- Internals: epic_for / search_stories -------------------------------
+
+  defp hierarchy_parent(widgets) do
+    Enum.find_value(widgets, fn
+      %{"type" => "HIERARCHY", "parent" => %{} = parent} -> parent
+      _ -> nil
+    end)
+  end
+
+  defp hierarchy_children(widgets) do
+    Enum.find_value(widgets, [], fn
+      %{"type" => "HIERARCHY", "children" => %{"nodes" => nodes}} when is_list(nodes) -> nodes
+      _ -> nil
+    end)
+  end
+
+  defp epic_from_work_item_parent(%{"iid" => iid} = parent) do
+    group =
+      get_in(parent, ["namespace", "fullPath"]) ||
+        group_from_url(parent["webUrl"]) ||
+        active_group_id()
+
+    if is_binary(group) and group != "" do
+      {:ok,
+       %{
+         ref: "epic-#{group}-#{iid}",
+         title: extract_title(parent),
+         description: extract_description(parent)
+       }}
+    end
+  end
+
+  defp epic_from_rest_epic(%{"iid" => iid} = epic) do
+    group =
+      group_from_url(epic["url"] || epic["web_url"]) ||
+        resolve_rest_epic_group(epic["group_id"]) ||
+        active_group_id()
+
+    if is_binary(group) and group != "" do
+      {:ok,
+       %{
+         ref: "epic-#{group}-#{iid}",
+         title: extract_title(epic),
+         description: extract_description(epic)
+       }}
+    end
+  end
+
+  defp resolve_rest_epic_group(gid) when is_integer(gid) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, fp} <- resolve_group_full_path(cfg, Integer.to_string(gid)) do
+      fp
+    else
+      _ -> nil
+    end
+  end
+
+  defp resolve_rest_epic_group(_), do: nil
+
+  defp group_from_url(url) when is_binary(url) do
+    case Regex.run(~r{/groups/(.+?)/-/(?:epics|work_items)/\d+}, url) do
+      [_, group] when group != "" -> group
+      _ -> nil
+    end
+  end
+
+  defp group_from_url(_), do: nil
+
+  defp active_group_id do
+    case Config.resolve() do
+      {:ok, %{group_id: gid}} when is_binary(gid) and gid != "" -> gid
+      _ -> nil
+    end
+  end
+
+  defp lookup_epic_for_issue(iid) do
+    case Config.resolve() do
+      {:ok, %{epic_mode: :auto, group_id: gid} = cfg} when is_binary(gid) and gid != "" ->
+        case graphql_parent_epic(cfg, iid) do
+          {:ok, _} = found -> found
+          _ -> linked_epic_for_issue(cfg, iid)
+        end
+
+      {:ok, cfg} ->
+        linked_epic_for_issue(cfg, iid)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp graphql_parent_epic(cfg, iid) do
+    with {:ok, project_path} <- resolve_project_full_path(cfg),
+         {:ok, wi} <- fetch_work_item(cfg, project_path, iid),
+         %{"iid" => _} = parent <- hierarchy_parent(Map.get(wi, "widgets", [])) do
+      epic_from_work_item_parent(parent)
+    else
+      _ -> nil
+    end
+  end
+
+  defp linked_epic_for_issue(cfg, iid) do
+    case fetch_issue_links(cfg, iid) do
+      {:ok, links} ->
+        case Enum.find(links, &(extract_issue_type(&1) == {:ok, :epic})) do
+          %{"iid" => epic_iid} = linked ->
+            {:ok,
+             %{
+               ref: to_string(epic_iid),
+               title: extract_title(linked),
+               description: extract_description(linked)
+             }}
+
+          _ ->
+            nil
+        end
+
+      {:error, _} ->
+        nil
+    end
+  end
+
+  defp search_work_item_children(cfg, group, iid) do
+    with {:ok, full_path} <- resolve_group_full_path(cfg, group),
+         {:ok, wi} <- fetch_work_item(cfg, full_path, iid) do
+      nodes = hierarchy_children(Map.get(wi, "widgets", []))
+      {:ok, Enum.map(nodes, &summarize_work_item/1)}
+    end
+  end
+
+  defp search_bare_epic_children(cfg, epic_ref) do
+    with {:ok, iid} <- integer_ref_or_not_supported(epic_ref) do
+      if cfg.epic_mode != :issue_links and is_binary(cfg.group_id) and cfg.group_id != "" do
+        search_work_item_or_linked_children(cfg, iid)
+      else
+        search_linked_issue_children(cfg, iid)
+      end
+    end
+  end
+
+  defp search_work_item_or_linked_children(cfg, iid) do
+    case search_work_item_children(cfg, cfg.group_id, iid) do
+      {:ok, _} = ok ->
+        ok
+
+      {:error, reason} ->
+        if fallback_worthy_error?(reason) or match?(%Error{kind: :not_found}, reason),
+          do: search_linked_issue_children(cfg, iid),
+          else: {:error, reason}
+    end
+  end
+
+  defp search_linked_issue_children(cfg, iid) do
+    with {:ok, links} <- fetch_issue_links(cfg, iid) do
+      {:ok, Enum.map(links, &summarize/1)}
+    end
+  end
+
+  defp summarize_work_item(%{"iid" => iid} = wi) do
+    ref =
+      if work_item_type_name(wi) == "epic" do
+        group =
+          get_in(wi, ["namespace", "fullPath"]) ||
+            group_from_url(wi["webUrl"]) ||
+            active_group_id()
+
+        if is_binary(group) and group != "", do: "epic-#{group}-#{iid}", else: to_string(iid)
+      else
+        to_string(iid)
+      end
+
+    %{
+      ref: ref,
+      title: title_or_default(wi),
+      url: Map.get(wi, "webUrl") || Map.get(wi, "web_url"),
+      status: status_for(wi),
+      assignees: assignee_usernames(wi),
+      raw: wi
+    }
+  end
 
   defp normalize_title(title), do: title |> String.downcase() |> String.trim()
 
@@ -830,6 +1876,91 @@ defmodule Wardmast.Trackers.Gitlab do
   # a project).
   @doc false
   def root_client(cfg), do: build_client(cfg, Endpoint.api_url(cfg))
+
+  # GraphQL client: <base_url>/api/graphql.
+  @doc false
+  def graphql_client(cfg), do: build_client(cfg, Endpoint.base_url(cfg) <> "/api/graphql")
+
+  defp graphql(cfg, query, variables) do
+    cfg
+    |> graphql_client()
+    |> Client.request(:post, "", json: %{"query" => query, "variables" => variables})
+    |> handle_json()
+  end
+
+  defp extract_graphql_data({:ok, %{"errors" => [_ | _] = errors}}, _path),
+    do: {:error, graphql_error(errors)}
+
+  defp extract_graphql_data({:ok, %{"data" => data}}, path) when is_map(data) do
+    case get_in(data, path) do
+      nil ->
+        {:error,
+         %Error{
+           kind: :not_found,
+           status: nil,
+           message: "GraphQL response missing data at #{inspect(path)}",
+           raw: data
+         }}
+
+      value ->
+        {:ok, value}
+    end
+  end
+
+  defp extract_graphql_data({:ok, resp}, path) do
+    {:error,
+     %Error{
+       kind: :graphql_error,
+       status: nil,
+       message: "unexpected GraphQL response shape at #{inspect(path)}",
+       raw: resp
+     }}
+  end
+
+  defp extract_graphql_data({:error, _} = err, _path), do: err
+
+  defp extract_graphql_mutation({:ok, %{"errors" => [_ | _] = errors}}, _key),
+    do: {:error, graphql_error(errors)}
+
+  defp extract_graphql_mutation({:ok, %{"data" => data}}, key) when is_map(data) do
+    case Map.get(data, key) do
+      %{"errors" => [_ | _] = user_errors} ->
+        {:error, graphql_error(user_errors)}
+
+      %{} = result ->
+        {:ok, result}
+
+      other ->
+        {:error,
+         %Error{
+           kind: :graphql_error,
+           status: nil,
+           message: "GraphQL response missing mutation result #{inspect(key)}",
+           raw: other || data
+         }}
+    end
+  end
+
+  defp extract_graphql_mutation({:ok, resp}, key) do
+    {:error,
+     %Error{
+       kind: :graphql_error,
+       status: nil,
+       message: "unexpected GraphQL response for #{inspect(key)}",
+       raw: resp
+     }}
+  end
+
+  defp extract_graphql_mutation({:error, _} = err, _key), do: err
+
+  defp graphql_error([%{"message" => msg} | _] = errors) when is_binary(msg),
+    do: %Error{kind: :graphql_error, status: nil, message: msg, raw: errors}
+
+  defp graphql_error([msg | _] = errors) when is_binary(msg),
+    do: %Error{kind: :graphql_error, status: nil, message: msg, raw: errors}
+
+  defp graphql_error(errors),
+    do: %Error{kind: :graphql_error, status: nil, message: inspect(errors), raw: errors}
 
   defp build_client(cfg, base_url) do
     Client.new(

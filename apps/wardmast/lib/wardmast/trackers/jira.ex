@@ -362,6 +362,114 @@ defmodule Wardmast.Trackers.Jira do
     end
   end
 
+  # ---- Native epics (unified `fields.parent`) ------------------------------
+
+  # Atlassian removed the legacy "Epic Link" (`customfield_10014`) and
+  # "Parent Link" fields; `fields.parent` is the single unified parent field.
+  @impl true
+  def link_parent(child_ref, parent_ref) when is_binary(child_ref) and is_binary(parent_ref),
+    do: put_parent(child_ref, %{"key" => parent_ref})
+
+  @impl true
+  def unlink_parent(child_ref, parent_ref) when is_binary(child_ref) and is_binary(parent_ref),
+    do: put_parent(child_ref, nil)
+
+  defp put_parent(child_ref, parent) do
+    with {:ok, cfg} <- Config.resolve() do
+      case request(cfg, :put, "/issue/#{child_ref}", json: %{"fields" => %{"parent" => parent}}) do
+        {:ok, %Req.Response{status: status_code}} when status_code in 200..299 ->
+          :ok
+
+        {:ok, %Req.Response{status: status_code, body: body}} ->
+          {:error, http_error(status_code, body)}
+
+        {:error, exception} ->
+          {:error, transport_error(exception)}
+      end
+    end
+  end
+
+  @doc """
+  Derives the Wardmast issue type from `fields.issuetype`. Returns `nil` for
+  unrecognised types. A configured epic type name (`epic_issue_type`) or a
+  hierarchy level of 1 (Jira's Epic level) both map to `:epic`.
+  """
+  @impl true
+  def extract_issue_type(%{"fields" => %{"issuetype" => %{} = type}}) do
+    name = Map.get(type, "name")
+
+    if name in [configured_epic_name(), "Epic"] or Map.get(type, "hierarchyLevel") == 1 do
+      {:ok, :epic}
+    else
+      plain_issue_type(name)
+    end
+  end
+
+  def extract_issue_type(_), do: nil
+
+  defp configured_epic_name do
+    case Config.resolve() do
+      {:ok, cfg} -> cfg.epic_issue_type
+      _ -> "Epic"
+    end
+  end
+
+  defp plain_issue_type("Bug"), do: {:ok, :bug}
+  defp plain_issue_type("Story"), do: {:ok, :feature}
+  defp plain_issue_type(name) when name in ["Task", "Sub-task", "Subtask"], do: {:ok, :chore}
+  defp plain_issue_type(_), do: nil
+
+  @doc """
+  The parent Epic of a fetched issue (`fields.parent`), or `nil` when it has
+  no parent or the parent is not an Epic.
+  """
+  @impl true
+  def epic_for(%{"fields" => %{"parent" => %{"key" => key} = parent}}) when is_binary(key) do
+    parent_fields = Map.get(parent, "fields") || %{}
+
+    if match?({:ok, :epic}, extract_issue_type(%{"fields" => parent_fields})) do
+      resolve_epic(key, parent_fields)
+    end
+  end
+
+  def epic_for(_), do: nil
+
+  defp resolve_epic(key, parent_fields) do
+    case fetch(key) do
+      {:ok, epic} ->
+        {:ok, %{ref: key, title: extract_title(epic), description: extract_description(epic)}}
+
+      {:error, _} ->
+        {:ok, %{ref: key, title: Map.get(parent_fields, "summary") || key, description: ""}}
+    end
+  end
+
+  @impl true
+  def search_stories({:epic, key}) when is_binary(key) do
+    search_jql(~s(parent = "#{escape_jql(key)}" ORDER BY created ASC))
+  end
+
+  def search_stories({:query, query}) when is_binary(query) do
+    search_jql(
+      ~s(project = "#{project_key_for_jql()}" AND text ~ "#{escape_jql(query)}" ORDER BY created DESC)
+    )
+  end
+
+  defp search_jql(jql) do
+    with {:ok, cfg} <- Config.resolve(), do: fetch_search_pages(cfg, jql, nil, [])
+  end
+
+  defp project_key_for_jql do
+    case Config.resolve() do
+      {:ok, cfg} -> escape_jql(cfg.project_key)
+      _ -> ""
+    end
+  end
+
+  defp escape_jql(s) do
+    s |> String.replace("\\", "\\\\") |> String.replace("\"", "\\\"")
+  end
+
   # Jira requires an issue type on create; "Task" is present in every
   # default Jira project scheme. Workspaces with a different scheme pass
   # `:issue_type` through `arb create`.
@@ -1248,7 +1356,8 @@ defmodule Wardmast.Trackers.Jira do
   # they pick up the workspace's field-id mapping and ADF encoding — exactly
   # like `update_fields/2`.
   defp build_create_payload(cfg, attrs, title) do
-    issue_type = jira_issue_type(pluck(attrs, [:issue_type, "issue_type"]))
+    issue_type = jira_issue_type(cfg, pluck(attrs, [:issue_type, "issue_type"]))
+    parent_ref = pluck(attrs, [:parent_ref, "parent_ref"])
     description = pluck(attrs, [:description, "description"])
 
     domain_fields =
@@ -1261,6 +1370,7 @@ defmodule Wardmast.Trackers.Jira do
         "issuetype" => %{"name" => issue_type}
       }
       |> Map.merge(translate_fields(cfg, domain_fields))
+      |> put_parent_field(parent_ref)
 
     {:ok, %{"fields" => fields}}
   end
@@ -1270,14 +1380,21 @@ defmodule Wardmast.Trackers.Jira do
   # onto Jira's is a separate concern. Only an explicit Jira name (e.g. `"Bug"`
   # from `create_ticket_only`) is honoured; a lowercase Wardmast type falls back
   # to the default so a mirrored create keeps its pre-existing `Task` shape.
-  defp jira_issue_type(type) when is_atom(type) and not is_nil(type),
-    do: jira_issue_type(Atom.to_string(type))
+  defp jira_issue_type(cfg, type) when is_atom(type) and not is_nil(type),
+    do: jira_issue_type(cfg, Atom.to_string(type))
 
-  defp jira_issue_type(type) when is_binary(type) do
-    if type in ~w(bug feature chore epic task story), do: @default_issue_type, else: type
+  defp jira_issue_type(cfg, "epic"), do: cfg.epic_issue_type
+
+  defp jira_issue_type(_cfg, type) when is_binary(type) do
+    if type in ~w(bug feature chore task story), do: @default_issue_type, else: type
   end
 
-  defp jira_issue_type(_), do: @default_issue_type
+  defp jira_issue_type(_cfg, _), do: @default_issue_type
+
+  defp put_parent_field(fields, parent_ref) when is_binary(parent_ref) and parent_ref != "",
+    do: Map.put(fields, "parent", %{"key" => parent_ref})
+
+  defp put_parent_field(fields, _), do: fields
 
   defp pluck(map, keys) do
     Enum.find_value(keys, fn k ->

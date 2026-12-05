@@ -131,7 +131,10 @@ defmodule Wardmast.Worker.StopReason do
       `Wardmast.Worker` builds it via `awaiting_operator/1` from the ticket's
       pending permission requests; the run is parked on that request
       (`:permission_requested` attention), not failed as `run_crashed`, and is
-      not auto-resumed.
+      not auto-resumed. A run that never called `permission_request` but whose
+      stream shows Claude's permission layer denying a tool (`result`
+      `permission_denials`) is parked the same way, via `awaiting_operator_denied/1`
+      (bd-bwgmvr); not auto-resumed.
     * `:stalled` — no exit at all; the subprocess is alive within the watchdog
       window (caller passes `exit_status: nil`). The summary distinguishes a
       wholly silent subprocess from one that was mid-flight: "produced no
@@ -1507,7 +1510,7 @@ defmodule Wardmast.Worker.StopReason do
           "strict permission policy denied a command (agy ended the turn)"
 
         :awaiting_operator ->
-          "stopped awaiting the operator (a permission request is pending)"
+          "stopped awaiting the operator (a permission request is pending, or a tool was denied)"
 
         :stalled ->
           "stalled (no output)"
@@ -1591,6 +1594,28 @@ defmodule Wardmast.Worker.StopReason do
         "Not a crash, and a resume would only repeat it: the environment has to change " <>
           "first. Grant or deny the pending permission (or fix whatever the worker " <>
           "reported it needed), then resume or re-dispatch the ticket.",
+      exit_status: 0,
+      signal: nil
+    }
+  end
+
+  @doc """
+  The `:awaiting_operator` stop for a run that never called `permission_request`
+  (bd-bwgmvr): Claude's own permission layer denied `tools`, the agent said so in
+  prose and exited cleanly without `arb done`. Same parked category as
+  `awaiting_operator/1`; only the cause in the summary differs.
+  """
+  @spec awaiting_operator_denied([String.t()]) :: t()
+  def awaiting_operator_denied(tools) when is_list(tools) do
+    %__MODULE__{
+      category: :awaiting_operator,
+      summary:
+        "agent stopped without `arb done` after Claude's permission layer denied " <>
+          "#{Enum.join(tools, ", ")} (no permission_request was recorded)",
+      remediation:
+        "Not a crash, and a resume would only repeat it: the denied tool is still not " <>
+          "permitted. Read the agent's last message for what it needed, allow it (or " <>
+          "tell the worker to go another way), then resume or re-dispatch the ticket.",
       exit_status: 0,
       signal: nil
     }
