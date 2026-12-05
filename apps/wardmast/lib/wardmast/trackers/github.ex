@@ -520,8 +520,11 @@ defmodule Wardmast.Trackers.GitHub do
 
     body = "Parent epic: ##{parent_ref}"
 
+    # Digit-boundary match: "Parent epic: #1" must not be satisfied by "#12".
+    existing = Regex.compile!("Parent epic: ##{Regex.escape(parent_ref)}(?!\\d)")
+
     with {:ok, comments} <- list_comments(child_ref),
-         true <- Enum.any?(comments, &String.contains?(&1["body"] || "", body)) do
+         true <- Enum.any?(comments, &Regex.match?(existing, &1["body"] || "")) do
       :ok
     else
       _ -> post_comment(child_ref, body)

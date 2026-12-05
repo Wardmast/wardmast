@@ -678,15 +678,27 @@ defmodule Wardmast.Tasks.Claim do
   defp find_or_create_epic(workspace, %{ref: ref} = info) do
     type = Trackers.workspace_type(workspace)
 
+    # A native ref (a GitHub parent issue `"42"`, a Shortcut `"epic-<id>"`) also
+    # matches an existing tracker-linked ticket of that ref whatever its
+    # `issue_type` (e.g. #42 claimed earlier as a plain issue), so the parent is
+    # never minted twice.
     query =
-      Ash.Query.filter(
-        Issue,
-        workspace_id == ^workspace.id and issue_type == :epic and tracker_ref == ^ref
-      )
+      if native_epic_ref?(type, ref) do
+        Ash.Query.filter(
+          Issue,
+          workspace_id == ^workspace.id and tracker_ref == ^ref and
+            (tracker_type == ^type or issue_type == :epic)
+        )
+      else
+        Ash.Query.filter(
+          Issue,
+          workspace_id == ^workspace.id and issue_type == :epic and tracker_ref == ^ref
+        )
+      end
 
     case Ash.read(query) do
-      {:ok, [epic | _]} ->
-        upgrade_legacy_epic(epic, type)
+      {:ok, [_ | _] = epics} ->
+        epics |> Enum.find(hd(epics), &(&1.tracker_type == type)) |> upgrade_legacy_epic(type)
 
       {:ok, []} ->
         Ash.create(Issue, %{
@@ -706,6 +718,10 @@ defmodule Wardmast.Tasks.Claim do
 
   # `"epic-<id>"` on a tracker-backed workspace is that tracker's own Epic
   # (Shortcut's namespace; story ids are bare, so the prefix can't collide).
+  # On GitHub the native parent is an ordinary issue, so its ref is the bare
+  # issue number; only the read-only `"milestone-<n>"` grouping stays local.
+  defp native_epic_ref?(:github, "milestone-" <> _), do: false
+  defp native_epic_ref?(:github, _ref), do: true
   defp native_epic_ref?(type, "epic-" <> _) when type not in [nil, :none], do: true
   defp native_epic_ref?(_type, _ref), do: false
 

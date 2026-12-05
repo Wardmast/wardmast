@@ -105,6 +105,25 @@ defmodule Wardmast.Trackers.GitHubEpicsTest do
       refute_received {:req, "POST", @base <> "/7/comments", _}
     end
 
+    test "a cross-link to a longer parent number (#421) does not suppress the one for #42" do
+      route(fn
+        "GET", @base <> "/7", _, conn ->
+          json(conn, 200, %{"number" => 7, "id" => 11})
+
+        "POST", @base <> "/42/sub_issues", _, conn ->
+          json(conn, 422, %{"message" => "Validation Failed"})
+
+        "GET", @base <> "/7/comments", _, conn ->
+          json(conn, 200, [%{"body" => "Parent epic: #421"}])
+
+        "POST", @base <> "/7/comments", _, conn ->
+          json(conn, 201, %{"id" => 1})
+      end)
+
+      assert :ok = GitHub.link_parent("7", "42")
+      assert_received {:req, "POST", @base <> "/7/comments", %{"body" => "Parent epic: #42"}}
+    end
+
     test "a 5xx is returned as an error without a comment fallback" do
       route(fn
         "GET", @base <> "/7", _, conn ->
