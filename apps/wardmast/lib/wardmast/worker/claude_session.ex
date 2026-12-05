@@ -343,7 +343,7 @@ defmodule Wardmast.Worker.ClaudeSession do
                tmp_dir: tmp_dir
              ) do
         session_config = host_harness_version(session_config, port_args, opts)
-        GenServer.call(owner, {:__claude_session_open__, port_args, session_config})
+        GenServer.call(owner, {:__claude_session_open__, port_args, session_config}, :infinity)
       end
     end
   end
@@ -704,7 +704,7 @@ defmodule Wardmast.Worker.ClaudeSession do
   @doc false
   @spec strip_prepared(map()) :: map()
   def strip_prepared(%{remote: %{} = remote} = port_args),
-    do: %{port_args | remote: Map.delete(%{remote | prepared: nil}, :stdout_start)}
+    do: %{port_args | remote: remote |> Map.put(:prepared, nil) |> Map.delete(:stdout_start)}
 
   def strip_prepared(port_args), do: port_args
 

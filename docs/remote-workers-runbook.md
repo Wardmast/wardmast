@@ -7,10 +7,14 @@ operate and debug it. The design is [`design/remote-workers.md`](design/remote-w
 **What a node is.** The same Wardmast release the primary runs, started with
 `ARB_ROLE=agent` as a *user* systemd unit by a join script. It holds one secret (a
 node credential), no database, and no forge access. It dials **out** to the primary
-over one WebSocket, builds hardened rootless `podman` containers from run specs the
-primary sends, and tunnels each container's egress proxy, MCP and `arb` sockets back
-over that WebSocket. Checkouts travel as git bundles; the primary ingests them
-through a quarantine repo. Only the podman-backed Claude task worker runs remotely.
+over one WebSocket, pulls the primary's published, digest-pinned per-repo worker image
+(`<registry>/<repo>/worker@sha256:…`, with `claude`, `codex`, `arb`, and `agy` baked
+into its CLI layers and `deps`/`_build` in its seed layer), builds hardened rootless
+`podman` containers from run specs the primary sends, and tunnels each container's
+egress proxy, MCP and `arb` sockets back over that WebSocket. Checkouts travel as git
+bundles; the primary ingests them through a quarantine repo. Podman-backed Claude and
+Codex runs are eligible for machine nodes (and `agy` on cluster nodes with a
+service-account key).
 
 **What stays off until you turn it on.** Enrolling a node places nothing on it. A
 workspace's `worker.placement` defaults to `local_only`; no run goes to a node until
@@ -61,9 +65,29 @@ nothing inbound is opened on either machine.
    ]
    ```
 
-   A node needs outbound access to image registries and distro mirrors, and nothing
-   else: no forge access (pushes go through the primary's egress proxy). Nothing needs
-   to reach *into* a node.
+   **Node egress.** A machine node needs outbound HTTPS only to:
+
+   * the **primary** (`nodes.public_url`, port 443 over the tailnet above) — the WebSocket
+     channel, bundles, transcripts, and Codex login carry-back
+     (`PUT /nodes/runs/:run/credentials/codex`);
+   * the **container image registries** its workspaces use (`nodes.registry` and any
+     workspace or repo `image.registry`, plus test-service image registries or mirrors).
+     The agent probes every configured registry host with an unauthenticated `GET /v2/`
+     (200 or 401 means `reachable`) on `hello_ok` and every 30 heartbeats; `Placement`
+     skips a node that reports a repo's registry `unreachable` or was pull-refused on it
+     in the last 10 minutes.
+
+   It does **not** need distro mirrors, Docker Hub for image builds, forge access (pushes
+   go through the primary's egress proxy or primary host), or any provider CLI or login.
+   Nothing needs to reach *into* a node.
+
+   *One Hex exception:* if a branch's `mix.lock` differs from the published seed layer's
+   stamp (`/opt/arbiter/seed/.complete`), the agent falls back to running a seed job
+   (`DepsCache.seed_checkout/3`, `network: :pasta`) inside the pulled digest, which needs
+   Hex egress from the node. If that seed job fails without Hex egress, a run with
+   network access compiles through the primary's egress proxy, whereas a `network: none`
+   run whose seed layer and seed job both fail is refused at spawn
+   (`unschedulable{no_deps_seed}`).
 5. **Check it from the node** before joining: `curl https://<primary>.<tailnet>.ts.net/nodes/ping`
    must print `pong`. From the primary, `arb doctor` has a `nodes.public_url reachable`
    line doing the same probe.
@@ -91,7 +115,8 @@ curl --proto '=https' --tlsv1.2 -fsSL https://<primary>.<tailnet>.ts.net/nodes/j
 | `/etc/subuid` and `/etc/subgid` grant the user ≥ 65 536 ids | rootless user namespaces |
 | cgroup v2 with the **`memory` controller delegated to the user** | `--memory`/`--memory-swap` caps; without it the agent refuses any run whose spec asks for a memory cap (`memory_not_delegated`) |
 | linger enabled for the user | the unit and the containers must outlive the login session |
-| ≥ 10 GB free under `$HOME`; the primary answering `/nodes/ping` | images, shadow clones |
+| `$XDG_RUNTIME_DIR` on `tmpfs` | per-run secrets, ephemeral `--authfile` pulls, and Codex's live `CODEX_HOME` (refused off tmpfs) |
+| ≥ 10 GB free under `$HOME`; the primary answering `/nodes/ping` | pulled images, extracted `deps-cache` seed layers, shadow clones |
 
 ### Per distro
 
@@ -221,6 +246,40 @@ A cluster node that is `outdated` after a server deploy upgrades itself when its
 (`--self-upgrade on`, the default). Otherwise `arb node show <name>` and the node's page print
 the exact `kubectl -n NS set image deployment/wardmast-controller controller=IMAGE` to run.
 
+### Pull credentials and their reach
+
+Every machine node pulls the published, digest-pinned worker image (`caps.image =
+"registry"`; build-from-plan and `/nodes/files` are retired). For a private registry,
+configure a **read-only** pull credential next to the push credential (the push
+credential itself, `nodes.registry_password` or `credentials_ref`, never leaves the
+primary):
+
+| Scope | Where set | Which nodes may receive it (`PullCredential`) |
+|---|---|---|
+| Repo | `worker.repos.<repo>.image.pull_credentials_ref` (workspace secret `user:password`) | any node allowed to run that repo |
+| Workspace | `worker.image.pull_credentials_ref` (workspace secret `user:password`) | only a node whose workspace pin (`--workspace`, empty = any) admits the workspace **and** whose `worker.placement_nodes` allowlist admits the node |
+| Install | `nodes.registry_pull_username` + `nodes.registry_pull_password` (`arb settings set nodes.registry_pull_password -`; `nodes.registry` host only) | only an **unpinned** node (`workspace_ids` empty) that **every** workspace's `worker.placement_nodes` allowlist admits |
+| Anonymous | `public_ok: true` on workspace/repo image config, or `nodes.registry_public_ok: true` | any node; keep repositories carrying the proprietary `claude` binary private |
+
+Why reach is checked: one install-wide credential reads every `<registry>/<repo>/worker`
+repository on `nodes.registry` (seed layers and private dependency sources included), so
+it is never handed to a node pinned away from other workspaces. A pull password equal to
+any push password is refused at write time and at pull time. If no qualifying pull
+credential exists, preflight refuses with `no_pull_credential` (or `out_of_reach`):
+`prefer_remote` falls back to local and `remote_only` holds the card.
+
+On `assign` and `image.prefetch`, `pull_auth` is written mode `0600` to
+`$XDG_RUNTIME_DIR/arbiter-node/<run>/pull-auth.json` (tmpfs only), passed to
+`podman pull --authfile`, and deleted as soon as the pull ends (`podman login` is never
+run). After a publish, the primary sends `image.prefetch` to eligible idle/warm-candidate
+machine nodes, and placement ranks nodes already holding the repo's last published
+digest (`hb.images`) ahead of cold nodes at equal load.
+
+Confirm with `arb server doctor`: look for `registry pull <registry>` (credential source
+and any nodes reporting it unreachable), `node <name> image source` (`registry`, plus any
+unreachable or `pull_blocked` hosts), and `image <repo>` (digest, CLI set, providers,
+seed status).
+
 ### Pin and size the node
 
 ```sh
@@ -249,11 +308,48 @@ arb config set worker.placement remote_only     # never local; a card with no ca
 arb config set worker.placement local_only      # the default
 ```
 
-`prefer_remote` is the safe first step. Only a fresh implementer run of a Claude task in
-a podman container with a private clone is eligible; follow-ups, reviews, merge-queue
-passes, non-Claude providers and bwrap/unsandboxed runs stay local whatever the mode
-(the ineligible reasons in `Wardmast.Nodes.Placement`).
+`prefer_remote` is the safe first step. Podman-backed runs on a private clone are
+eligible (`Wardmast.Nodes.Placement`): implementer, resume, `review: true`, ReviewGate
+reviewer, CI fix pass, conflict pass, and ReviewGate fix round (unless its repo uses a
+long-lived deploy key or static token that cannot be carried; GitHub App and GitLab
+project/bot tokens work). Claude runs on any node whose image carries `claude`; Codex
+runs on nodes advertising `caps.credential_sync: ["codex"]` whose image carries `codex`;
+`agy` runs only on cluster nodes advertising `caps.agy: true` when the workspace holds a
+service-account key. Follow-up runs (`:follow_up`), checkouts with primary-only
+uncommitted work or unpushed commits, and `bwrap`/unsandboxed runs stay local whatever the
+mode.
 Switch it off instantly, install-wide, with `config :wardmast, remote_execution: false`.
+
+### Codex on nodes
+
+Codex binaries (`codex` ELF, `rg`, `bwrap`, `codex-code-mode-host`) are baked into the
+published image's CLI layers (`/opt/arbiter/cli/`), so nothing needs to be installed on
+the node. Placement routes a Codex run only to nodes whose `hello` advertises
+`caps.credential_sync: ["codex"]` and whose repo image lists `codex` in
+`arbiter.cli-providers` (otherwise preflight refuses `provider_not_in_image`).
+
+* **Login delivery on tmpfs.** The primary seeds a per-run mirror from its source login
+  (`Codex.ConfigDir.source_home/0`) and sends `auth.json`, `config.toml`, `AGENTS.md`, and
+  `rules/arbiter.rules` via `secret_files`. On the node, `CODEX_HOME` lives on tmpfs at
+  `$XDG_RUNTIME_DIR/arbiter-node/<run>/config-home` (`0700` dirs, `0600` files, created
+  exclusively so links are never followed; refused off tmpfs). `sessions/` is bind-mounted
+  from disk (`<node home>/runs/<run>/config/sessions`) so rollouts stay off tmpfs and
+  survive into transcript uploads.
+* **Rotation carry-back.** When Codex refreshes a ChatGPT token, the server retires the
+  previous refresh token. `NodeAgent.CredentialWatch` polls the live `auth.json` every
+  5 s (regular file in a real directory only, ≤ 64 KiB) and `PUT`s digest changes to
+  `PUT /nodes/runs/:run/credentials/codex` under a per-run credential grant (kept 30
+  minutes past exit, cancel, owner death, or quiesce, and re-made across primary restarts).
+  The primary runs `Codex.AuthSync.sync/2` against the source login (same account, strictly
+  newer `last_refresh`, ≤ 5 min ahead of the primary clock) and updates the live mirror on
+  `adopted`/`unchanged` for the same account. A final upload runs before cleanup, final
+  checkout, `exit`, or `retain`; transient failures retry with backoff (1 s → 30 s) on
+  tmpfs for up to 30 minutes before giving up (never written to `Retained`).
+* **Primary restarts and node loss.** Codex runs are not adopted across a primary restart;
+  they are quiesced (final login uploaded first) and collected. If a node reboots or drops
+  offline past the 30-minute grant after Codex rotated its refresh token before carry-back
+  landed, the primary's login is stranded (`refresh token was already used`) — re-run
+  `codex login` on the primary. (An API key in `auth.json` does not rotate.)
 
 ### Select the podman sandbox
 
@@ -309,6 +405,29 @@ Check `arb node list` after every deploy: agent version must equal the server's.
 **Rotate or replace a credential:** revoke, `arb node remove`, and re-run the join with a
 new token (a re-run on the same host repairs the install).
 
+### Image and cache GC (`NodeAgent.ImageGC`)
+
+The agent tracks every digest it pulls in `<node_home>/images.json` (plus any extracted
+`<node_home>/deps-cache/layer-*` seed directory) and never touches images pulled by the
+node's owner or another enrolled install (`podman image prune` is never run).
+
+* **Keep rules:** never removes an image used by a live or preparing run, a retained run,
+  an `Exec` pre-push gate context, anything pulled or used in the last **24 h**, or the
+  **newest 2 digests per repository** by last use.
+* **When & disk pressure:** runs hourly, after each pull, and under disk pressure (podman
+  graph root free space below **15 %** or **20 GiB**). Under pressure, the 24 h grace is
+  dropped and only **1 digest per repository** (plus live/preparing/retained/gate images)
+  survives. Removal runs `podman rmi <ref>` (no `-f`); a seed cache under
+  `<node_home>/deps-cache/layer-*` is removed when the last image referencing it goes.
+* **Doctor & legacy images:** `arb server doctor` prints `node <name> images` (count and
+  bytes held; warns on `pressure_unrelieved` if space stays below the threshold after GC,
+  and lists any leftover `localhost/arbiter-dev/*` tags from the retired plan path).
+  Because `localhost/arbiter-dev/*` tags can be shared across installs on the same host,
+  the agent never removes them — delete them on the node with `podman image rm …`. On
+  startup after upgrading past SI13, `LegacyCleanup` automatically deletes the retired
+  `<node_home>/files/` directory and any orphaned pre-SI13 `<node_home>/deps-seed/`
+  residue once.
+
 ## 5. A primary restart
 
 Deploys and crashes restart the primary. What happens to a run on a node (§10.4–10.5):
@@ -333,8 +452,9 @@ Deploys and crashes restart the primary. What happens to a run on a node (§10.4
      node. It keeps the same run id and the same container, with no quiesce, no
      `interrupted` row and no local duplicate. The output carries on from where the old
      Worker left it, and the run's bridges reach the new primary's egress. This applies
-     to a ticket's own implement run on Claude whose container is still running, on an
-     agent that advertises `caps.run_adopt`;
+     to a ticket's own implement run on **Claude** whose container is still running, on an
+     agent that advertises `caps.run_adopt` (Codex runs are quiesced — uploading their
+     login first — and collected);
    * otherwise **collects** it, as before: the agent **quiesces** it (stops the container,
      bundles the shadow clone and the transcripts, and retains them under
      `~/.arbiter-node/runs/<run>/retained/`), the primary pulls that work through the
@@ -416,15 +536,18 @@ Start with `arb node list`, `arb node events <name>`, `arb doctor`, and on the n
 | enrol: `503` | the primary has no agent tarball to serve; run `arb server deploy` |
 | Unit is up but `arb node list` shows it `offline` | `agent.env` URL wrong, credential revoked, or clock/TLS trouble; read the agent log |
 | Node `outdated` / `incompatible` / `ahead` | agent and primary versions differ; it upgrades itself when idle, or `arb node upgrade <name>`; `incompatible` means re-run the join script |
-| Node `ready` but nothing lands on it | `worker.placement` is still `local_only`; the node is pinned to other workspaces (`arb node set … --workspace`); drained; cap 0; `conductor.max_concurrent` reached; or the run is ineligible. The reason is in the dispatch log (`worker.placement is local_only`, `no node has capacity …`) |
-| Card held: *no node has capacity* | `remote_only` with no node able to take it; add capacity, or switch to `prefer_remote` |
+| Node `ready` but nothing lands on it | `worker.placement` is still `local_only`; the node is pinned to other workspaces (`arb node set … --workspace`); drained; cap 0; the repo's registry is `unreachable` or `pull_blocked`; `no_pull_credential` / `out_of_reach`; `provider_not_in_image` or `caps.credential_sync` missing for Codex; or the run is ineligible. The reason is in the dispatch log (`worker.placement is local_only`, `no node has capacity …`) |
+| Card held: *no node has capacity* | `remote_only` with no node able to take it; add capacity, fix pull/registry issues (`arb server doctor`), or switch to `prefer_remote` |
+| Run refuses `image_unavailable{no_pull_credential}` / `pull_failed` / `contract_mismatch` | missing or out-of-reach pull credential, unreachable registry, or stale image labels; check `arb server doctor` (`registry pull …`, `node <name> image source`, `image <repo>`) and test `curl -I https://<registry>/v2/` from the node |
+| Run refuses `unschedulable{no_deps_seed}` | branch `mix.lock` diverged from the seed layer and the node's fallback seed job failed (e.g. no Hex egress) on a `network: none` run |
+| Codex fails with `refresh token was already used` after a node loss | node rebooted (tmpfs wiped) or lost connectivity past the 30-min grant before carry-back landed; re-run `codex login` on the primary |
 | Run ends `interrupted` *node lost: <name>* | no heartbeat for `lost_after` (90 s default); it resumes by itself. Check the node's power, network and `arb node events` for `fenced`/`node_lost` |
 | Runs fail on the node with `memory_not_delegated` | the `memory` controller is not delegated to the user, see §2 |
 | Run dies about a second in with `MCP config file not found: <primary worktree>/.mcp.json` | fixed in the release after v0.2.24 (bd-8y8ztm): the injected `.mcp.json` and `.claude/skills/` are untracked, so the git bundle never carried them. They now ride in the spec (`worktree` mount `files`), written into the shadow clone; the scope token travels as the secret `ARBITER_MCP_TOKEN`, never in the file on the node |
 | Container cannot reach anything | by design it is network-less; egress goes through the bridge. If the bridge is down, `arb node events` shows `disconnected`; policy denials show in the run's egress events |
 | After a restart a run did not recover | the node did not reconnect within 60 s, or the home clone was missing; the run is resumed from whatever the home clone holds ("server restarted") or stamped `node_lost` |
 | After a restart a run was collected, not adopted | the primary log says why: `Nodes.Recovery: adopting run … failed (…); collecting it instead`, or a debug line for a run that was never a candidate. Common causes: the restart outlasted `restart_grace` (180 s), so the container was stopped; the container had exited; the adoption overran its deadline (`:adopt_timeout`, for example a slow image publication); the agent predates `caps.run_adopt` (upgrade it); the run was a reviewer or a CI or conflict pass (only a ticket's own implement run is adopted); or `:node_run_adoption` is `false`. Nothing is lost: the collect lands the work in the home clone |
-| Leftover `arb-…` containers or `~/.arbiter-node/runs/*` | the primary sends the live set on every `hello` and every 10 min; containers outside it are removed, run directories after 24 h. The agent never reaps on its own |
+| Leftover `arb-…` containers, images or `~/.arbiter-node/runs/*` | the primary sends the live set on every `hello` and every 10 min; containers outside it are removed, run directories after 24 h. `ImageGC` prunes agent-pulled digests (and `deps-cache/layer-*`) per the keep rules; remove legacy `localhost/arbiter-dev/*` tags listed by `arb server doctor` manually with `podman image rm` |
 | `arb node add` refuses to print the token | stdout is not a terminal; use `--token-file` |
 
 Escalate with the output of `arb node show <name> --json`, `arb node events <name>`, the
