@@ -4822,7 +4822,8 @@ defmodule Wardmast.Worker do
     exit_status = Map.get(session, :exit_status)
     output_lines = Enum.reverse(Map.get(session, :output_lines, []))
 
-    reason = refine_operator_wait(state, stop_reason_for(session, exit_status, output_lines))
+    reason =
+      refine_operator_wait(state, stop_reason_for(session, exit_status, output_lines), session)
 
     # bd-8lq2g7: name the subordinate pass in the log line too — "worker for
     # task=X stopped" reads as the task's own worker dying when it was a
@@ -4875,21 +4876,43 @@ defmodule Wardmast.Worker do
   defp notify_stopped(%State{} = state, reason),
     do: Wardmast.Messages.CoordinatorNotifier.worker_stopped(snapshot(state), reason)
 
-  # #1299: an `:exited_without_done` whose own ticket run has permission requests
-  # pending is not an early quit: the worker asked and stopped to wait. Only the
-  # ticket's author run (not a reviewer or a fix/conflict pass) is refined.
-  defp refine_operator_wait(%State{} = state, %{category: :exited_without_done} = reason) do
-    with true <- ticket_run?(state),
-         [_ | _] = pending <- Wardmast.Tasks.Permissions.pending(%{id: state.task_id}) do
-      Wardmast.Worker.StopReason.awaiting_operator(pending)
-    else
-      _ -> reason
-    end
+  # #1299 / bd-bwgmvr: an `:exited_without_done` that stopped to wait on the
+  # operator is not an early quit. Two signals, only for the ticket's author run
+  # (not a reviewer or a fix/conflict pass):
+  #
+  #   1. its own ticket has permission requests pending (it called
+  #      `permission_request`, got "recorded, not granted" and stopped);
+  #   2. Claude's permission layer denied a tool call (the `result` event's
+  #      `permission_denials`) and the agent exited 0 without `arb done`: it asked
+  #      in prose / was blocked without ever calling `permission_request`.
+  #
+  # (2) is the structured signal rather than a heuristic on the final message: a
+  # prose "may I?" match would park ordinary early quits. A request on file wins
+  # because it names what the operator must grant.
+  defp refine_operator_wait(
+         %State{} = state,
+         %{category: :exited_without_done} = reason,
+         session
+       ) do
+    if ticket_run?(state),
+      do: operator_wait_reason(state, session) || reason,
+      else: reason
   rescue
     _ -> reason
   end
 
-  defp refine_operator_wait(_state, reason), do: reason
+  defp refine_operator_wait(_state, reason, _session), do: reason
+
+  # nil when neither operator-wait signal is present.
+  defp operator_wait_reason(%State{} = state, session) do
+    with [] <- Wardmast.Tasks.Permissions.pending(%{id: state.task_id}),
+         [_ | _] = tools <- Wardmast.Worker.ClaudeSession.permission_denials(session) do
+      Wardmast.Worker.StopReason.awaiting_operator_denied(tools)
+    else
+      [_ | _] = pending -> Wardmast.Worker.StopReason.awaiting_operator(pending)
+      _ -> nil
+    end
+  end
 
   # bd-5uqs30: a run on a node that exits cleanly without `arb done` is the one stop
   # whose cause lives in its stream (a cluster canary lost the sentinel with the agent's
@@ -7193,7 +7216,7 @@ defmodule Wardmast.Worker do
   end
 
   defp do_maybe_resume_continuation(%State{} = state, session) do
-    reason = refine_operator_wait(state, classify_stop(session))
+    reason = refine_operator_wait(state, classify_stop(session), session)
 
     case quota_stop_hold(state, reason) do
       {:held, held_state} -> held_state

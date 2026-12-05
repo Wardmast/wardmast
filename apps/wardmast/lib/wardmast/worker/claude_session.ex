@@ -2053,6 +2053,27 @@ defmodule Wardmast.Worker.ClaudeSession do
   end
 
   @doc """
+  The distinct tool names Claude's own permission layer denied in this session's
+  terminal `result` event (`permission_denials`), in first-seen order (bd-bwgmvr).
+
+  `[]` when the session never produced a `result` event or nothing was denied.
+  `Wardmast.Worker` reads it to tell a run that stopped to wait on the operator
+  (the agent was denied, said so, and exited 0 without calling
+  `permission_request`) from an ordinary early quit.
+  """
+  @spec permission_denials(map()) :: [String.t()]
+  def permission_denials(%{} = session) do
+    case session |> usage_summary() |> Map.get(:raw) do
+      %{"permission_denials" => [_ | _] = denials} ->
+        for(%{"tool_name" => name} when is_binary(name) <- denials, do: name)
+        |> Enum.uniq()
+
+      _ ->
+        []
+    end
+  end
+
+  @doc """
   Whether this agy session's turn was ended by a headless permission
   soft-deny (bd-7wymls) — see `track_agy_denials/2`. Always `false` for a
   non-agy provider.
