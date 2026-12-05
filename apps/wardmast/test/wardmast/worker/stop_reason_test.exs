@@ -962,6 +962,61 @@ defmodule Wardmast.Worker.StopReasonTest do
     end
   end
 
+  # bd-aje0xn: on 2026-12-01 a short network outage made six Codex 0.172.0
+  # reviewers fail with "workspace routing discovery timed out". Codex reported
+  # it as an `item.completed` item of type `error`, which the parser did not know,
+  # so the transcript carried a drift marker next to the real `turn failed` line
+  # and the run was labelled a harness bug that "fails identically" on re-dispatch.
+  # The lines below are the shape of run 49fe3970's tail (the log itself is not
+  # archived in this repo; they are reconstructed from the ticket's quotation).
+  describe "classify/2 — transient timeout beats stream schema drift (bd-aje0xn)" do
+    @drift_marker "⚠ codex: unrecognized stream event \"item.completed item error\" — this " <>
+                    "Wardmast build does not understand your codex CLI's --json schema, so " <>
+                    "this event was not transcribed (see bd-80kdgy)"
+
+    test "a drift marker alongside a timed-out turn.failed is a transient gateway error" do
+      lines = [
+        "⚙ codex session started (thread 019b0000-0000-7000-8000-000000000000)",
+        @drift_marker,
+        "⚠ codex turn failed: workspace routing discovery timed out"
+      ]
+
+      for status <- [0, 1] do
+        reason = StopReason.classify(status, lines)
+        assert reason.category == :gateway_error
+        refute reason.remediation =~ "harness bug"
+        assert reason.summary =~ "transient"
+      end
+    end
+
+    test "a timed-out turn.failed with no drift marker is also a transient gateway error" do
+      lines = ["⚠ codex turn failed: request timed out"]
+      assert StopReason.classify(1, lines).category == :gateway_error
+    end
+
+    test "a rendered error item that timed out is transient" do
+      lines = ["⚠ codex: workspace routing discovery timed out"]
+      assert StopReason.classify(1, lines).category == :gateway_error
+    end
+
+    test "a task_complete error carrying a timeout is transient" do
+      lines = [@drift_marker, "⚠ codex: stream error: request timed out"]
+      assert StopReason.classify(1, lines).category == :gateway_error
+    end
+
+    test "drift with no explaining failure is still a harness bug" do
+      assert StopReason.classify(1, [@drift_marker]).category == :stream_schema_drift
+
+      assert StopReason.classify(1, [@drift_marker, "⚠ codex turn failed: model refused"]).category ==
+               :stream_schema_drift
+    end
+
+    test "the word 'timed out' in agent prose does not make a run transient" do
+      lines = [@drift_marker, "the CI job timed out last night, so I reran it"]
+      assert StopReason.classify(1, lines).category == :stream_schema_drift
+    end
+  end
+
   describe "classify/2 — agy print-timeout (bd-1xss5z)" do
     test "the literal agy print-timeout warning classifies as :agent_print_timeout even on a clean exit" do
       lines = [

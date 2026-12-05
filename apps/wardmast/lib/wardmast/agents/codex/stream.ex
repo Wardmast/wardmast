@@ -345,6 +345,15 @@ defmodule Wardmast.Agents.Codex.Stream do
 
   defp format_item("item.started", %{"type" => "web_search"}), do: []
 
+  # bd-aje0xn: an `error` item is Codex reporting a failure (e.g. a timed-out
+  # routing discovery) in-band. It carries the finished message on its first
+  # appearance, so the completed phase renders it through the same path as a
+  # `turn.failed` (quota / auth normalisation included); `item.started` is dropped.
+  defp format_item("item.completed", %{"type" => "error"} = item),
+    do: failure_lines("⚠ codex: ", item["message"] || "error")
+
+  defp format_item("item.started", %{"type" => "error"}), do: []
+
   # The todo list is re-sent in full on every update; too noisy for a transcript.
   defp format_item(_phase, %{"type" => "todo_list"}), do: []
 

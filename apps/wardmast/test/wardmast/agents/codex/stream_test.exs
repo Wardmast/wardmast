@@ -189,6 +189,31 @@ defmodule Wardmast.Agents.Codex.StreamTest do
       assert line =~ "model stream disconnected"
     end
 
+    test "an item.completed of type error renders the message and is not schema drift (bd-aje0xn)" do
+      event = %{
+        "type" => "item.completed",
+        "item" => %{
+          "id" => "item_0",
+          "type" => "error",
+          "message" => "workspace routing discovery timed out"
+        }
+      }
+
+      assert [{line, false}] = Stream.format_event(event)
+      assert line == "⚠ codex: workspace routing discovery timed out"
+      refute line =~ "unrecognized"
+    end
+
+    test "an item.started of type error is not schema drift either (bd-aje0xn)" do
+      event = %{
+        "type" => "item.started",
+        "item" => %{"id" => "item_0", "type" => "error", "message" => "request timed out"}
+      }
+
+      lines = event |> Stream.format_event() |> Enum.map(&elem(&1, 0))
+      refute Enum.any?(lines, &(&1 =~ "unrecognized"))
+    end
+
     test "a structured usage_limit_reached turn.failed emits a normalized quota line with the reset epoch" do
       inner =
         Jason.encode!(%{
