@@ -50,6 +50,24 @@ defmodule Wardmast.Trackers.Linear do
   equivalent and are never selected by the type-fallback path; they remain
   reachable via an explicit `status_map` entry.
 
+  ## Native epics (`docs/design/native-tracker-epics.md` §1.5)
+
+  By default a Wardmast `:epic` is an ordinary Linear issue and its children
+  are sub-issues: `create/1` sends `parentId` (the parent's UUID, resolved
+  from its identifier) and `link_parent/2` / `unlink_parent/2` write
+  `issueUpdate(parentId: ...)` / `parentId: null`. With `epic_label` set the
+  epic issue also carries that label. `epic_for/1` reads `issue.parent`,
+  `extract_issue_type/1` reads the labels, and `search_stories({:epic, ref})`
+  is a flat `parent.id` filter (see `Wardmast.Trackers.Linear.Epics` for the
+  10,000-point complexity budget).
+
+  With `epic_mode: "project"` an epic is a Linear Project instead
+  (`projectCreate` / `projectUpdate`, ref `"project-<uuid>"`), children are
+  linked with `projectId`, and `epic_for/1` reads `issue.project`. Project refs
+  route through `fetch/1`, `transition/2` (a `ProjectStatus` picked by type),
+  `update_fields/2`, `add_comment/2`, `add_remote_link/3` and
+  `list_transitions/1`.
+
   ## Optional callbacks
 
   * `add_comment/2` — posts a comment on the issue (Linear accepts Markdown
@@ -73,7 +91,9 @@ defmodule Wardmast.Trackers.Linear do
 
   alias Wardmast.Http.Client
   alias Wardmast.Http.Error, as: ErrorSpec
-  alias Wardmast.Trackers.Linear.{Config, Error}
+  alias Wardmast.Trackers.Linear.{Config, Epics, Error}
+
+  require Logger
 
   @stub_name Wardmast.Trackers.Linear.HTTP
 
@@ -117,13 +137,26 @@ defmodule Wardmast.Trackers.Linear do
   @impl true
   def fetch(ref) when is_binary(ref) do
     with {:ok, cfg} <- Config.resolve() do
-      graphql(cfg, issue_query(), %{"id" => ref})
-      |> extract_data(["issue"])
+      case Epics.project_uuid(ref) do
+        {:ok, uuid} ->
+          fetch_project(cfg, uuid)
+
+        :error ->
+          graphql(cfg, issue_query(), %{"id" => ref})
+          |> extract_data(["issue"])
+      end
     end
   end
 
   @impl true
   def transition(ref, status) when is_binary(ref) and is_atom(status) do
+    case Epics.project_uuid(ref) do
+      {:ok, uuid} -> transition_project(uuid, status)
+      :error -> transition_issue(ref, status)
+    end
+  end
+
+  defp transition_issue(ref, status) do
     with {:ok, cfg} <- Config.resolve(),
          {:ok, raw_issue} <- fetch(ref),
          team_id = get_in(raw_issue, ["team", "id"]),
@@ -212,6 +245,13 @@ defmodule Wardmast.Trackers.Linear do
 
   @impl true
   def update_fields(ref, fields_map) when is_binary(ref) and is_map(fields_map) do
+    case Epics.project_uuid(ref) do
+      {:ok, uuid} -> update_project_fields(uuid, fields_map)
+      :error -> update_issue_fields(ref, fields_map)
+    end
+  end
+
+  defp update_issue_fields(ref, fields_map) do
     with {:ok, cfg} <- Config.resolve(),
          {:ok, raw_issue} <- fetch(ref),
          payload <- translate_fields(fields_map),
@@ -228,59 +268,84 @@ defmodule Wardmast.Trackers.Linear do
 
   @impl true
   def link_for(ref) when is_binary(ref) do
+    {kind, id} =
+      case Epics.project_uuid(ref) do
+        {:ok, uuid} -> {"project", uuid}
+        :error -> {"issue", ref}
+      end
+
     case Config.resolve() do
       {:ok, %{org_url_key: key}} when is_binary(key) ->
-        "https://linear.app/#{key}/issue/#{ref}"
+        "https://linear.app/#{key}/#{kind}/#{id}"
 
       _ ->
-        "https://linear.app/issue/#{ref}"
+        "https://linear.app/#{kind}/#{id}"
     end
   end
 
   @impl true
   def add_comment(ref, body) when is_binary(ref) and is_binary(body) do
-    with {:ok, cfg} <- Config.resolve(),
-         {:ok, raw_issue} <- fetch(ref) do
-      vars = %{"issueId" => raw_issue["id"], "body" => body}
+    with {:ok, cfg} <- Config.resolve() do
+      case Epics.project_uuid(ref) do
+        {:ok, uuid} ->
+          graphql(cfg, Epics.project_comment_mutation(), %{"projectId" => uuid, "body" => body})
+          |> extract_success(["projectUpdateCreate"])
 
-      graphql(cfg, create_comment_mutation(), vars)
-      |> extract_success(["commentCreate"])
+        :error ->
+          with {:ok, raw_issue} <- fetch(ref) do
+            vars = %{"issueId" => raw_issue["id"], "body" => body}
+
+            graphql(cfg, create_comment_mutation(), vars)
+            |> extract_success(["commentCreate"])
+          end
+      end
     end
   end
 
   @impl true
   def add_remote_link(ref, url, title)
       when is_binary(ref) and is_binary(url) and is_binary(title) do
-    with {:ok, cfg} <- Config.resolve(),
-         {:ok, raw_issue} <- fetch(ref) do
-      vars = %{"issueId" => raw_issue["id"], "url" => url, "title" => title}
+    with {:ok, cfg} <- Config.resolve() do
+      case Epics.project_uuid(ref) do
+        {:ok, uuid} ->
+          vars = %{"projectId" => uuid, "url" => url, "title" => title}
 
-      graphql(cfg, create_attachment_mutation(), vars)
-      |> extract_success(["attachmentCreate"])
+          graphql(cfg, Epics.project_link_mutation(), vars)
+          |> extract_success(["entityExternalLinkCreate"])
+
+        :error ->
+          with {:ok, raw_issue} <- fetch(ref) do
+            vars = %{"issueId" => raw_issue["id"], "url" => url, "title" => title}
+
+            graphql(cfg, create_attachment_mutation(), vars)
+            |> extract_success(["attachmentCreate"])
+          end
+      end
     end
   end
 
   @impl true
   def parse_ref(s) when is_binary(s) do
-    cond do
-      String.starts_with?(s, "linear:") ->
-        s |> String.replace_prefix("linear:", "") |> validate_identifier()
-
-      String.starts_with?(s, "lin-") ->
-        s |> String.replace_prefix("lin-", "") |> validate_identifier()
-
-      String.starts_with?(s, "http://") or String.starts_with?(s, "https://") ->
-        case Regex.run(~r{/issue/([A-Z][A-Z0-9]*-\d+)}, s) do
-          [_, id] -> {:ok, id}
-          _ -> :error
-        end
-
-      true ->
-        validate_identifier(s)
+    case String.replace_prefix(s, "linear:", "") do
+      "project-" <> _ = project -> validate_project_ref(project)
+      bare -> parse_issue_ref(bare)
     end
   end
 
   def parse_ref(_), do: :error
+
+  defp parse_issue_ref("lin-" <> rest), do: validate_identifier(rest)
+
+  defp parse_issue_ref(s) do
+    if String.starts_with?(s, ["http://", "https://"]) do
+      case Regex.run(~r{/issue/([A-Z][A-Z0-9]*-\d+)}, s) do
+        [_, id] -> {:ok, id}
+        _ -> :error
+      end
+    else
+      validate_identifier(s)
+    end
+  end
 
   @impl true
   def list_open(opts) when is_list(opts) do
@@ -304,9 +369,7 @@ defmodule Wardmast.Trackers.Linear do
   @impl true
   def list_transitions(ref) when is_binary(ref) do
     with {:ok, cfg} <- Config.resolve(),
-         {:ok, raw_issue} <- fetch(ref),
-         team_id = get_in(raw_issue, ["team", "id"]),
-         {:ok, states} <- fetch_team_states(cfg, team_id) do
+         {:ok, states} <- transition_states(cfg, ref) do
       atoms =
         states
         |> Enum.map(fn %{"type" => type} -> Map.get(@type_to_status, type) end)
@@ -321,8 +384,17 @@ defmodule Wardmast.Trackers.Linear do
   def create(attrs) when is_map(attrs) do
     with {:ok, cfg} <- Config.resolve(),
          {:ok, title} <- fetch_title(attrs),
-         {:ok, team_id} <- resolve_team_id(cfg),
-         {:ok, input} <- build_create_input(cfg, team_id, title, attrs) do
+         {:ok, team_id} <- resolve_team_id(cfg) do
+      if cfg.epic_mode == :project and epic_attrs?(attrs),
+        do: create_project(cfg, team_id, title, attrs),
+        else: create_issue(cfg, team_id, title, attrs)
+    end
+  end
+
+  defp epic_attrs?(attrs), do: pluck(attrs, [:issue_type, "issue_type"]) in [:epic, "epic"]
+
+  defp create_issue(cfg, team_id, title, attrs) do
+    with {:ok, input} <- build_create_input(cfg, team_id, title, attrs) do
       case graphql(cfg, create_issue_mutation(), %{"input" => input}) do
         {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => issue}}}} ->
           {:ok, issue["identifier"]}
@@ -351,6 +423,35 @@ defmodule Wardmast.Trackers.Linear do
         {:error, _} = err ->
           err
       end
+    end
+  end
+
+  # An `epic_mode: "project"` epic: a Linear Project on the configured team.
+  # The ref is `"project-<uuid>"`.
+  defp create_project(cfg, team_id, title, attrs) do
+    input =
+      %{"name" => title, "teamIds" => [team_id]}
+      |> maybe_put("description", pluck(attrs, [:description, "description"]))
+
+    case graphql(cfg, Epics.project_create_mutation(), %{"input" => input}) do
+      {:ok, %{"data" => %{"projectCreate" => %{"success" => true, "project" => %{"id" => uuid}}}}}
+      when is_binary(uuid) ->
+        {:ok, Epics.project_ref(uuid)}
+
+      {:ok, %{"errors" => [_ | _] = errors}} ->
+        {:error, graphql_error(errors)}
+
+      {:ok, resp} ->
+        {:error,
+         %Error{
+           kind: :validation_failed,
+           status: nil,
+           message: "Linear projectCreate did not return a project",
+           raw: resp
+         }}
+
+      {:error, _} = err ->
+        err
     end
   end
 
@@ -428,6 +529,10 @@ defmodule Wardmast.Trackers.Linear do
 
   @impl true
   def check_prior_claim(ref) when is_binary(ref) do
+    if Epics.project_ref?(ref), do: :ok, else: check_issue_prior_claim(ref)
+  end
+
+  defp check_issue_prior_claim(ref) do
     with {:ok, cfg} <- Config.resolve(),
          {:ok, raw_issue} <- fetch(ref) do
       case graphql(cfg, issue_comments_query(), %{"id" => raw_issue["id"]})
@@ -447,22 +552,235 @@ defmodule Wardmast.Trackers.Linear do
   end
 
   @impl true
-  def signal_claim(
-        ref,
-        task_id,
-        %{
-          workspace_name: name,
-          workspace_prefix: prefix,
-          current_user: user_id,
-          host: host
-        } = ctx
-      ) do
+  def signal_claim(ref, task_id, ctx) do
+    if Epics.project_ref?(ref), do: :ok, else: signal_issue_claim(ref, task_id, ctx)
+  end
+
+  defp signal_issue_claim(
+         ref,
+         task_id,
+         %{
+           workspace_name: name,
+           workspace_prefix: prefix,
+           current_user: user_id,
+           host: host
+         } = ctx
+       ) do
     body = "Claimed as #{task_id} by #{name} (#{prefix}). #{@ownership_marker} #{host}."
     add_comment(ref, body)
     # Ownership on the tracker is never changed unless the claim asked for it (`assign: true`).
     if Map.get(ctx, :assign, false),
       do: ref |> assign_user(user_id) |> Wardmast.Trackers.Tracker.assign_outcome(),
       else: :ok
+  end
+
+  # ---- Native epics ---------------------------------------------------------
+
+  # Re-parent an issue under / out of its epic: `issueUpdate` with `parentId`
+  # (an issue epic) or `projectId` (a Project epic); `null` detaches. A Project
+  # cannot itself be a child.
+  @impl true
+  def link_parent(child_ref, parent_ref) when is_binary(child_ref) and is_binary(parent_ref),
+    do: set_parent(child_ref, parent_ref, :link)
+
+  @impl true
+  def unlink_parent(child_ref, parent_ref) when is_binary(child_ref) and is_binary(parent_ref),
+    do: set_parent(child_ref, parent_ref, :unlink)
+
+  defp set_parent(child_ref, parent_ref, mode) do
+    if Epics.project_ref?(child_ref) do
+      {:error, :not_supported}
+    else
+      with {:ok, cfg} <- Config.resolve(),
+           {:ok, child} <- fetch(child_ref),
+           {:ok, input} <- parent_input(child, parent_ref, mode) do
+        apply_parent_input(cfg, child, input)
+      end
+    end
+  end
+
+  # `:noop` — an unlink of a child that has since moved to another parent must
+  # not detach it from where it now lives.
+  defp apply_parent_input(_cfg, _child, :noop), do: :ok
+
+  defp apply_parent_input(cfg, child, input) do
+    graphql(cfg, update_issue_mutation_fields(), %{"id" => child["id"], "input" => input})
+    |> extract_success(["issueUpdate"])
+  end
+
+  defp parent_input(child, parent_ref, mode) do
+    case Epics.project_uuid(parent_ref) do
+      {:ok, uuid} ->
+        project_parent_input(child, uuid, mode)
+
+      :error ->
+        issue_parent_input(child, parent_ref, mode)
+    end
+  end
+
+  defp project_parent_input(_child, uuid, :link), do: {:ok, %{"projectId" => uuid}}
+
+  defp project_parent_input(child, uuid, :unlink) do
+    if get_in(child, ["project", "id"]) == uuid,
+      do: {:ok, %{"projectId" => nil}},
+      else: {:ok, :noop}
+  end
+
+  defp issue_parent_input(_child, parent_ref, :link) do
+    with {:ok, uuid} <- issue_uuid(parent_ref), do: {:ok, %{"parentId" => uuid}}
+  end
+
+  defp issue_parent_input(child, parent_ref, :unlink) do
+    if get_in(child, ["parent", "identifier"]) == parent_ref,
+      do: {:ok, %{"parentId" => nil}},
+      else: {:ok, :noop}
+  end
+
+  @doc """
+  The tracker-side epic of a fetched issue: its parent issue (`"ENG-10"`); in
+  `epic_mode: "project"` its Project (`"project-<uuid>"`) first, then the parent.
+  A bare Project is never mirrored in `parent_issue` mode — Projects are
+  ordinary planning containers there.
+  """
+  @impl true
+  def epic_for(issue_map) when is_map(issue_map) do
+    case Config.resolve() do
+      {:ok, %{epic_mode: :project}} ->
+        Epics.project_epic(issue_map) || Epics.parent_epic(issue_map)
+
+      _ ->
+        Epics.parent_epic(issue_map)
+    end
+  end
+
+  def epic_for(_), do: nil
+
+  @impl true
+  def extract_issue_type(issue_map) when is_map(issue_map) do
+    label =
+      case Config.resolve() do
+        {:ok, cfg} -> cfg.epic_label
+        _ -> nil
+      end
+
+    Epics.issue_type(issue_map, label)
+  end
+
+  def extract_issue_type(_), do: nil
+
+  # Every child of an epic via one flat, paginated `issues(filter:)` — never a
+  # nested `children` selection (see `Wardmast.Trackers.Linear.Epics`).
+  @impl true
+  def search_stories({:epic, ref}) when is_binary(ref) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, filter} <- epic_filter(ref) do
+      collect_issue_pages(cfg, filter)
+    end
+  end
+
+  def search_stories({:query, query}) when is_binary(query) do
+    with {:ok, cfg} <- Config.resolve() do
+      filter = maybe_filter_team(%{"title" => %{"containsIgnoreCase" => query}}, cfg.team_id)
+      collect_issue_pages(cfg, filter)
+    end
+  end
+
+  defp epic_filter(ref) do
+    case {Epics.project_uuid(ref), Epics.uuid?(ref), parse_ref(ref)} do
+      {{:ok, uuid}, _, _} -> {:ok, %{"project" => %{"id" => %{"eq" => uuid}}}}
+      {_, true, _} -> {:ok, %{"parent" => %{"id" => %{"eq" => ref}}}}
+      {_, _, {:ok, identifier}} -> parent_filter(identifier)
+      _ -> {:error, invalid_epic_ref(ref)}
+    end
+  end
+
+  defp parent_filter(identifier) do
+    with {:ok, uuid} <- issue_uuid(identifier),
+         do: {:ok, %{"parent" => %{"id" => %{"eq" => uuid}}}}
+  end
+
+  defp invalid_epic_ref(ref) do
+    %Error{
+      kind: :validation_failed,
+      status: nil,
+      message: "not a Linear epic ref: #{inspect(ref)}",
+      raw: nil
+    }
+  end
+
+  @max_pages Epics.max_pages()
+
+  defp collect_issue_pages(cfg, filter), do: collect_issue_pages(cfg, filter, nil, [], 1)
+
+  defp collect_issue_pages(cfg, filter, after_cursor, acc, page) do
+    vars = %{"filter" => filter, "after" => after_cursor}
+
+    with {:ok, %{"nodes" => nodes} = conn} when is_list(nodes) <-
+           graphql(cfg, Epics.epic_children_query(), vars) |> extract_data(["issues"]) do
+      acc = acc ++ Enum.map(nodes, &summarize/1)
+
+      case conn do
+        %{"pageInfo" => %{"hasNextPage" => true, "endCursor" => cursor}}
+        when is_binary(cursor) and page < @max_pages ->
+          collect_issue_pages(cfg, filter, cursor, acc, page + 1)
+
+        _ ->
+          {:ok, acc}
+      end
+    end
+  end
+
+  # ---- Internals: Projects (epic_mode: "project") ---------------------------
+
+  defp fetch_project(cfg, uuid) do
+    with {:ok, project} <-
+           graphql(cfg, Epics.project_query(), %{"id" => uuid}) |> extract_data(["project"]) do
+      {:ok, Epics.normalize_project(project)}
+    end
+  end
+
+  defp fetch_project_statuses(cfg) do
+    case graphql(cfg, Epics.project_statuses_query(), %{})
+         |> extract_data(["projectStatuses", "nodes"]) do
+      {:ok, nodes} when is_list(nodes) -> {:ok, Enum.map(nodes, &Epics.normalize_status/1)}
+      {:ok, _} -> {:ok, []}
+      {:error, _} = err -> err
+    end
+  end
+
+  # `status_map` names issue workflow states, so a project is always resolved
+  # by `ProjectStatus` type (planned / started / completed).
+  defp transition_project(uuid, status) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, raw} <- fetch_project(cfg, uuid),
+         {:ok, states} <- fetch_project_statuses(cfg),
+         {:ok, state_id} <- resolve_state_id(%{cfg | status_map: %{}}, states, status) do
+      case guard_forward(raw, states, status, state_id) do
+        :ok -> project_update(cfg, uuid, %{"statusId" => state_id})
+        :noop -> :ok
+        {:error, _} = err -> err
+      end
+    end
+  end
+
+  @project_fields %{title: "name", description: "description"}
+
+  defp update_project_fields(uuid, fields_map) do
+    input =
+      for {key, value} <- fields_map,
+          atom_key = if(is_atom(key), do: key, else: safe_atom(key)),
+          name = Map.get(@project_fields, atom_key),
+          into: %{},
+          do: {name, value}
+
+    with {:ok, cfg} <- Config.resolve() do
+      if map_size(input) == 0, do: :ok, else: project_update(cfg, uuid, input)
+    end
+  end
+
+  defp project_update(cfg, uuid, input) do
+    graphql(cfg, Epics.project_update_mutation(), %{"id" => uuid, "input" => input})
+    |> extract_success(["projectUpdate"])
   end
 
   # ---- Public helpers ------------------------------------------------------
@@ -496,6 +814,16 @@ defmodule Wardmast.Trackers.Linear do
 
       graphql(cfg, assign_user_mutation(), vars)
       |> extract_success(["issueUpdate"])
+    end
+  end
+
+  defp transition_states(cfg, ref) do
+    if Epics.project_ref?(ref) do
+      fetch_project_statuses(cfg)
+    else
+      with {:ok, raw_issue} <- fetch(ref) do
+        fetch_team_states(cfg, get_in(raw_issue, ["team", "id"]))
+      end
     end
   end
 
@@ -697,11 +1025,85 @@ defmodule Wardmast.Trackers.Linear do
       %{"teamId" => team_id, "title" => title}
       |> maybe_put("description", description)
       |> maybe_put_priority(priority)
+      |> put_epic_label(cfg, team_id, attrs)
+      |> put_parent_link(pluck(attrs, [:parent_ref, "parent_ref"]))
 
     # Resolve initial state if a status_map entry or type mapping exists
     case resolve_initial_state(cfg, team_id, status) do
       {:ok, state_id} -> {:ok, Map.put(input, "stateId", state_id)}
       {:error, _} -> {:ok, input}
+    end
+  end
+
+  # Epic issues carry the configured label (`epic_label`). Best-effort: a label
+  # that can't be resolved/created is logged and skipped, never fails the create.
+  defp put_epic_label(input, %{epic_label: label} = cfg, team_id, attrs) when is_binary(label) do
+    with true <- epic_attrs?(attrs),
+         {:ok, id} <- resolve_label_id(cfg, team_id, label) do
+      Map.put(input, "labelIds", [id])
+    else
+      {:error, reason} ->
+        Logger.warning("Linear: could not label epic #{inspect(label)}: #{inspect(reason)}")
+        input
+
+      _ ->
+        input
+    end
+  end
+
+  defp put_epic_label(input, _cfg, _team_id, _attrs), do: input
+
+  defp resolve_label_id(cfg, team_id, label) do
+    vars = %{"filter" => %{"name" => %{"eqIgnoreCase" => label}}}
+
+    with {:ok, nodes} <-
+           graphql(cfg, Epics.labels_query(), vars) |> extract_data(["issueLabels", "nodes"]) do
+      case Enum.find(nodes, &label_in_scope?(&1, team_id)) do
+        %{"id" => id} -> {:ok, id}
+        nil -> create_label(cfg, team_id, label)
+      end
+    end
+  end
+
+  # Workspace-wide labels have no team; team labels must be this team's.
+  defp label_in_scope?(%{"team" => %{"id" => id}}, team_id), do: id == team_id
+  defp label_in_scope?(_label, _team_id), do: true
+
+  defp create_label(cfg, team_id, label) do
+    vars = %{"input" => %{"name" => label, "teamId" => team_id}}
+
+    graphql(cfg, Epics.label_create_mutation(), vars)
+    |> extract_data(["issueLabelCreate", "issueLabel", "id"])
+  end
+
+  # Link a new issue under its epic: a project ref → `projectId`; an issue
+  # identifier → `parentId` (the parent's UUID). Best-effort — an unresolvable
+  # parent is logged and the issue is still created.
+  defp put_parent_link(input, parent_ref) when is_binary(parent_ref) and parent_ref != "" do
+    case parent_link_input(parent_ref) do
+      {:ok, link} ->
+        Map.merge(input, link)
+
+      {:error, reason} ->
+        Logger.warning("Linear: could not link new issue under #{parent_ref}: #{inspect(reason)}")
+        input
+    end
+  end
+
+  defp put_parent_link(input, _parent_ref), do: input
+
+  defp parent_link_input(parent_ref) do
+    case Epics.project_uuid(parent_ref) do
+      {:ok, uuid} -> {:ok, %{"projectId" => uuid}}
+      :error -> with {:ok, uuid} <- issue_uuid(parent_ref), do: {:ok, %{"parentId" => uuid}}
+    end
+  end
+
+  defp issue_uuid(ref) do
+    case fetch(ref) do
+      {:ok, %{"id" => id}} when is_binary(id) -> {:ok, id}
+      {:ok, _} -> {:error, :not_found}
+      {:error, _} = err -> err
     end
   end
 
@@ -766,6 +1168,10 @@ defmodule Wardmast.Trackers.Linear do
     if Regex.match?(@identifier_re, s), do: {:ok, s}, else: :error
   end
 
+  defp validate_project_ref(s) do
+    if Epics.project_ref?(s), do: {:ok, s}, else: :error
+  end
+
   # ---- Internals: GraphQL -------------------------------------------------
 
   defp issue_query do
@@ -794,6 +1200,28 @@ defmodule Wardmast.Trackers.Linear do
         team {
           id
           key
+        }
+        parent {
+          id
+          identifier
+          title
+          description
+        }
+        project {
+          id
+          name
+          description
+        }
+        labels(first: 20) {
+          nodes {
+            id
+            name
+          }
+        }
+        children(first: 1) {
+          nodes {
+            id
+          }
         }
         comments(first: 0) {
           nodes {

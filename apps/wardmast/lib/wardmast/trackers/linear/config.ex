@@ -17,6 +17,8 @@ defmodule Wardmast.Trackers.Linear.Config do
         "team_id" => "abc123-team-uuid",
         "org_url_key" => "mycompany",
         "base_url" => "https://api.linear.app/graphql",
+        "epic_label" => "Epic",          # label put on :epic issues (parent_issue mode)
+        "epic_mode" => "parent_issue",   # or "project" (epics are Linear Projects)
         "status_map" => %{
           "open" => "Todo",
           "in_progress" => "In Progress",
@@ -46,6 +48,18 @@ defmodule Wardmast.Trackers.Linear.Config do
   `https://linear.app/mycompany/issue/ENG-123`). Used by `link_for/1` to
   build human-clickable URLs. When absent, `link_for/1` returns
   `https://linear.app/issue/{ref}`.
+
+  ## `epic_mode` / `epic_label`
+
+  How a Wardmast `:epic` is mirrored upstream (`docs/design/native-tracker-epics.md`
+  §1.5):
+
+    * `"parent_issue"` (default) — an epic is an ordinary Linear issue and its
+      children are sub-issues (`parentId`). When `epic_label` is set the epic
+      also carries that label (created on the team if missing), and the same
+      label (plus `"epic"`) marks an issue as an `:epic` on inbound claim.
+    * `"project"` — opt-in: an epic is a Linear Project (`projectCreate`, ref
+      `"project-<uuid>"`) and its children are linked with `projectId`.
 
   ## `status_map`
 
@@ -83,6 +97,8 @@ defmodule Wardmast.Trackers.Linear.Config do
           token: String.t(),
           team_id: String.t() | nil,
           org_url_key: String.t() | nil,
+          epic_mode: :parent_issue | :project,
+          epic_label: String.t() | nil,
           status_map: %{atom() => String.t() | nil},
           estimate_buckets: [{non_neg_integer(), 0..5}] | nil
         }
@@ -154,6 +170,8 @@ defmodule Wardmast.Trackers.Linear.Config do
          token: token,
          team_id: stringy(Map.get(raw, "team_id")),
          org_url_key: stringy(Map.get(raw, "org_url_key")),
+         epic_mode: epic_mode(raw),
+         epic_label: stringy(Map.get(raw, "epic_label")),
          status_map: status_map(raw),
          estimate_buckets: estimate_buckets(raw)
        }}
@@ -210,6 +228,9 @@ defmodule Wardmast.Trackers.Linear.Config do
       end
     )
   end
+
+  defp epic_mode(%{"epic_mode" => "project"}), do: :project
+  defp epic_mode(_), do: :parent_issue
 
   defp stringy(nil), do: nil
   defp stringy(v) when is_binary(v) and v != "", do: v

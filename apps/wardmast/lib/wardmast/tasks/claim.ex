@@ -728,6 +728,7 @@ defmodule Wardmast.Tasks.Claim do
   # issue number; only the read-only `"milestone-<n>"` grouping stays local.
   defp native_epic_ref?(:github, "milestone-" <> _), do: false
   defp native_epic_ref?(:github, _ref), do: true
+  defp native_epic_ref?(:linear, _ref), do: true
   defp native_epic_ref?(type, "epic-" <> _) when type not in [nil, :none], do: true
   defp native_epic_ref?(_type, _ref), do: false
 
