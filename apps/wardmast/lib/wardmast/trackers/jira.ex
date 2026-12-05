@@ -392,6 +392,9 @@ defmodule Wardmast.Trackers.Jira do
   @doc """
   Derives the Wardmast issue type from `fields.issuetype`. Returns `nil` for
   unrecognised types. A configured epic type name (`epic_issue_type`) or a
+  hierarchy level of 1 (Jira's Epic level) both map to `:epic`.
+  """
+  @impl true
   def extract_issue_type(%{"fields" => %{"issuetype" => %{} = type}}) do
     name = Map.get(type, "name")
 
@@ -416,7 +419,7 @@ defmodule Wardmast.Trackers.Jira do
   defp plain_issue_type(name) when name in ["Task", "Sub-task", "Subtask"], do: {:ok, :chore}
   defp plain_issue_type(_), do: nil
 
-  @doc \"""
+  @doc """
   The parent Epic of a fetched issue (`fields.parent`), or `nil` when it has
   no parent or the parent is not an Epic.
   """
