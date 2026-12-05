@@ -471,7 +471,8 @@ the old controller went away cannot be served it by the new one and fails its `s
 
 Still not in the tree (the design's K17): run adoption across a primary restart, and a
 run of any of it against a real cluster: everything above is tested against a fake API
-server.
+server. Codex credential delivery and carry-back in pods (`SI10`, §8) and `agy` ADC
+(`bd-b2t0kw`) are in the tree as well, with their unit and pod-runtime tests.
 
 Two probes depend on what the controller can learn: `foreign` uses the cluster DNS
 Service from `/etc/resolv.conf` (a Service in another namespace, backed by pods there)
@@ -531,3 +532,50 @@ release; with `ARB_K8S_SELF_UPGRADE=true` (the manifest's default) and no run li
 controller patches its own Deployment and `Recreate` replaces it. The status file's
 `upgrade` block says `waiting_for_idle`, `patched`, `disabled` (patch it yourself with the
 `kubectl set image` command `arb node show` prints) or `failed` with the error.
+
+## 8. Codex in worker pods (SI10)
+
+Codex runs on cluster nodes once the repo's published worker image carries `codex` in
+`arbiter.cli-providers` (preflight refuses `provider_not_in_image` otherwise) and the
+controller advertises `caps.credential_sync: ["codex"]` (`Wardmast.NodeAgent.Backend.K8s.hello/2`).
+No extra manifests, Secrets, or NetworkPolicy changes are needed: pods already reach the
+controller on `:9444`.
+
+* **Memory-backed `CODEX_HOME`.** For a `config_dir` mount with `"tmpfs": true`,
+  `PodSpec` creates a dedicated memory `emptyDir` volume (`config-home`, `sizeLimit: 8Mi`),
+  separate from `run` and `work` so a hard link cannot move `auth.json` onto disk. It is
+  mounted read-write in `worker`, read-only in `snapshotter`, and at `/arb/config-home`
+  (`ARB_CONFIG_HOME`) in `seed`. Only `sessions/` is mounted from `work`
+  (`subPath: claude-config/sessions`, ordered after its parent) so rollout `.jsonl` files
+  do not fill the 8 MiB memory volume and ride the normal transcript upload (`sessions/**`).
+  Pod Security `restricted` (`hostUsers: false`, `drop: [ALL]`,
+  `allowPrivilegeEscalation: false`, `RuntimeDefault` seccomp) stays unchanged.
+* **Login delivery.** The primary seeds a run mirror from `Codex.ConfigDir.source_home/0`
+  and sends `auth.json`, `config.toml`, `AGENTS.md`, and `rules/arbiter.rules` in
+  `secret_files` through `/boot` over TLS. The pod spec carries only
+  `ARB_CREDENTIAL_LINK=auth.json` (never the bytes). `seed` writes `auth.json` `0600` in
+  `0700` dirs inside `/arb/config-home` (never into `/run/arb/creds` or `work`) and records
+  its initial SHA-256 in `/run/arb/credential.sha256`.
+* **Rotation carry-back.** On every command poll (10 s), `snapshotter` copies the login
+  from `config-home` into `/run` scratch with `cp -RP` (so symlinks or FIFOs are never
+  opened), rejects anything past 64 KiB, and `PUT`s digest changes to `PUT :9444/credential`
+  with the pod's mTLS control certificate. `PodPlug` relays the raw
+  `application/octet-stream` bytes (using the run's recorded credential provider; runs
+  with no login receive `403 no_login`) to the primary's
+  `PUT /nodes/runs/:run/credentials/codex` under the node credential and the run's
+  30-minute credential grant, where `Codex.AuthSync.sync/2` updates the primary's source
+  login and live mirror (`adopted`/`unchanged`, same account, strictly newer).
+* **Termination, restarts, and eviction.** On `SIGTERM`, `snapshotter` uploads the login
+  first (bounded by `ARB_CREDENTIAL_TIMEOUT_S`), then takes the final git snapshot and
+  transcript upload, then retries any unsent login with backoff while the termination grace
+  window lasts. Across a controller restart, `PodChannel.Runs` preserves `"credential"` in
+  the public channel record so `PUT :9444/credential` continues relaying; across a primary
+  restart, Codex runs are quiesced and collected rather than adopted. If a pod is evicted
+  abruptly (short grace window) after Codex rotated its refresh token before carry-back
+  completed, the primary's login is stranded (`refresh token was already used`) — run
+  `codex login` on the primary. (API-key logins in `auth.json` do not rotate.)
+* **Live-cluster caveats.** Tested against `PodSpec`, `PodRuntimeTest`, and the
+  controller listener; three runtime interactions remain unverified on a live cluster
+  (`docs/design/remote-workers.md` §21.9 SI10, §21.10): Codex's internal `bwrap` sandbox
+  under `RuntimeDefault` seccomp in a `hostUsers: false` pod, kubelet mounting a `work`
+  `subPath` inside a memory `emptyDir`, and a live ChatGPT refresh inside a pod.

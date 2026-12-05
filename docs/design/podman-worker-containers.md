@@ -571,6 +571,47 @@ token T0 where the first one's refresh retires T0 server-side; the second then
 fails its own refresh. A re-opened run picks up T1 through `pull`, a run that is
 mid-turn does not.
 
+**Rotation at a distance (machine nodes and cluster pods, `remote-workers.md` §21.3.3).**
+When Codex runs on a node or in a cluster pod (`SI8`/`SI9`/`SI9a`/`SI10`),
+`AuthSync` itself still runs only on the primary against local files:
+
+* **Three copies, one owner.** The *source* stays at `Codex.ConfigDir.source_home/0`
+  on the primary. `ContainerSpawn.prepare_remote/1` seeds a local *mirror* at
+  `<run tmp>/codex-home/auth.json` and registers it with `AuthSync.Reaper`,
+  then sends `auth.json` (plus `config.toml`, `AGENTS.md`, `rules/arbiter.rules`)
+  in the run spec's `secret_files` to the *live copy*: on a machine node, a
+  `tmpfs`-backed `config-home` under `$XDG_RUNTIME_DIR/arbiter-node/<run>/`
+  (`0700` dirs, `0600` files, exclusive creation, `sessions/` bind-mounted from
+  disk); in a cluster pod, a dedicated `8Mi` memory `emptyDir` (`config-home`,
+  filled from `/boot` by `seed`, with `sessions/` on `work`).
+* **Carry-back (`live -> staging -> source`).** On a machine node,
+  `NodeAgent.CredentialWatch` polls the live file every 5 s (`lstat` regular file
+  plus matching inode/device, ≤ 64 KiB) and `PUT`s digest changes as
+  `application/octet-stream` to `PUT /nodes/runs/:run/credentials/codex` under
+  the node credential. In a cluster pod, `snapshotter` polls on each 10 s
+  command poll (`cp -RP` into `/run` scratch so symlinks and FIFOs are never
+  opened) and `PUT`s changes to `PUT :9444/credential` with its mTLS control
+  leaf, which `PodPlug` relays raw to the same primary route.
+* **Grant and staging.** `Nodes.Session` issues a per-run credential grant at
+  `assign` that outlives the stream for 30 minutes past exit, cancel, owner
+  death, or quiesce (re-made from the run row across a primary restart; dropped
+  at collect). `Nodes.CredentialSync.accept/3` stages the ≤ 64 KiB body
+  exclusively under `<data home>/node-credentials`, runs
+  `AuthSync.sync(source, staged)` with all local trust checks unchanged, and
+  overwrites the live Worker's mirror only on `adopted` or `unchanged` for the
+  same account (`AuthSync.same_account?/2`). Any `200` (`adopted`, `unchanged`,
+  `superseded`) or `422` (`invalid`) settles those bytes; `404`/`408`/`429`/`5xx`
+  and transport errors retry with backoff (1 s → 30 s) on the node without
+  writing the login to persistent storage.
+* **Ordering and restarts.** The final upload runs before cleanup, final
+  checkout, `exit`, or `retain` on machine nodes, and on `SIGTERM` before the
+  final snapshot in pods (retrying while the termination grace window lasts).
+  Re-opens (`ContainerSpawn.remote_spec/3`) `sync` then `pull` against the
+  mirror; `ContainerSpawn.teardown/1` syncs remote mirrors too. Codex runs are
+  quiesced and collected (uploading first) across a primary restart rather than
+  adopted. Residual gaps: a lost/rebooted node (tmpfs wiped) or an abruptly
+  evicted pod before carry-back completes can still strand the primary's login.
+
 ### 4.3 `arb` in a worker container (bd-59m96o)
 
 `arb` is an escript compiled by the host's Erlang/OTP, and a BEAM file loads
