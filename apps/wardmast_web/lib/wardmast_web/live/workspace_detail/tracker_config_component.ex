@@ -235,7 +235,9 @@ defmodule WardmastWeb.WorkspaceDetail.TrackerConfigComponent do
   defp tracker_adapter_fields("gitlab") do
     [
       {"host", "Host", "the GitLab instance issues are read from and written back to"},
-      {"project_id", "Project ID or path", "the project issues are read from and filed in"}
+      {"project_id", "Project ID or path", "the project issues are read from and filed in"},
+      {"group_id", "Group ID or path",
+       "optional group for Premium/Ultimate native Epic work items"}
     ]
   end
 

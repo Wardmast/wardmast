@@ -114,6 +114,10 @@ defmodule Wardmast.Reviews.GuardRegistryTest do
     {Wardmast.Worker.ReviewGate, :launch_first_reviewer_in_checkout, 1,
      "bd-cgdhlu: hands `{:placement_held, …}` to `hold_for_placement/3` — a capacity hold, " <>
        "not a refusal of the work"},
+    {Wardmast.Worker.ReviewGate, :handle_reviewer_gateway_error, 2,
+     "bd-aje0xn: a transient gateway/network re-run that finds no node free hands " <>
+       "`{:placement_held, …}` to `hold_for_placement/3` — a capacity hold, not a refusal of " <>
+       "the work; the re-run itself is bounded by the round's transient budget"},
     {Wardmast.Worker.ReviewGate, :launch_next_reviewer_in_checkout, 2,
      "bd-cgdhlu: hands `{:placement_held, …}` to `hold_for_placement/3` — a capacity hold, " <>
        "not a refusal of the work"},
@@ -202,12 +206,12 @@ defmodule Wardmast.Reviews.GuardRegistryTest do
      "bd-741sid: routes the gate's verdict to its author or, with no author " <>
        "resident, to the ticket. Refuses nothing the gate decided; " <>
        "{:error, :no_author} is the routing miss that selects the ticket"},
-    {Wardmast.Worker.ReviewGate, :deliver_to_author, 2,
+    {Wardmast.Worker.ReviewGate, :deliver_to_author, 3,
      "bd-741sid: see deliver_verdict/4 — {:error, :no_author} is a routing miss"},
     {Wardmast.Worker.ReviewGate, :deliver_to_ticket, 3,
      "bd-741sid: a verdict for a round a newer run superseded belongs to no " <>
-       "run; {:error, :superseded_by_run} keeps it off that run's work and " <>
-       "warn_undelivered/3 logs it. Routing, bounded to one evaluation"},
+       "run; {:error, :superseded_by_run} keeps it off that run's work and the " <>
+       "refusal is recorded on the ticket (bd-d8wj9j). Routing, bounded to one evaluation"},
     {Wardmast.Worker.ReviewGate, :strict_eligible_reviewer?, 2,
      "bd-1abj7u: predicate that filters reviewer_pool/1 down to providers able to " <>
        "confine writes under :strict; {:error, :ineligible} just drops a candidate. " <>

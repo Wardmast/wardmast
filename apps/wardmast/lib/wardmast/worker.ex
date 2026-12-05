@@ -1172,10 +1172,12 @@ defmodule Wardmast.Worker do
   """
   @spec review_gate_verdict(
           ref(),
-          Wardmast.Worker.ReviewGate.verdict() | {:no_verdict, String.t()}
+          Wardmast.Worker.ReviewGate.verdict() | {:no_verdict, String.t()},
+          timeout()
         ) ::
           :ok | {:error, term()}
-  def review_gate_verdict(ref, verdict), do: call(ref, {:review_gate_verdict, verdict})
+  def review_gate_verdict(ref, verdict, timeout \\ 5_000),
+    do: call(ref, {:review_gate_verdict, verdict}, timeout)
 
   @doc """
   Apply a ReviewGate verdict to ticket `task_id` when no author run is
@@ -9235,6 +9237,9 @@ defmodule Wardmast.Worker do
         |> maybe_opt(:timeout_retries, Map.get(meta, :review_timeout_retries))
         |> maybe_opt(:rounds, resolve_review_rounds(state))
         |> maybe_opt(:pr_ref, Map.get(meta, :review_pr_ref))
+        # bd-d8wj9j: the run the gate reports for, so a late verdict can tell that
+        # run (still resident, finished) from a newer one.
+        |> maybe_opt(:author_run_id, state.run_id)
         # bd-7m35lc: the author's `run_tests` never produced a result.
         |> maybe_opt(:tests_not_run, Wardmast.Worker.TestSignal.not_run?(meta) || nil)
         # bd-cut6uv: test escape hatches over CI-gated review (see
@@ -11134,12 +11139,14 @@ defmodule Wardmast.Worker do
 
   # ---- internals ---------------------------------------------------------
 
-  defp call(pid, msg) when is_pid(pid), do: GenServer.call(pid, msg)
+  defp call(ref, msg, timeout \\ 5_000)
 
-  defp call(task_id, msg) when is_binary(task_id) do
+  defp call(pid, msg, timeout) when is_pid(pid), do: GenServer.call(pid, msg, timeout)
+
+  defp call(task_id, msg, timeout) when is_binary(task_id) do
     case whereis(task_id) do
       nil -> {:error, :not_found}
-      pid -> GenServer.call(pid, msg)
+      pid -> GenServer.call(pid, msg, timeout)
     end
   end
 

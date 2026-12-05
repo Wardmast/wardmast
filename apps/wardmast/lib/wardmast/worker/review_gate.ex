@@ -308,6 +308,11 @@ defmodule Wardmast.Worker.ReviewGate do
   # from looping forever.
   @default_interrupt_retries 3
 
+  # bd-aje0xn: re-runs of a reviewer pass that died on a transient gateway /
+  # network error (a timed-out request, a dropped connection), per round. One:
+  # a blip that outlasts it is an outage worth a human's attention, not a loop.
+  @default_transient_retries 1
+
   # Cap on the implementer transcript recorded into the thread and re-embedded
   # into every round-2+ re-review prompt (`rereview_prompt/1`). Left uncapped, a
   # real implementer's full stdout — every file read, tool-call narration, and
@@ -1099,6 +1104,10 @@ defmodule Wardmast.Worker.ReviewGate do
       # author opened the PR before the gate ran. nil when no hosted merger is
       # configured — the reviewer then falls back to the local branch diff.
       pr_ref: Keyword.get(opts, :pr_ref),
+      # bd-d8wj9j: the run this gate reports for. A verdict that has to go to the
+      # ticket (`deliver_verdict/4`) uses it to tell that run — still resident,
+      # finished — from a genuinely newer one. nil for a re-armed or authorless gate.
+      author_run_id: Keyword.get(opts, :author_run_id),
       # bd-7m35lc: the author's `run_tests` never produced a pass/fail result.
       tests_not_run: Keyword.get(opts, :tests_not_run, false),
       command: Keyword.get(opts, :command),
@@ -1129,6 +1138,10 @@ defmodule Wardmast.Worker.ReviewGate do
       interrupt_retries_left: Keyword.get(opts, :interrupt_retries, @default_interrupt_retries),
       initial_interrupt_retries:
         Keyword.get(opts, :interrupt_retries, @default_interrupt_retries),
+      # bd-aje0xn: per-round budget of re-runs after a transient gateway error.
+      transient_retries_left: Keyword.get(opts, :transient_retries, @default_transient_retries),
+      initial_transient_retries:
+        Keyword.get(opts, :transient_retries, @default_transient_retries),
       # Stored so finish_revise/1 can reset retries_left at the start of each
       # new round — the retry budget is per-round, not ReviewGate-lifetime.
       initial_retries: Keyword.get(opts, :verdict_retries, @default_verdict_retries),
@@ -4367,6 +4380,13 @@ defmodule Wardmast.Worker.ReviewGate do
       %StopReason{category: :quota_exhausted} = reason ->
         handle_reviewer_quota_exhausted(state, reason)
 
+      # bd-aje0xn: a gateway / network error (a timed-out request, a dropped
+      # connection) is transient, unlike the rest of the infra failures: the same
+      # pass re-run once the connection is back converges. Re-run it once before
+      # parking.
+      %StopReason{category: :gateway_error} = reason ->
+        handle_reviewer_gateway_error(state, reason)
+
       %StopReason{category: category} = reason when category in @infra_failure_categories ->
         Logger.warning(
           "ReviewGate: reviewer for task=#{state.task_id} died of an infrastructure " <>
@@ -5634,6 +5654,8 @@ defmodule Wardmast.Worker.ReviewGate do
         retries_left: state.initial_retries,
         interrupt_retries_left:
           Map.get(state, :initial_interrupt_retries, @default_interrupt_retries),
+        transient_retries_left:
+          Map.get(state, :initial_transient_retries, @default_transient_retries),
         attempt: 0,
         disposition_check: nil,
         disposition_source: nil,
@@ -6043,7 +6065,10 @@ defmodule Wardmast.Worker.ReviewGate do
       when category in [:stream_schema_drift, :agent_print_timeout] ->
         reason
 
-      %StopReason{category: :quota_exhausted} = reason ->
+      # bd-aje0xn: Codex also exits 0 after a timed-out turn. The same banner gate
+      # applies, so the pass takes the transient re-run a non-zero exit would.
+      %StopReason{category: category} = reason
+      when category in [:quota_exhausted, :gateway_error] ->
         if codex_failure_banner?(ordered), do: reason
 
       _ ->
@@ -6322,6 +6347,56 @@ defmodule Wardmast.Worker.ReviewGate do
   end
 
   # ---- reviewer print-timeout rotation (bd-3hb4ih) -----------------------
+
+  # bd-aje0xn: the reviewer died of a transient gateway / network error. Re-run the
+  # SAME pass (same prompt, fresh reviewer mind) while this round's transient budget
+  # lasts; once it is spent, or the re-run cannot be launched, park exactly as every
+  # other infrastructure failure does. Draws on neither the verdict-retry nor the
+  # round budget: nobody has judged the work yet.
+  defp handle_reviewer_gateway_error(state, %StopReason{} = reason) do
+    left = Map.get(state, :transient_retries_left, 0)
+
+    if left > 0 and is_binary(state.current_prompt) do
+      stop_worker(state)
+      prompt = state.current_prompt
+      state = %{state | transient_retries_left: left - 1}
+
+      case launch_worker(
+             state,
+             timeout_retry_id(state.current_id, state.attempt),
+             :reviewer,
+             prompt,
+             state.command
+           ) do
+        {:ok, relaunched} ->
+          Logger.warning(
+            "ReviewGate: reviewer for task=#{state.task_id} died of a transient gateway " <>
+              "error; re-running the pass (#{left - 1} re-run(s) left this round)"
+          )
+
+          {:reprompt, relaunched}
+
+        # The re-run is waiting for a seat, not failed: hold and ask again, as the
+        # node-loss re-dispatch does.
+        {:error, {:placement_held, info}} ->
+          {:reprompt, hold_for_placement(state, info, {:redispatch, prompt})}
+
+        {:error, _reason} ->
+          park_gateway_error(state, reason)
+      end
+    else
+      park_gateway_error(state, reason)
+    end
+  end
+
+  defp park_gateway_error(state, reason) do
+    Logger.warning(
+      "ReviewGate: reviewer for task=#{state.task_id} died of an infrastructure " <>
+        "failure (gateway_error) with no re-run left; escalating"
+    )
+
+    {:done, finish(state, {:parked, :reviewer_failed, infra_failure_message(reason)})}
+  end
 
   # A reviewer pass ended as `:agent_print_timeout` — the reviewer CLI's OWN
   # internal print-mode wall fired mid-review (bd-1xss5z: agy hard-codes one,
@@ -7488,37 +7563,194 @@ defmodule Wardmast.Worker.ReviewGate do
   round (`:branch`, `:worktree_path`, `:target_branch`, `:repo`,
   `:workspace_id`, `:pr_ref`), over the round state the ticket recorded.
 
-  A verdict for a round some *newer* run has superseded — another run is
-  working the ticket — is refused (`{:error, {:superseded_by_run, pid}}`)
-  rather than applied over that run's work.
+  A verdict for a round that has genuinely been superseded is refused rather
+  than applied over the newer work, and the refusal is recorded on the ticket
+  (`review_gate_state["superseded_verdict"]`) with a reason naming what
+  superseded it (bd-d8wj9j):
+
+    * `{:error, {:superseded_by_run, pid}}` — a run other than the round's own
+      is working the ticket. The round's own run is the one `ctx[:run_id]`
+      names; it lingers resident, finished `:failed`, after the gate parked it,
+      and a verdict that arrives for it **is** applied (a late APPROVE resumes
+      the merge, a late REQUEST_CHANGES schedules the fix round).
+    * `{:error, {:superseded_by_head, reviewed, current}}` — `ctx[:head_sha]`
+      is the commit the verdict reviewed and the branch now carries another, so
+      the verdict is never applied to code it did not review.
+
+  An author that is alive but did not answer within `ctx[:author_call_timeout_ms]`
+  (default 30 s) still owns the verdict — the message sits in its
+  mailbox — so it is never also applied to the ticket behind its back.
   """
   @spec deliver_verdict(String.t(), pid() | nil, verdict() | {:no_verdict, String.t()}, map()) ::
           :ok | {:error, term()}
   def deliver_verdict(task_id, author, verdict, ctx \\ %{}) when is_binary(task_id) do
-    case deliver_to_author(author, verdict) do
-      {:error, {:exit, _}} -> deliver_to_ticket(task_id, verdict, ctx)
-      {:error, :no_author} -> deliver_to_ticket(task_id, verdict, ctx)
-      other -> other
+    case deliver_to_author(author, verdict, ctx) do
+      {:error, {:exit, {:timeout, _}} = reason} ->
+        # The call timed out but the message is already in the author's mailbox:
+        # falling back to the ticket would apply the verdict twice (and, since
+        # that same author is resident, used to report it "superseded").
+        if local_alive?(author) do
+          Logger.warning(
+            "ReviewGate: #{verdict_label(verdict)} verdict for task=#{task_id} timed out " <>
+              "reaching its busy author #{inspect(author)}; it stays queued in the author's " <>
+              "mailbox (#{inspect(reason)})"
+          )
+
+          :ok
+        else
+          deliver_to_ticket(task_id, verdict, ctx)
+        end
+
+      {:error, {:exit, _}} ->
+        deliver_to_ticket(task_id, verdict, ctx)
+
+      {:error, :no_author} ->
+        deliver_to_ticket(task_id, verdict, ctx)
+
+      other ->
+        other
     end
   end
 
-  defp deliver_to_author(author, verdict) when is_pid(author),
-    do: safe_delivery(fn -> Worker.review_gate_verdict(author, verdict) end)
+  @author_call_timeout_ms 30_000
 
-  defp deliver_to_author(_author, _verdict), do: {:error, :no_author}
+  defp deliver_to_author(author, verdict, ctx) when is_pid(author) do
+    timeout = Map.get(ctx, :author_call_timeout_ms, @author_call_timeout_ms)
+    safe_delivery(fn -> Worker.review_gate_verdict(author, verdict, timeout) end)
+  end
+
+  defp deliver_to_author(_author, _verdict, _ctx), do: {:error, :no_author}
+
+  defp local_alive?(pid), do: node(pid) == node() and Process.alive?(pid)
 
   defp deliver_to_ticket(task_id, verdict, ctx) do
     case Worker.whereis(task_id) do
       nil ->
-        safe_delivery(fn -> Worker.apply_review_gate_verdict_to_ticket(task_id, verdict, ctx) end)
+        apply_to_ticket(task_id, verdict, ctx)
 
       pid ->
-        {:error, {:superseded_by_run, pid}}
+        case resident_run(pid, ctx) do
+          :same_run ->
+            apply_to_ticket(task_id, verdict, ctx)
+
+          {:newer_run, why} ->
+            superseded(task_id, verdict, {:superseded_by_run, pid}, why)
+        end
     end
   end
 
+  # bd-d8wj9j: a worker resident for the ticket is not necessarily a *newer* run.
+  # The gate parks the round's own run — finished `:failed` — and that run
+  # lingers until it exits; a verdict arriving for it is for the current round.
+  # Only a run that is still working, or finished under a different run id than
+  # the one the gate reported for, has taken the ticket over.
+  defp resident_run(pid, ctx) do
+    case safe_delivery(fn -> Worker.state(pid) end) do
+      %{state: :finished, run_id: run_id} = snapshot ->
+        expected = Map.get(ctx, :run_id)
+
+        if is_nil(expected) or expected == run_id,
+          do: :same_run,
+          else: {:newer_run, resident_text(pid, snapshot, expected)}
+
+      %{} = snapshot ->
+        {:newer_run, resident_text(pid, snapshot, Map.get(ctx, :run_id))}
+
+      other ->
+        {:newer_run,
+         "run #{inspect(pid)} is resident for the ticket and its state could not be read " <>
+           "(#{inspect(other)})"}
+    end
+  end
+
+  defp resident_text(pid, snapshot, expected) do
+    "a newer run is on the ticket: run #{inspect(snapshot[:run_id])} (#{inspect(pid)}) is " <>
+      "#{inspect(snapshot[:state])}, the round belongs to run #{inspect(expected)}"
+  end
+
+  # The verdict reviewed a head, and the branch now carries another: applying it
+  # would approve (or reject) code the reviewer never saw. Checked only when the
+  # worktree is positively on the round's branch — anything the gate cannot read
+  # leaves the merge-side `last_reviewed_sha` guard, which still refuses a head
+  # that was not the reviewed one, as the check.
+  defp apply_to_ticket(task_id, verdict, ctx) do
+    case head_moved(ctx) do
+      {:moved, reviewed, current} ->
+        superseded(
+          task_id,
+          verdict,
+          {:superseded_by_head, reviewed, current},
+          "the branch head moved after the review: the verdict reviewed #{reviewed}, " <>
+            "the branch is now at #{current}"
+        )
+
+      :ok ->
+        safe_delivery(fn -> Worker.apply_review_gate_verdict_to_ticket(task_id, verdict, ctx) end)
+    end
+  end
+
+  defp head_moved(%{head_sha: reviewed, worktree_path: wt, branch: branch})
+       when is_binary(reviewed) and reviewed != "" and is_binary(wt) and is_binary(branch) do
+    with {:ok, ^branch} <- Worktree.current_branch(wt),
+         current when is_binary(current) <- Worktree.head_sha(wt),
+         true <- current != reviewed do
+      {:moved, reviewed, current}
+    else
+      _ -> :ok
+    end
+  end
+
+  defp head_moved(_ctx), do: :ok
+
+  # Refuse a verdict that has been superseded — and say so on the ticket, with
+  # the verdict text, so a coordinator reading it sees what was not applied and
+  # why instead of only a log line (bd-d8wj9j).
+  defp superseded(task_id, verdict, error, reason) do
+    record = %{
+      verdict: verdict_kind(verdict),
+      reason: reason,
+      text: verdict |> verdict_text() |> String.slice(0, 2_000),
+      at: DateTime.utc_now()
+    }
+
+    safe(fn ->
+      Wardmast.Tasks.PullRequest.record_review_gate(task_id, %{superseded_verdict: record})
+    end)
+
+    Logger.warning(
+      "ReviewGate: #{verdict_label(verdict)} verdict for task=#{task_id} was not applied: #{reason}"
+    )
+
+    {:error, error}
+  end
+
+  defp verdict_kind({:parked, _reason, _findings}), do: "parked"
+  defp verdict_kind({kind, _findings}) when is_atom(kind), do: Atom.to_string(kind)
+  defp verdict_kind(kind) when is_atom(kind), do: Atom.to_string(kind)
+
+  defp verdict_text({:parked, _reason, findings}), do: to_string(findings)
+  defp verdict_text({_kind, findings}) when is_binary(findings), do: findings
+  defp verdict_text(_other), do: ""
+
+  # What the gate knows about the round a verdict closes. `:run_id` is the run it
+  # reported for and `:head_sha` the commit it reviewed (bd-d8wj9j): the two a
+  # verdict that has to go to the ticket is checked against, so it is applied
+  # only to the run and the code it was about.
   defp gate_context(state) do
-    Map.take(state, [:branch, :worktree_path, :target_branch, :repo, :workspace_id, :pr_ref])
+    state
+    |> Map.take([:branch, :worktree_path, :target_branch, :repo, :workspace_id, :pr_ref])
+    |> put_ctx(:run_id, Map.get(state, :author_run_id))
+    |> put_ctx(:head_sha, reviewed_head_sha(state))
+  end
+
+  defp put_ctx(ctx, _key, nil), do: ctx
+  defp put_ctx(ctx, key, value), do: Map.put(ctx, key, value)
+
+  defp reviewed_head_sha(state) do
+    case safe(fn -> reviewed_head(state) end) do
+      {:ok, sha} when is_binary(sha) and sha != "" -> sha
+      _ -> nil
+    end
   end
 
   # `safe/1` for the verdict hand-off, except a raise/exit is REPORTED rather
