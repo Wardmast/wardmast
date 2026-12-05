@@ -114,6 +114,10 @@ defmodule Wardmast.Reviews.GuardRegistryTest do
     {Wardmast.Worker.ReviewGate, :launch_first_reviewer_in_checkout, 1,
      "bd-cgdhlu: hands `{:placement_held, …}` to `hold_for_placement/3` — a capacity hold, " <>
        "not a refusal of the work"},
+    {Wardmast.Worker.ReviewGate, :handle_reviewer_gateway_error, 2,
+     "bd-aje0xn: a transient gateway/network re-run that finds no node free hands " <>
+       "`{:placement_held, …}` to `hold_for_placement/3` — a capacity hold, not a refusal of " <>
+       "the work; the re-run itself is bounded by the round's transient budget"},
     {Wardmast.Worker.ReviewGate, :launch_next_reviewer_in_checkout, 2,
      "bd-cgdhlu: hands `{:placement_held, …}` to `hold_for_placement/3` — a capacity hold, " <>
        "not a refusal of the work"},
