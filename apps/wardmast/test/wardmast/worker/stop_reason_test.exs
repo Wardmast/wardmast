@@ -967,12 +967,42 @@ defmodule Wardmast.Worker.StopReasonTest do
   # it as an `item.completed` item of type `error`, which the parser did not know,
   # so the transcript carried a drift marker next to the real `turn failed` line
   # and the run was labelled a harness bug that "fails identically" on re-dispatch.
-  # The lines below are the shape of run 49fe3970's tail (the log itself is not
-  # archived in this repo; they are reconstructed from the ticket's quotation).
+  # The first test below replays run 49fe3970's tail verbatim (lines 10-21 of its
+  # transcript, supplied by the coordinator from the host's worker log); the rest
+  # are smaller shapes of the same failure.
   describe "classify/2 — transient timeout beats stream schema drift (bd-aje0xn)" do
     @drift_marker "⚠ codex: unrecognized stream event \"item.completed item error\" — this " <>
                     "Wardmast build does not understand your codex CLI's --json schema, so " <>
                     "this event was not transcribed (see bd-80kdgy)"
+
+    test "run 49fe3970's real tail is a transient gateway error, not drift" do
+      lines =
+        [
+          "ERROR codex_models_manager::manager: failed to refresh available models: request timed out",
+          "⚠ codex: Reconnecting... 2/5 (workspace routing discovery timed out)",
+          "⚠ codex: Reconnecting... 3/5 (workspace routing discovery timed out)",
+          "⚠ codex: Reconnecting... 4/5 (workspace routing discovery timed out)",
+          "⚠ codex: Reconnecting... 5/5 (workspace routing discovery timed out)",
+          @drift_marker,
+          "⚠ codex: Reconnecting... 1/5 (workspace routing discovery timed out)",
+          "⚠ codex: Reconnecting... 2/5 (workspace routing discovery timed out)",
+          "⚠ codex: Reconnecting... 3/5 (workspace routing discovery timed out)",
+          "⚠ codex: Reconnecting... 4/5 (workspace routing discovery timed out)",
+          "⚠ codex: Reconnecting... 5/5 (workspace routing discovery timed out)",
+          "⚠ codex: workspace routing discovery timed out",
+          "⚠ codex turn failed: workspace routing discovery timed out"
+        ]
+
+      for status <- [0, 1] do
+        reason = StopReason.classify(status, lines)
+        assert reason.category == :gateway_error
+        refute reason.category == :stream_schema_drift
+      end
+
+      # The drift marker alone (what the pre-fix parser left for the same run once
+      # the timeout lines are gone) is still a harness bug.
+      assert StopReason.classify(1, [@drift_marker]).category == :stream_schema_drift
+    end
 
     test "a drift marker alongside a timed-out turn.failed is a transient gateway error" do
       lines = [

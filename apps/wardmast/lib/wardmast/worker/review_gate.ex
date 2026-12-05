@@ -6061,7 +6061,10 @@ defmodule Wardmast.Worker.ReviewGate do
       when category in [:stream_schema_drift, :agent_print_timeout] ->
         reason
 
-      %StopReason{category: :quota_exhausted} = reason ->
+      # bd-aje0xn: Codex also exits 0 after a timed-out turn. The same banner gate
+      # applies, so the pass takes the transient re-run a non-zero exit would.
+      %StopReason{category: category} = reason
+      when category in [:quota_exhausted, :gateway_error] ->
         if codex_failure_banner?(ordered), do: reason
 
       _ ->
@@ -6349,31 +6352,46 @@ defmodule Wardmast.Worker.ReviewGate do
   defp handle_reviewer_gateway_error(state, %StopReason{} = reason) do
     left = Map.get(state, :transient_retries_left, 0)
 
-    with true <- left > 0 and is_binary(state.current_prompt),
-         _ = stop_worker(state),
-         {:ok, relaunched} <-
-           launch_worker(
-             %{state | transient_retries_left: left - 1},
+    if left > 0 and is_binary(state.current_prompt) do
+      stop_worker(state)
+      prompt = state.current_prompt
+      state = %{state | transient_retries_left: left - 1}
+
+      case launch_worker(
+             state,
              timeout_retry_id(state.current_id, state.attempt),
              :reviewer,
-             state.current_prompt,
+             prompt,
              state.command
            ) do
-      Logger.warning(
-        "ReviewGate: reviewer for task=#{state.task_id} died of a transient gateway error; " <>
-          "re-running the pass (#{left - 1} re-run(s) left this round)"
-      )
+        {:ok, relaunched} ->
+          Logger.warning(
+            "ReviewGate: reviewer for task=#{state.task_id} died of a transient gateway " <>
+              "error; re-running the pass (#{left - 1} re-run(s) left this round)"
+          )
 
-      {:reprompt, relaunched}
+          {:reprompt, relaunched}
+
+        # The re-run is waiting for a seat, not failed: hold and ask again, as the
+        # node-loss re-dispatch does.
+        {:error, {:placement_held, info}} ->
+          {:reprompt, hold_for_placement(state, info, {:redispatch, prompt})}
+
+        {:error, _reason} ->
+          park_gateway_error(state, reason)
+      end
     else
-      _ ->
-        Logger.warning(
-          "ReviewGate: reviewer for task=#{state.task_id} died of an infrastructure " <>
-            "failure (gateway_error) with no re-run left; escalating"
-        )
-
-        {:done, finish(state, {:parked, :reviewer_failed, infra_failure_message(reason)})}
+      park_gateway_error(state, reason)
     end
+  end
+
+  defp park_gateway_error(state, reason) do
+    Logger.warning(
+      "ReviewGate: reviewer for task=#{state.task_id} died of an infrastructure " <>
+        "failure (gateway_error) with no re-run left; escalating"
+    )
+
+    {:done, finish(state, {:parked, :reviewer_failed, infra_failure_message(reason)})}
   end
 
   # A reviewer pass ended as `:agent_print_timeout` — the reviewer CLI's OWN
