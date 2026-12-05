@@ -392,29 +392,31 @@ defmodule Wardmast.Trackers.Jira do
   @doc """
   Derives the Wardmast issue type from `fields.issuetype`. Returns `nil` for
   unrecognised types. A configured epic type name (`epic_issue_type`) or a
-  hierarchy level of 1 (Jira's Epic level) both map to `:epic`.
-  """
-  @impl true
   def extract_issue_type(%{"fields" => %{"issuetype" => %{} = type}}) do
-    epic_name =
-      case Config.resolve() do
-        {:ok, cfg} -> cfg.epic_issue_type
-        _ -> "Epic"
-      end
+    name = Map.get(type, "name")
 
-    case {Map.get(type, "name"), Map.get(type, "hierarchyLevel")} do
-      {name, _} when name == epic_name or name == "Epic" -> {:ok, :epic}
-      {_, 1} -> {:ok, :epic}
-      {"Bug", _} -> {:ok, :bug}
-      {"Story", _} -> {:ok, :feature}
-      {name, _} when name in ["Task", "Sub-task", "Subtask"] -> {:ok, :chore}
-      _ -> nil
+    if name in [configured_epic_name(), "Epic"] or Map.get(type, "hierarchyLevel") == 1 do
+      {:ok, :epic}
+    else
+      plain_issue_type(name)
     end
   end
 
   def extract_issue_type(_), do: nil
 
-  @doc """
+  defp configured_epic_name do
+    case Config.resolve() do
+      {:ok, cfg} -> cfg.epic_issue_type
+      _ -> "Epic"
+    end
+  end
+
+  defp plain_issue_type("Bug"), do: {:ok, :bug}
+  defp plain_issue_type("Story"), do: {:ok, :feature}
+  defp plain_issue_type(name) when name in ["Task", "Sub-task", "Subtask"], do: {:ok, :chore}
+  defp plain_issue_type(_), do: nil
+
+  @doc \"""
   The parent Epic of a fetched issue (`fields.parent`), or `nil` when it has
   no parent or the parent is not an Epic.
   """
