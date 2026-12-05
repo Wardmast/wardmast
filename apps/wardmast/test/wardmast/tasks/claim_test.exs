@@ -138,6 +138,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload())
 
@@ -348,6 +351,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload())
 
@@ -392,6 +398,9 @@ defmodule Wardmast.Tasks.ClaimTest do
         case {conn.method, conn.request_path} do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
+
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
 
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload())
@@ -453,6 +462,9 @@ defmodule Wardmast.Tasks.ClaimTest do
         case {conn.method, conn.request_path} do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
+
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
 
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload())
@@ -760,6 +772,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/repos/ryanrborn/arbiter/issues"} ->
             Req.Test.json(conn, [issue_payload()])
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload())
 
@@ -865,6 +880,9 @@ defmodule Wardmast.Tasks.ClaimTest do
               issue_payload(%{"number" => 43, "title" => "Issue 43"})
             ])
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/44/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/44"} ->
             Req.Test.json(
               conn,
@@ -874,6 +892,9 @@ defmodule Wardmast.Tasks.ClaimTest do
                 "assignees" => [%{"login" => "someone-else"}]
               })
             )
+
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
 
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload(%{"number" => 43, "title" => "Issue 43"}))
@@ -979,6 +1000,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/repos/ryanrborn/arbiter/issues"} ->
             Req.Test.json(conn, [])
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/46/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/46"} ->
             Req.Test.json(
               conn,
@@ -1050,6 +1074,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/repos/ryanrborn/arbiter/issues"} ->
             Req.Test.json(conn, [])
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/60/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/60"} ->
             Req.Test.json(
               conn,
@@ -1084,6 +1111,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/repos/ryanrborn/arbiter/issues"} ->
             Req.Test.json(conn, [])
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/63/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/63"} ->
             Req.Test.json(
               conn,
@@ -1107,6 +1137,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/repos/ryanrborn/arbiter/issues"} ->
             Req.Test.json(conn, [])
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/61/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/61"} ->
             conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"message" => "boom"})
         end
@@ -1128,6 +1161,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/repos/ryanrborn/arbiter/issues"} ->
             Req.Test.json(conn, [])
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/62/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/62"} ->
             Req.Test.json(conn, issue_payload(%{"number" => 62, "state" => "closed"}))
         end
@@ -1147,6 +1183,9 @@ defmodule Wardmast.Tasks.ClaimTest do
 
           {"GET", "/repos/ryanrborn/arbiter/issues"} ->
             Req.Test.json(conn, [])
+
+          {"GET", "/repos/ryanrborn/arbiter/issues/63/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
 
           {"GET", "/repos/ryanrborn/arbiter/issues/63"} ->
             Req.Test.json(
@@ -1179,6 +1218,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/repos/ryanrborn/arbiter/issues"} ->
             Req.Test.json(conn, [])
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/64/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/64"} ->
             Req.Test.json(conn, issue_payload(%{"number" => 64, "state" => "open"}))
         end
@@ -1200,8 +1242,14 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/repos/ryanrborn/arbiter/issues"} ->
             Req.Test.json(conn, [])
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/65/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/65"} ->
             Req.Test.json(conn, issue_payload(%{"number" => 65, "state" => "open"}))
+
+          {"GET", "/repos/ryanrborn/arbiter/issues/66/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
 
           {"GET", "/repos/ryanrborn/arbiter/issues/66"} ->
             Req.Test.json(conn, issue_payload(%{"number" => 66, "state" => "open"}))
@@ -1388,6 +1436,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload(%{"labels" => [%{"name" => "priority: 0"}]}))
 
@@ -1412,6 +1463,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload(%{"labels" => [%{"name" => "bug"}]}))
 
@@ -1435,6 +1489,9 @@ defmodule Wardmast.Tasks.ClaimTest do
         case {conn.method, conn.request_path} do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
+
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
 
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(
@@ -1466,6 +1523,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload())
 
@@ -1490,6 +1550,9 @@ defmodule Wardmast.Tasks.ClaimTest do
         case {conn.method, conn.request_path} do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
+
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
 
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload(%{"labels" => [%{"name" => "bug"}]}))
@@ -1516,6 +1579,9 @@ defmodule Wardmast.Tasks.ClaimTest do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload())
 
@@ -1539,6 +1605,9 @@ defmodule Wardmast.Tasks.ClaimTest do
         case {conn.method, conn.request_path} do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
+
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
 
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload(%{"labels" => [%{"name" => "difficulty: 0"}]}))
@@ -1567,6 +1636,9 @@ defmodule Wardmast.Tasks.ClaimTest do
         case {conn.method, conn.request_path} do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
+
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
 
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload(%{"labels" => [%{"name" => "bug"}]}))
@@ -1597,6 +1669,9 @@ defmodule Wardmast.Tasks.ClaimTest do
         case {conn.method, conn.request_path} do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @viewer})
+
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
 
           {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
             Req.Test.json(conn, issue_payload())

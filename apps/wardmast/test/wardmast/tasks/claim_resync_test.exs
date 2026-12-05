@@ -56,6 +56,9 @@ defmodule Wardmast.Tasks.ClaimResyncTest do
           current = Agent.get(story, & &1)
           Req.Test.json(conn, if(current["state"] == "open", do: [current], else: []))
 
+        {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+          conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
         {"GET", "/repos/ryanrborn/arbiter/issues/43"} ->
           Req.Test.json(conn, Agent.get(story, & &1))
 
