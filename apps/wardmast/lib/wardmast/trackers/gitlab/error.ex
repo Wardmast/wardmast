@@ -11,6 +11,7 @@ defmodule Wardmast.Trackers.Gitlab.Error do
     * `:not_found` — 404, issue/project doesn't exist
     * `:validation_failed` — 400/422, GitLab rejected the body (or a response
       came back shaped wrong)
+    * `:graphql_error` — GraphQL returned errors or an unexpected payload shape
     * `:server_error` — 5xx
     * `:http` — any other 4xx not covered above
     * `:network` — transport-level failure
@@ -27,6 +28,7 @@ defmodule Wardmast.Trackers.Gitlab.Error do
           | :forbidden
           | :not_found
           | :validation_failed
+          | :graphql_error
           | :server_error
           | :http
           | :network

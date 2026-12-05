@@ -23,6 +23,8 @@ defmodule Wardmast.Trackers.Gitlab.Config do
         "project_id" => 12345,                 # numeric ID or "group/project"
         "credentials_ref" => "env:GITLAB_TOKEN",
         # optional:
+        "group_id" => "my-group",              # numeric ID or group full_path for Group Epic Work Items
+        "epic_mode" => "auto",                 # "auto" (default) or "issue_links" (force Free-tier fallback)
         "status_map" => %{
           "open" => %{"state" => "opened"},
           "in_progress" => %{"state" => "opened", "label" => "in progress"},
@@ -81,6 +83,8 @@ defmodule Wardmast.Trackers.Gitlab.Config do
           base_url: String.t() | nil,
           ca_cacertfile: String.t() | nil,
           project_id: String.t(),
+          group_id: String.t() | nil,
+          epic_mode: :auto | :issue_links,
           token: String.t(),
           status_map: %{atom() => status_entry}
         }
@@ -154,6 +158,8 @@ defmodule Wardmast.Trackers.Gitlab.Config do
          base_url: Endpoint.from_raw(raw),
          ca_cacertfile: Endpoint.ca_from_raw(raw),
          project_id: project_id,
+         group_id: optional_id(raw, "group_id"),
+         epic_mode: epic_mode(raw),
          token: token,
          status_map: status_map(raw)
        }}
@@ -294,6 +300,17 @@ defmodule Wardmast.Trackers.Gitlab.Config do
 
   defp valid_state(state, _fallback) when state in @valid_states, do: state
   defp valid_state(_state, fallback), do: fallback
+
+  defp optional_id(map, key) do
+    case Map.get(map, key) do
+      v when is_integer(v) and v > 0 -> Integer.to_string(v)
+      v when is_binary(v) -> if(String.trim(v) == "", do: nil, else: String.trim(v))
+      _ -> nil
+    end
+  end
+
+  defp epic_mode(%{"epic_mode" => "issue_links"}), do: :issue_links
+  defp epic_mode(_), do: :auto
 
   defp label(v) when is_binary(v) and v != "", do: v
   defp label(_v), do: nil
