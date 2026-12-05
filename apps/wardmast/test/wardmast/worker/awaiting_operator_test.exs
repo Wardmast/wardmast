@@ -29,6 +29,46 @@ defmodule Wardmast.Worker.AwaitingOperatorTest do
     end
   end
 
+  describe "StopReason.awaiting_operator_denied/1" do
+    test "names the denied tools and is the same parked category" do
+      reason = StopReason.awaiting_operator_denied(["Bash", "Write"])
+
+      assert reason.category == :awaiting_operator
+      assert reason.exit_status == 0
+      assert reason.summary =~ "Bash"
+      assert reason.summary =~ "Write"
+      assert reason.summary =~ "denied"
+      assert reason.remediation =~ "Not a crash"
+    end
+  end
+
+  describe "ClaudeSession.permission_denials/1" do
+    test "reads the distinct tool names off the result event's permission_denials" do
+      session = %{
+        usage: %{
+          raw: %{
+            "permission_denials" => [
+              %{"tool_name" => "Bash"},
+              %{"tool_name" => "Write"},
+              %{"tool_name" => "Bash"}
+            ]
+          }
+        }
+      }
+
+      assert ClaudeSession.permission_denials(session) == ["Bash", "Write"]
+    end
+
+    test "is empty without a result event or with no denials" do
+      assert ClaudeSession.permission_denials(%{}) == []
+
+      assert ClaudeSession.permission_denials(%{usage: %{raw: %{"permission_denials" => []}}}) ==
+               []
+
+      assert ClaudeSession.permission_denials(%{usage: %{raw: %{"type" => "result"}}}) == []
+    end
+  end
+
   describe "Worker: a clean exit with a permission request pending" do
     setup do
       {:ok, ws} =
@@ -49,7 +89,11 @@ defmodule Wardmast.Worker.AwaitingOperatorTest do
       %{ws: ws, dir: dir, stub: stub}
     end
 
-    defp run_to_exit(ws, dir, stub, pending) do
+    defp run_to_exit(ws, dir, stub, pending, result_json \\ nil) do
+      if result_json do
+        File.write!(stub, "#!/bin/sh\ncat <<'EOF'\n#{result_json}\nEOF\nexit 0\n")
+      end
+
       {:ok, task} =
         Ash.create(Issue, %{title: "needs hex", workspace_id: ws.id, issue_type: :bug})
 
@@ -114,6 +158,54 @@ defmodule Wardmast.Worker.AwaitingOperatorTest do
       issue = Ash.get!(Issue, task.id)
       assert issue.attention_cause == :permission_requested
       assert %{cause: :permission_requested} = Attention.current(issue)
+    end
+
+    test "a permission denial in the result event parks the run without a permission_request",
+         %{ws: ws, dir: dir, stub: stub} do
+      result =
+        Jason.encode!(%{
+          "type" => "result",
+          "subtype" => "success",
+          "is_error" => false,
+          "result" => "I need your approval to run mix hex.publish.",
+          "permission_denials" => [
+            %{"tool_name" => "Bash", "tool_use_id" => "tu_1", "tool_input" => %{"command" => "x"}}
+          ]
+        })
+
+      {task, pid} = run_to_exit(ws, dir, stub, false, result)
+
+      wait_until(fn -> match?(%{state: :finished}, Worker.state(pid)) end)
+
+      snap = Worker.state(pid)
+      assert snap.outcome == :failed
+      assert snap.meta.stop_reason.category == :awaiting_operator
+      assert snap.meta.failure_reason =~ "Bash"
+      refute Map.get(snap.meta, :resume_attempts, 0) > 0
+
+      issue = Ash.get!(Issue, task.id)
+      assert issue.attention_cause == :permission_requested
+    end
+
+    test "a clean result with no denials stays an ordinary early quit",
+         %{ws: ws, dir: dir, stub: stub} do
+      result =
+        Jason.encode!(%{
+          "type" => "result",
+          "subtype" => "success",
+          "is_error" => false,
+          "result" => "Done thinking.",
+          "permission_denials" => []
+        })
+
+      {_task, pid} = run_to_exit(ws, dir, stub, false, result)
+
+      wait_until(fn ->
+        snap = Worker.state(pid)
+        match?(%{state: :finished}, snap) or Map.get(snap.meta || %{}, :resume_attempts, 0) > 0
+      end)
+
+      refute match?(%{meta: %{stop_reason: %{category: :awaiting_operator}}}, Worker.state(pid))
     end
 
     test "with nothing pending it is still an ordinary early quit", %{

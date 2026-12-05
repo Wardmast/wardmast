@@ -343,7 +343,7 @@ defmodule Wardmast.Worker.ClaudeSession do
                tmp_dir: tmp_dir
              ) do
         session_config = host_harness_version(session_config, port_args, opts)
-        GenServer.call(owner, {:__claude_session_open__, port_args, session_config})
+        GenServer.call(owner, {:__claude_session_open__, port_args, session_config}, :infinity)
       end
     end
   end
@@ -704,7 +704,7 @@ defmodule Wardmast.Worker.ClaudeSession do
   @doc false
   @spec strip_prepared(map()) :: map()
   def strip_prepared(%{remote: %{} = remote} = port_args),
-    do: %{port_args | remote: Map.delete(%{remote | prepared: nil}, :stdout_start)}
+    do: %{port_args | remote: remote |> Map.put(:prepared, nil) |> Map.delete(:stdout_start)}
 
   def strip_prepared(port_args), do: port_args
 
@@ -2050,6 +2050,27 @@ defmodule Wardmast.Worker.ClaudeSession do
   @spec async_tasks_running(map()) :: [String.t()]
   def async_tasks_running(%{} = session) do
     session |> Map.get(:async_tasks_running, %{}) |> Map.keys()
+  end
+
+  @doc """
+  The distinct tool names Claude's own permission layer denied in this session's
+  terminal `result` event (`permission_denials`), in first-seen order (bd-bwgmvr).
+
+  `[]` when the session never produced a `result` event or nothing was denied.
+  `Wardmast.Worker` reads it to tell a run that stopped to wait on the operator
+  (the agent was denied, said so, and exited 0 without calling
+  `permission_request`) from an ordinary early quit.
+  """
+  @spec permission_denials(map()) :: [String.t()]
+  def permission_denials(%{} = session) do
+    case session |> usage_summary() |> Map.get(:raw) do
+      %{"permission_denials" => [_ | _] = denials} ->
+        for(%{"tool_name" => name} when is_binary(name) <- denials, do: name)
+        |> Enum.uniq()
+
+      _ ->
+        []
+    end
   end
 
   @doc """

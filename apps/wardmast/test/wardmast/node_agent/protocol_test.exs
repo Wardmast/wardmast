@@ -82,6 +82,21 @@ defmodule Wardmast.NodeAgent.ProtocolTest do
     end
   end
 
+  describe "test services (bd-4cjf9b)" do
+    # The agent starts the presets in a podman pod on its own host (`TestServices.start/1`),
+    # so a repo that declares them may be placed on this node.
+    test "advertises the test-service presets it can start" do
+      caps = Protocol.hello(config([]), %{})["caps"]
+      assert caps["test_services"] == ["postgres", "s3"]
+
+      node = %{id: "n1", kind: :machine, caps: caps, status: :online}
+
+      assert Wardmast.Nodes.Placement.test_services_ready?(node, %{
+               test_services: ["postgres", "s3"]
+             })
+    end
+  end
+
   describe "Config max_workers" do
     test "ARB_NODE_MAX_WORKERS parses to the ceiling; junk is ignored" do
       load = fn value ->

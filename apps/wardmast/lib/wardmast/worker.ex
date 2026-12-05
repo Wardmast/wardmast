@@ -219,9 +219,10 @@ defmodule Wardmast.Worker do
       # via snapshot/1; relevant fields (output_lines, exit_status) are
       # mirrored into meta for snapshot consumers.
       claude_sessions: %{},
-      # The node placement of a resume in flight (`start_resume_placement/2`): the helper
-      # process doing it, its monitor, a ref its report carries, and the resume to
-      # continue. Internal; nil unless a resume is being placed.
+      # The node placement in flight (`start_placement/3`) for a resume, a gate nudge or a
+      # remote session open: the helper process doing it, its monitor, a ref its report
+      # carries, the node run it places, and what to do when it answers. Internal; nil
+      # unless a run is being placed.
       placing: nil,
       # bd-akp9ae: every value this run's sessions were told to redact (a git
       # token minted for the spawn, a credential the spawn env carried), kept
@@ -3028,7 +3029,40 @@ defmodule Wardmast.Worker do
   # so this process (the worker) owns the port. We stash session config keyed
   # by the port itself so multiple concurrent sessions (future) wouldn't
   # collide.
-  def handle_call({:__claude_session_open__, port_args, session_config}, _from, %State{} = state) do
+  def handle_call({:__claude_session_open__, port_args, session_config}, from, %State{} = state) do
+    {spawn_args, _pristine} = resume_spawn_args(state, port_args)
+
+    cond do
+      not Wardmast.Worker.ClaudeSession.needs_placement?(spawn_args) ->
+        {reply, new_state} = open_claude_session(state, port_args, session_config, nil)
+        {:reply, reply, new_state}
+
+      state.placing != nil ->
+        {:reply, {:error, {:port_open_failed, "a placement is already in flight"}}, state}
+
+      # A node run that must be placed afresh (a re-opened run). That takes tens of seconds,
+      # so it happens in a helper and the caller is answered when it is done; this process
+      # stays answerable (snapshot, stop) meanwhile.
+      true ->
+        {:noreply,
+         start_placement(state, spawn_args,
+           live_only?: false,
+           on_placed: fn st, placed ->
+             {reply, new_state} = open_claude_session(st, port_args, session_config, placed)
+             GenServer.reply(from, reply)
+             new_state
+           end,
+           on_failed: fn st, why ->
+             GenServer.reply(from, {:error, {:port_open_failed, inspect(why)}})
+             st
+           end
+         )}
+    end
+  end
+
+  # The body of `{:__claude_session_open__, ...}`: `{reply, state}`. `placed` is the spawn
+  # args with the node run already placed (`place_reopen/2`), opened in their stead.
+  defp open_claude_session(%State{} = state, port_args, session_config, placed) do
     # bd-4p1vui (docs/design/remote-workers.md §10.4.3): the session of a run this Worker is
     # adopting. From here the Worker owns the run's row (its id is the node's run id); the
     # row already says where it runs, on which session, and what it was told.
@@ -3042,6 +3076,7 @@ defmodule Wardmast.Worker do
     # rebuilds each `--resume` from pristine args + the latest session id, so a
     # polluted spawn would stack duplicate flags. One-shot: consumed below.
     {spawn_args, pristine_args} = resume_spawn_args(state, port_args)
+    spawn_args = placed || spawn_args
 
     # bd-11abk2: an oversized original prompt is delivered via a temp file
     # (Wardmast.Agents.Claude.build_argv/3); if the bd-1z7624 session-resume
@@ -3151,9 +3186,9 @@ defmodule Wardmast.Worker do
 
     # bd-aw2cyt: the agent is live now — the phase this ticket exists to make
     # honest starts and ends at the port.
-    {:reply, {:ok, port}, announce_phase(new_state)}
+    {{:ok, port}, announce_phase(new_state)}
   rescue
-    e -> {:reply, {:error, {:port_open_failed, Exception.message(e)}}, state}
+    e -> {{:error, {:port_open_failed, Exception.message(e)}}, state}
   end
 
   # A Claude argv names its session up front (`--session-id <uuid>` on a first
@@ -3730,32 +3765,32 @@ defmodule Wardmast.Worker do
     end
   end
 
-  # The helper's placement answered. The resume continues only if the run is still live; a
-  # run stopped or failed meanwhile releases what was placed for it.
+  # The helper's placement answered. A continuation that needs a live run (a resume, a
+  # nudge) goes on only if the run still is one; a run stopped or failed meanwhile releases
+  # what was placed for it.
   def handle_info(
         {:__resume_placed__, ref, result},
-        %State{placing: %{ref: ref, mon: mon, resume: {session_id, fp, session, build}}} = state
+        %State{placing: %{ref: ref, mon: mon} = placing} = state
       ) do
     Process.demonitor(mon, [:flush])
     state = %State{state | placing: nil}
 
     cond do
-      not live_run?(state.state, state.waiting_on) or node_stopping?() ->
+      placing.live_only? and (not live_run?(state.state, state.waiting_on) or node_stopping?()) ->
         release_placed(result)
+        placing.on_dropped.()
         {:noreply, state}
 
       match?({:ok, _}, result) ->
         {:ok, placed} = result
-        {:noreply, continue_resume(state, session_id, fp, session, build, placed)}
+        {:noreply, placing.on_placed.(state, placed)}
 
       true ->
         {:error, why} = result
 
-        Logger.warning(
-          "Worker: resume placement for task=#{state.task_id} failed: #{inspect(why)}"
-        )
+        Logger.warning("Worker: placement for task=#{state.task_id} failed: #{inspect(why)}")
 
-        {:noreply, fail_stopped(state, session)}
+        {:noreply, placing.on_failed.(state, why)}
     end
   end
 
@@ -3766,16 +3801,14 @@ defmodule Wardmast.Worker do
 
   def handle_info(
         {:DOWN, mon, :process, _pid, reason},
-        %State{placing: %{mon: mon, resume: {_sid, _fp, session, _build}}} = state
+        %State{placing: %{mon: mon} = placing} = state
       ) do
-    Logger.warning(
-      "Worker: resume placement for task=#{state.task_id} crashed: #{inspect(reason)}"
-    )
+    Logger.warning("Worker: placement for task=#{state.task_id} crashed: #{inspect(reason)}")
 
     state = %State{state | placing: nil}
 
-    if live_run?(state.state, state.waiting_on),
-      do: {:noreply, fail_stopped(state, session)},
+    if not placing.live_only? or live_run?(state.state, state.waiting_on),
+      do: {:noreply, placing.on_failed.(state, {:placement_crashed, reason})},
       else: {:noreply, state}
   end
 
@@ -4789,7 +4822,8 @@ defmodule Wardmast.Worker do
     exit_status = Map.get(session, :exit_status)
     output_lines = Enum.reverse(Map.get(session, :output_lines, []))
 
-    reason = refine_operator_wait(state, stop_reason_for(session, exit_status, output_lines))
+    reason =
+      refine_operator_wait(state, stop_reason_for(session, exit_status, output_lines), session)
 
     # bd-8lq2g7: name the subordinate pass in the log line too — "worker for
     # task=X stopped" reads as the task's own worker dying when it was a
@@ -4842,21 +4876,43 @@ defmodule Wardmast.Worker do
   defp notify_stopped(%State{} = state, reason),
     do: Wardmast.Messages.CoordinatorNotifier.worker_stopped(snapshot(state), reason)
 
-  # #1299: an `:exited_without_done` whose own ticket run has permission requests
-  # pending is not an early quit: the worker asked and stopped to wait. Only the
-  # ticket's author run (not a reviewer or a fix/conflict pass) is refined.
-  defp refine_operator_wait(%State{} = state, %{category: :exited_without_done} = reason) do
-    with true <- ticket_run?(state),
-         [_ | _] = pending <- Wardmast.Tasks.Permissions.pending(%{id: state.task_id}) do
-      Wardmast.Worker.StopReason.awaiting_operator(pending)
-    else
-      _ -> reason
-    end
+  # #1299 / bd-bwgmvr: an `:exited_without_done` that stopped to wait on the
+  # operator is not an early quit. Two signals, only for the ticket's author run
+  # (not a reviewer or a fix/conflict pass):
+  #
+  #   1. its own ticket has permission requests pending (it called
+  #      `permission_request`, got "recorded, not granted" and stopped);
+  #   2. Claude's permission layer denied a tool call (the `result` event's
+  #      `permission_denials`) and the agent exited 0 without `arb done`: it asked
+  #      in prose / was blocked without ever calling `permission_request`.
+  #
+  # (2) is the structured signal rather than a heuristic on the final message: a
+  # prose "may I?" match would park ordinary early quits. A request on file wins
+  # because it names what the operator must grant.
+  defp refine_operator_wait(
+         %State{} = state,
+         %{category: :exited_without_done} = reason,
+         session
+       ) do
+    if ticket_run?(state),
+      do: operator_wait_reason(state, session) || reason,
+      else: reason
   rescue
     _ -> reason
   end
 
-  defp refine_operator_wait(_state, reason), do: reason
+  defp refine_operator_wait(_state, reason, _session), do: reason
+
+  # nil when neither operator-wait signal is present.
+  defp operator_wait_reason(%State{} = state, session) do
+    with [] <- Wardmast.Tasks.Permissions.pending(%{id: state.task_id}),
+         [_ | _] = tools <- Wardmast.Worker.ClaudeSession.permission_denials(session) do
+      Wardmast.Worker.StopReason.awaiting_operator_denied(tools)
+    else
+      [_ | _] = pending -> Wardmast.Worker.StopReason.awaiting_operator(pending)
+      _ -> nil
+    end
+  end
 
   # bd-5uqs30: a run on a node that exits cleanly without `arb done` is the one stop
   # whose cause lives in its stream (a cluster canary lost the sentinel with the agent's
@@ -6334,7 +6390,10 @@ defmodule Wardmast.Worker do
 
         case respawn_with_nudge(state, nudge,
                attempts_key: :prepush_nudge_attempts,
-               label: "bd-28c6qo pre-push check failed"
+               label: "bd-28c6qo pre-push check failed",
+               on_error: fn st, why ->
+                 park_commit_gate(st, :prepush_failed, {:respawn_failed, why})
+               end
              ) do
           {:ok, new_state} -> new_state
           {:error, why} -> park_commit_gate(state, :prepush_failed, {:respawn_failed, why})
@@ -6459,7 +6518,8 @@ defmodule Wardmast.Worker do
   defp respawn_with_commit_nudge(%State{} = state, reason) do
     respawn_with_nudge(state, commit_nudge_prompt(state, reason),
       attempts_key: :commit_nudge_attempts,
-      label: "bd-ofql8k commit gate tripped (#{reason})"
+      label: "bd-ofql8k commit gate tripped (#{reason})",
+      on_error: fn st, why -> park_commit_gate(st, reason, {:respawn_failed, why}) end
     )
   end
 
@@ -6593,20 +6653,58 @@ defmodule Wardmast.Worker do
   # gate bd-5lc99r). Swaps the nudge prompt into the stashed claude argv, opens
   # a fresh port in the same cwd, and bumps the gate-specific attempt counter so
   # the cap in the caller bounds the retry loop.
+  #
+  # A node run is placed on its node first, in a helper (`start_placement/3`), so this
+  # process stays answerable meanwhile: the result is `{:ok, state}` with the placement
+  # pending, and a later failure goes to `opts[:on_error]` (`fn state, why -> state`).
   defp respawn_with_nudge(%State{meta: meta} = state, nudge, opts) do
-    attempts_key = Keyword.fetch!(opts, :attempts_key)
-    label = Keyword.get(opts, :label, "gate")
-    count? = Keyword.get(opts, :count_attempt, true)
     spawn_args = meta && Map.get(meta, :claude_spawn)
-
-    {provider, model} = respawn_routing(state)
+    {provider, _model} = respawn_routing(state)
 
     with %{} = port_args <- spawn_args || :no_spawn_args,
          {:ok, new_args} <- inject_nudge_argv(port_args, nudge, provider),
          # bd-1efc24: never pass `--resume` for a session that is gone.
          {new_args, nudge, fresh_sid} <-
-           session_checked_argv(new_args, nudge, provider, Keyword.get(opts, :force_fresh, false)),
-         {:ok, port, scope} <- safe_open_port(new_args, state.task_id) do
+           session_checked_argv(new_args, nudge, provider, Keyword.get(opts, :force_fresh, false)) do
+      launch = {new_args, nudge, fresh_sid}
+
+      cond do
+        not Wardmast.Worker.ClaudeSession.needs_placement?(new_args) ->
+          open_nudge(state, launch, opts, nil)
+
+        state.placing != nil ->
+          {:error, :placement_in_flight}
+
+        true ->
+          on_error = Keyword.get(opts, :on_error, fn st, _why -> st end)
+
+          {:ok,
+           start_placement(state, new_args,
+             on_placed: fn st, placed ->
+               case open_nudge(st, launch, opts, placed) do
+                 {:ok, new_state} -> new_state
+                 {:error, why} -> on_error.(st, why)
+               end
+             end,
+             on_failed: on_error
+           )}
+      end
+    else
+      :no_spawn_args -> {:error, :no_spawn_args}
+      {:error, _} = err -> err
+      other -> {:error, {:unexpected, other}}
+    end
+  end
+
+  # `placed` is `new_args` with its node run placed; it is opened instead of `new_args`
+  # and never written into `meta.claude_spawn`.
+  defp open_nudge(%State{meta: meta} = state, {new_args, nudge, fresh_sid}, opts, placed) do
+    attempts_key = Keyword.fetch!(opts, :attempts_key)
+    label = Keyword.get(opts, :label, "gate")
+    count? = Keyword.get(opts, :count_attempt, true)
+    {provider, model} = respawn_routing(state)
+
+    with {:ok, port, scope} <- safe_open_port(placed || new_args, state.task_id) do
       previous_attempts = (meta && Map.get(meta, attempts_key)) || 0
       next_attempts = if count?, do: previous_attempts + 1, else: previous_attempts
 
@@ -6665,10 +6763,6 @@ defmodule Wardmast.Worker do
        }
        |> note_scope(scope)
        |> note_process_group(group)}
-    else
-      :no_spawn_args -> {:error, :no_spawn_args}
-      {:error, _} = err -> err
-      other -> {:error, {:unexpected, other}}
     end
   end
 
@@ -6752,7 +6846,8 @@ defmodule Wardmast.Worker do
            attempts_key: :fresh_session_attempts,
            count_attempt: false,
            force_fresh: true,
-           label: "bd-1efc24 session not found"
+           label: "bd-1efc24 session not found",
+           on_error: fn st, _why -> maybe_resume_continuation(st, session) end
          ) do
       {:ok, new_state} -> new_state
       {:error, _} -> maybe_resume_continuation(state, session)
@@ -6946,7 +7041,8 @@ defmodule Wardmast.Worker do
   defp respawn_with_notes_nudge(%State{} = state, kind) do
     respawn_with_nudge(state, notes_nudge_prompt(state, kind),
       attempts_key: :notes_nudge_attempts,
-      label: "bd-5lc99r notes gate tripped (#{notes_gate_kind_label(kind)})"
+      label: "bd-5lc99r notes gate tripped (#{notes_gate_kind_label(kind)})",
+      on_error: fn st, why -> park_notes_gate(st, {:respawn_failed, why}, kind) end
     )
   end
 
@@ -7120,7 +7216,7 @@ defmodule Wardmast.Worker do
   end
 
   defp do_maybe_resume_continuation(%State{} = state, session) do
-    reason = refine_operator_wait(state, classify_stop(session))
+    reason = refine_operator_wait(state, classify_stop(session), session)
 
     case quota_stop_hold(state, reason) do
       {:held, held_state} -> held_state
@@ -7509,7 +7605,12 @@ defmodule Wardmast.Worker do
   defp begin_resume_placement(%State{} = state, session_id, fingerprint, session) do
     case build_resume(state, session_id, session) do
       {:ok, %{new_args: new_args}} = build ->
-        start_resume_placement(state, new_args, {session_id, fingerprint, session, build})
+        start_placement(state, new_args,
+          on_placed: fn st, placed ->
+            continue_resume(st, session_id, fingerprint, session, build, placed)
+          end,
+          on_failed: fn st, _why -> fail_stopped(st, session) end
+        )
 
       {:error, _why} ->
         fail_stopped(state, session)
@@ -7520,7 +7621,7 @@ defmodule Wardmast.Worker do
   # is slow, and a callback that waits on it blocks every call into this worker (its
   # snapshot, the worker list, a stop) for as long. The helper is monitored, not linked;
   # it reports `{:__resume_placed__, ref, result}`, and `terminate/2` ends it.
-  defp start_resume_placement(%State{} = state, new_args, resume) do
+  defp start_placement(%State{} = state, new_args, opts) do
     owner = self()
     ref = make_ref()
 
@@ -7536,7 +7637,19 @@ defmodule Wardmast.Worker do
         send(owner, {:__resume_placed__, ref, result})
       end)
 
-    %State{state | placing: %{ref: ref, pid: pid, mon: mon, resume: resume}}
+    %State{
+      state
+      | placing: %{
+          ref: ref,
+          pid: pid,
+          mon: mon,
+          remote: Map.get(new_args, :remote),
+          on_placed: Keyword.fetch!(opts, :on_placed),
+          on_failed: Keyword.fetch!(opts, :on_failed),
+          on_dropped: Keyword.get(opts, :on_dropped, fn -> :ok end),
+          live_only?: Keyword.get(opts, :live_only?, true)
+        }
+    }
   end
 
   # A handle placed for a resume that will not use it.
@@ -7546,11 +7659,11 @@ defmodule Wardmast.Worker do
   defp release_placed(_result), do: :ok
 
   # Ends a resume placement still in flight as this worker goes away.
-  defp cancel_resume_placement(%State{placing: %{pid: pid, mon: mon}} = state) do
+  defp cancel_resume_placement(%State{placing: %{pid: pid, mon: mon, remote: remote}}) do
     Process.demonitor(mon, [:flush])
     Process.exit(pid, :kill)
 
-    with %{remote: %{node: node, run_id: run_id}} <- meta_spawn(state) do
+    with %{node: node, run_id: run_id} <- remote do
       Wardmast.Worker.Executor.Node.cancel_placement(node, run_id)
     end
 

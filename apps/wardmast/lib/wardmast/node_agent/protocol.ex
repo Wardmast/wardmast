@@ -21,6 +21,7 @@ defmodule Wardmast.NodeAgent.Protocol do
   alias Wardmast.NodeAgent.CredentialWatch
   alias Wardmast.NodeAgent.ImagePull
   alias Wardmast.NodeAgent.Retained
+  alias Wardmast.Worker.TestServices
 
   @doc "The topic a node joins: `node:<node_id>`."
   @spec topic(Config.t()) :: String.t()
@@ -58,7 +59,10 @@ defmodule Wardmast.NodeAgent.Protocol do
         # SI9a: the logins whose rotation on this node is carried back to the primary
         # (`PUT /nodes/runs/:run/credentials/<provider>`, `NodeAgent.CredentialWatch`);
         # placement sends a Codex run only to a node that lists it.
-        "credential_sync" => CredentialWatch.providers()
+        "credential_sync" => CredentialWatch.providers(),
+        # bd-4cjf9b: the test-service presets the agent starts in a podman pod on this host
+        # (`TestServices.start/1`); placement sends a repo that declares them only here.
+        "test_services" => TestServices.presets()
       },
       "capacity" => capacity(config),
       "inventory" => %{

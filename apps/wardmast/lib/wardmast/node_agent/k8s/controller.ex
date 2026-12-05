@@ -125,6 +125,7 @@ defmodule Wardmast.NodeAgent.K8s.Controller do
   alias Wardmast.NodeAgent.K8s.Sweeper
   alias Wardmast.NodeAgent.PodChannel.Runs, as: PodRuns
   alias Wardmast.NodeAgent.RunSpec
+  alias Wardmast.Worker.TestServices
 
   require Logger
 
@@ -1365,6 +1366,19 @@ defmodule Wardmast.NodeAgent.K8s.Controller do
     Enum.uniq(configured ++ default)
   end
 
+  # bd-4cjf9b: the test-service presets this cluster's pods may start, as `hello`
+  # `caps.test_services`: the ones whose image `PodSpec` admits (`docker.io/library/`, the
+  # registry, a `registries` prefix, the operator's `service_image_allowlist`).
+  defp test_services(state) do
+    allowlist =
+      case current_config(state) do
+        %{service_image_allowlist: list} when is_list(list) -> list
+        _ -> []
+      end
+
+    TestServices.presets_admitted(["docker.io/library/" | registry_prefixes(state)] ++ allowlist)
+  end
+
   defp build_report(state) do
     runs =
       state.runs |> Map.values() |> Enum.sort_by(& &1.run) |> Enum.map(&RunReport.inventory/1)
@@ -1381,6 +1395,7 @@ defmodule Wardmast.NodeAgent.K8s.Controller do
       runs: runs,
       capacity: capacity,
       registries: registry_prefixes(state),
+      test_services: test_services(state),
       degraded: Enum.uniq(ConfigLoader.degraded(state.loader) ++ degraded),
       readiness: readiness
     }
