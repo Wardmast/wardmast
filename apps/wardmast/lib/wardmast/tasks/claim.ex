@@ -677,35 +677,57 @@ defmodule Wardmast.Tasks.Claim do
   # mirror of a native epic is upgraded in place rather than duplicated.
   defp find_or_create_epic(workspace, %{ref: ref} = info) do
     type = Trackers.workspace_type(workspace)
+    native? = native_epic_ref?(type, ref)
 
-    query =
-      Ash.Query.filter(
-        Issue,
-        workspace_id == ^workspace.id and issue_type == :epic and tracker_ref == ^ref
-      )
-
-    case Ash.read(query) do
-      {:ok, [epic | _]} ->
-        upgrade_legacy_epic(epic, type)
+    case Ash.read(epic_query(workspace, type, ref, native?)) do
+      {:ok, [_ | _] = epics} ->
+        epics |> Enum.find(hd(epics), &(&1.tracker_type == type)) |> upgrade_legacy_epic(type)
 
       {:ok, []} ->
-        Ash.create(Issue, %{
-          title: info.title,
-          description: info[:description] || "",
-          issue_type: :epic,
-          auto_close: true,
-          tracker_type: if(native_epic_ref?(type, ref), do: type, else: :none),
-          tracker_ref: ref,
-          workspace_id: workspace.id
-        })
+        create_epic(workspace, info, if(native?, do: type, else: :none))
 
       {:error, _} = err ->
         err
     end
   end
 
+  # A native ref (a GitHub parent issue `"42"`, a Shortcut `"epic-<id>"`) also
+  # matches an existing tracker-linked ticket of that ref whatever its
+  # `issue_type` (e.g. #42 claimed earlier as a plain issue), so the parent is
+  # never minted twice.
+  defp epic_query(workspace, type, ref, true) do
+    Ash.Query.filter(
+      Issue,
+      workspace_id == ^workspace.id and tracker_ref == ^ref and
+        (tracker_type == ^type or issue_type == :epic)
+    )
+  end
+
+  defp epic_query(workspace, _type, ref, false) do
+    Ash.Query.filter(
+      Issue,
+      workspace_id == ^workspace.id and issue_type == :epic and tracker_ref == ^ref
+    )
+  end
+
+  defp create_epic(workspace, %{ref: ref} = info, tracker_type) do
+    Ash.create(Issue, %{
+      title: info.title,
+      description: info[:description] || "",
+      issue_type: :epic,
+      auto_close: true,
+      tracker_type: tracker_type,
+      tracker_ref: ref,
+      workspace_id: workspace.id
+    })
+  end
+
   # `"epic-<id>"` on a tracker-backed workspace is that tracker's own Epic
   # (Shortcut's namespace; story ids are bare, so the prefix can't collide).
+  # On GitHub the native parent is an ordinary issue, so its ref is the bare
+  # issue number; only the read-only `"milestone-<n>"` grouping stays local.
+  defp native_epic_ref?(:github, "milestone-" <> _), do: false
+  defp native_epic_ref?(:github, _ref), do: true
   defp native_epic_ref?(type, "epic-" <> _) when type not in [nil, :none], do: true
   defp native_epic_ref?(_type, _ref), do: false
 

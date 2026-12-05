@@ -407,6 +407,9 @@ defmodule Wardmast.MCP.TicketParityTest do
           {"GET", "/repos/ryanrborn/arbiter/issues/43/comments"} ->
             Req.Test.json(conn, [])
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/43/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"POST", _} ->
             conn |> Plug.Conn.put_status(201) |> Req.Test.json(%{})
         end

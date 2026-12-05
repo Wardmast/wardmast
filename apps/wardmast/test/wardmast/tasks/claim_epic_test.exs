@@ -158,4 +158,58 @@ defmodule Wardmast.Tasks.ClaimEpicTest do
       assert Enum.sort(Enum.map(kids, & &1.issue_id)) == Enum.sort([a.id, b.id])
     end
   end
+
+  describe "claim/3 mirrors tracker epics — GitHub native parent issue" do
+    test "mirrors the parent as a :github epic and a later claim of it reuses that ticket", %{
+      gh_ws: ws
+    } do
+      issue = fn n, title ->
+        %{
+          "number" => n,
+          "title" => title,
+          "body" => "b",
+          "state" => "open",
+          "labels" => [],
+          "assignees" => [%{"login" => @member}]
+        }
+      end
+
+      Req.Test.stub(Wardmast.Trackers.GitHub.HTTP, fn conn ->
+        case {conn.method, conn.request_path} do
+          {"GET", "/user"} ->
+            Req.Test.json(conn, %{"login" => @member})
+
+          {"GET", "/repos/o/r/issues/43/parent"} ->
+            Req.Test.json(conn, issue.(42, "Parent epic"))
+
+          {"GET", "/repos/o/r/issues/42/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{})
+
+          {"GET", "/repos/o/r/issues/43"} ->
+            Req.Test.json(conn, issue.(43, "Child"))
+
+          {"GET", "/repos/o/r/issues/42"} ->
+            Req.Test.json(conn, issue.(42, "Parent epic"))
+
+          {"GET", _} ->
+            Req.Test.json(conn, [])
+
+          _ ->
+            conn |> Plug.Conn.put_status(201) |> Req.Test.json(%{})
+        end
+      end)
+
+      assert {:ok, :created, child} = Claim.claim(ws, "43")
+      assert [epic] = epics(ws)
+      assert epic.tracker_type == :github
+      assert epic.tracker_ref == "42"
+      assert epic.title == "Parent epic"
+      assert %{children: [%{issue_id: id}]} = Dependencies.for_issue(epic.id)
+      assert id == child.id
+
+      assert {:ok, :existing, again} = Claim.claim(ws, "42")
+      assert again.id == epic.id
+      assert [_] = epics(ws)
+    end
+  end
 end

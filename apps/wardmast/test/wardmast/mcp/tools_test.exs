@@ -2525,6 +2525,9 @@ defmodule Wardmast.MCP.ToolsTest do
           {"GET", "/user"} ->
             Req.Test.json(conn, %{"login" => @gh_viewer})
 
+          {"GET", "/repos/ryanrborn/arbiter/issues/77/parent"} ->
+            conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"message" => "Not Found"})
+
           {"GET", "/repos/ryanrborn/arbiter/issues/77"} ->
             Req.Test.json(conn, %{
               "number" => 77,

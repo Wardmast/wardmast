@@ -58,6 +58,20 @@ defmodule Wardmast.Trackers.GitHub do
        the other statuses' labels — leaving any unrelated labels untouched.
     4. `PATCH`es the issue with the new `state` + `labels`.
 
+  ## Native epics (bd-4pvge3)
+
+    * `create/1` with `issue_type: :epic` sets GitHub's native `"type": "Epic"`
+      when the org/repo Issue Types include it (and always keeps the
+      `"type: epic"` label); a `:parent_ref` attaches the new issue as a
+      sub-issue using the integer `.id` from the create response.
+    * `link_parent/2` / `unlink_parent/2` call `POST .../issues/:parent/sub_issues`
+      / `DELETE .../sub_issue` with the child's integer `.id` (resolved by a GET).
+      A 403/404/422 (100-child or 8-level cap, old GHES) posts a
+      `"Parent epic: #N"` cross-link comment instead of failing.
+    * `epic_for/1` prefers `GET .../issues/:n/parent`, then the read-only
+      `"milestone-<n>"` grouping. `search_stories({:epic, n})` lists sub-issues
+      (or milestone issues for `"milestone-<n>"`).
+
   ## Tests
 
   Wired up to `Req.Test`: when
@@ -67,6 +81,8 @@ defmodule Wardmast.Trackers.GitHub do
   """
 
   @behaviour Wardmast.Trackers.Tracker
+
+  require Logger
 
   alias Wardmast.Http.Client
   alias Wardmast.Providers.Github, as: Provider
@@ -245,8 +261,9 @@ defmodule Wardmast.Trackers.GitHub do
          {:ok, title} <- fetch_title(attrs),
          {:ok, payload} <- build_create_payload(cfg, attrs, title) do
       case request(cfg, :post, "/repos/#{cfg.owner}/#{cfg.repo}/issues", json: payload) do
-        {:ok, %Req.Response{status: status, body: %{"number" => number}}}
+        {:ok, %Req.Response{status: status, body: %{"number" => number} = body}}
         when status in 200..299 and is_integer(number) ->
+          attach_new_issue(cfg, body, pluck(attrs, [:parent_ref, "parent_ref"]))
           {:ok, Integer.to_string(number)}
 
         {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
@@ -266,6 +283,28 @@ defmodule Wardmast.Trackers.GitHub do
       end
     end
   end
+
+  # Best-effort: a freshly created issue is attached under its epic using the
+  # integer `.id` already in the create response. A failure never fails the
+  # create (the local `:parent_of` edge and the mirrored issue both exist).
+  defp attach_new_issue(cfg, %{"id" => id, "number" => number}, parent_ref)
+       when is_integer(id) and is_binary(parent_ref) and parent_ref != "" do
+    if milestone_ref?(parent_ref) do
+      :ok
+    else
+      case add_sub_issue(cfg, to_string(number), id, parent_ref) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning(
+            "GitHub: could not attach ##{number} under epic ##{parent_ref}: #{inspect(reason)}"
+          )
+      end
+    end
+  end
+
+  defp attach_new_issue(_cfg, _body, _parent_ref), do: :ok
 
   defp fetch_title(%{title: title}) when is_binary(title) and title != "", do: {:ok, title}
   defp fetch_title(%{"title" => title}) when is_binary(title) and title != "", do: {:ok, title}
@@ -295,9 +334,44 @@ defmodule Wardmast.Trackers.GitHub do
       %{"title" => title}
       |> maybe_put("body", description)
       |> maybe_put_labels(cfg, status, priority, issue_type)
+      |> maybe_put_native_type(cfg, issue_type)
 
     {:ok, payload}
   end
+
+  # An epic is created with GitHub's native "Epic" Issue Type when the org/repo
+  # defines one (the `"type: epic"` label is kept either way). Creating issue
+  # types needs org admin, so we only *read* them and fall back to the label.
+  defp maybe_put_native_type(payload, cfg, issue_type) when issue_type in [:epic, "epic"] do
+    case epic_issue_type_name(cfg) do
+      name when is_binary(name) -> Map.put(payload, "type", name)
+      nil -> payload
+    end
+  end
+
+  defp maybe_put_native_type(payload, _cfg, _issue_type), do: payload
+
+  defp epic_issue_type_name(cfg) do
+    Enum.find_value(
+      ["/orgs/#{cfg.owner}/issue-types", "/repos/#{cfg.owner}/#{cfg.repo}/issue-types"],
+      fn path ->
+        case request(cfg, :get, path, []) do
+          {:ok, %Req.Response{status: status, body: types}}
+          when status in 200..299 and is_list(types) ->
+            Enum.find_value(types, &epic_type_name/1)
+
+          _ ->
+            nil
+        end
+      end
+    )
+  end
+
+  defp epic_type_name(%{"name" => name} = type) when is_binary(name) do
+    if String.downcase(name) == "epic" and Map.get(type, "is_enabled", true) != false, do: name
+  end
+
+  defp epic_type_name(_), do: nil
 
   defp pluck(map, keys) do
     Enum.find_value(keys, fn k ->
@@ -345,6 +419,155 @@ defmodule Wardmast.Trackers.GitHub do
       labels -> Map.put(payload, "labels", labels)
     end
   end
+
+  # ---- Tracker behaviour: native epics (Sub-issues) --------------------------
+
+  # Sub-issues need the child's internal integer `.id` (NOT its `number`), so
+  # `link_parent/2` / `unlink_parent/2` resolve it with a GET first. GitHub caps
+  # a parent at 100 sub-issues and 8 levels of nesting (422), and older GHES /
+  # missing permissions answer 403/404; those degrade to a cross-link comment on
+  # the child instead of failing the local edge.
+  @impl true
+  def link_parent(child_ref, parent_ref) when is_binary(child_ref) and is_binary(parent_ref) do
+    if milestone_ref?(parent_ref) do
+      {:error, :not_supported}
+    else
+      with {:ok, cfg} <- Config.resolve(),
+           {:ok, id} <- issue_db_id(cfg, child_ref) do
+        add_sub_issue(cfg, child_ref, id, parent_ref)
+      end
+    end
+  end
+
+  @impl true
+  def unlink_parent(child_ref, parent_ref) when is_binary(child_ref) and is_binary(parent_ref) do
+    if milestone_ref?(parent_ref) do
+      {:error, :not_supported}
+    else
+      with {:ok, cfg} <- Config.resolve(),
+           {:ok, id} <- issue_db_id(cfg, child_ref) do
+        remove_sub_issue(cfg, id, parent_ref)
+      end
+    end
+  end
+
+  defp milestone_ref?(ref), do: String.starts_with?(ref, "milestone-")
+
+  defp issue_db_id(cfg, ref) do
+    case cfg |> request(:get, issue_path(cfg, ref), []) |> handle_json() do
+      {:ok, %{"id" => id}} when is_integer(id) ->
+        {:ok, id}
+
+      {:ok, body} ->
+        {:error,
+         %Error{
+           kind: :validation_failed,
+           status: nil,
+           message: "GitHub issue ##{ref} response missing integer \"id\"",
+           raw: body
+         }}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp remove_sub_issue(cfg, id, parent_ref) do
+    path = issue_path(cfg, parent_ref) <> "/sub_issue"
+
+    case request(cfg, :delete, path, json: %{"sub_issue_id" => id}) do
+      {:ok, %Req.Response{status: status}} when status in 200..299 ->
+        :ok
+
+      # Not a sub-issue of that parent (any more): already detached.
+      {:ok, %Req.Response{status: status}} when status in [404, 422] ->
+        :ok
+
+      {:ok, %Req.Response{status: status, body: body}} ->
+        {:error, http_error(status, body)}
+
+      {:error, exception} ->
+        {:error, transport_error(exception)}
+    end
+  end
+
+  defp add_sub_issue(cfg, child_ref, id, parent_ref) do
+    path = issue_path(cfg, parent_ref) <> "/sub_issues"
+
+    case request(cfg, :post, path, json: %{"sub_issue_id" => id, "replace_parent" => true}) do
+      {:ok, %Req.Response{status: status}} when status in 200..299 ->
+        :ok
+
+      {:ok, %Req.Response{status: status, body: body} = resp} when status in [403, 404, 422] ->
+        case http_error(status, body, resp) do
+          %Error{kind: :rate_limited} = error -> {:error, error}
+          error -> cross_link_fallback(child_ref, parent_ref, error)
+        end
+
+      {:ok, %Req.Response{status: status, body: body} = resp} ->
+        {:error, http_error(status, body, resp)}
+
+      {:error, exception} ->
+        {:error, transport_error(exception)}
+    end
+  end
+
+  defp cross_link_fallback(child_ref, parent_ref, %Error{} = error) do
+    Logger.warning(
+      "GitHub: sub-issue link ##{child_ref} -> ##{parent_ref} refused " <>
+        "(#{error.status}: #{error.message}); posting a cross-link comment instead"
+    )
+
+    body = "Parent epic: ##{parent_ref}"
+
+    # Digit-boundary match: "Parent epic: #1" must not be satisfied by "#12".
+    existing = Regex.compile!("Parent epic: ##{Regex.escape(parent_ref)}(?!\\d)")
+
+    with {:ok, comments} <- list_comments(child_ref),
+         true <- Enum.any?(comments, &Regex.match?(existing, &1["body"] || "")) do
+      :ok
+    else
+      _ -> post_comment(child_ref, body)
+    end
+  end
+
+  @impl true
+  def search_stories({:epic, ref}) when is_binary(ref) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, issues} <- epic_children(cfg, ref) do
+      {:ok, Enum.map(issues, &summarize/1)}
+    end
+  end
+
+  def search_stories({:query, query}) when is_binary(query) do
+    with {:ok, cfg} <- Config.resolve() do
+      q = "#{query} repo:#{cfg.owner}/#{cfg.repo} is:issue"
+
+      case request(cfg, :get, "/search/issues", params: [q: q, per_page: 25]) do
+        {:ok, %Req.Response{status: status, body: %{"items" => items}}}
+        when status in 200..299 and is_list(items) ->
+          {:ok, items |> Enum.reject(&Map.has_key?(&1, "pull_request")) |> Enum.map(&summarize/1)}
+
+        {:ok, %Req.Response{status: status}} when status in 200..299 ->
+          {:ok, []}
+
+        {:ok, %Req.Response{status: status, body: body}} ->
+          {:error, http_error(status, body)}
+
+        {:error, exception} ->
+          {:error, transport_error(exception)}
+      end
+    end
+  end
+
+  defp epic_children(cfg, "milestone-" <> n) do
+    paginate(cfg, "/repos/#{cfg.owner}/#{cfg.repo}/issues",
+      params: [milestone: n, state: "all", per_page: 100]
+    )
+  end
+
+  defp epic_children(cfg, ref),
+    do: paginate(cfg, issue_path(cfg, ref) <> "/sub_issues", params: [per_page: 100])
 
   # ---- Tracker behaviour: claim callbacks ------------------------------------
 
@@ -452,18 +675,53 @@ defmodule Wardmast.Trackers.GitHub do
   # Parse "type: X" (written by GitHub.create/1 for round-trip stability) or a
   # bare conventional label name (GitHub's own default labels, e.g. "bug",
   # "enhancement"). Explicit "type: X" labels take priority over bare labels.
-  # A GitHub milestone is the closest native grouping on the issue payload;
-  # it carries its own title, so no extra API call is needed.
+  # The epic of a fetched issue: its native parent issue (Sub-issues,
+  # `GET .../issues/:n/parent`) first; else the issue's milestone, kept as a
+  # read-only grouping (`"milestone-<n>"`; it carries its own title, so no extra
+  # API call). A failed parent lookup degrades to the milestone read.
   @impl true
-  def epic_for(%{"milestone" => %{"number" => n, "title" => title} = ms})
-      when is_integer(n) and is_binary(title) do
-    {:ok, %{ref: "milestone-#{n}", title: title, description: ms["description"] || ""}}
+  def epic_for(issue_map) when is_map(issue_map) do
+    case native_parent(issue_map) do
+      {:ok, _} = epic -> epic
+      nil -> milestone_epic(issue_map)
+    end
   end
 
   def epic_for(_), do: nil
 
+  defp native_parent(%{"number" => number}) when is_integer(number) do
+    with {:ok, cfg} <- Config.resolve(),
+         {:ok, %{"number" => parent} = issue} when is_integer(parent) <-
+           cfg |> request(:get, issue_path(cfg, number) <> "/parent", []) |> handle_json() do
+      {:ok,
+       %{
+         ref: Integer.to_string(parent),
+         title: extract_title(issue),
+         description: extract_description(issue)
+       }}
+    else
+      _ -> nil
+    end
+  end
+
+  defp native_parent(_), do: nil
+
+  defp milestone_epic(%{"milestone" => %{"number" => n, "title" => title} = ms})
+       when is_integer(n) and is_binary(title) do
+    {:ok, %{ref: "milestone-#{n}", title: title, description: ms["description"] || ""}}
+  end
+
+  defp milestone_epic(_), do: nil
+
+  # A native Issue Type of "Epic" wins; anything else falls through to labels.
   @impl true
-  def extract_issue_type(issue_map) do
+  def extract_issue_type(%{"type" => %{"name" => name}} = issue_map) when is_binary(name) do
+    if String.downcase(name) == "epic", do: {:ok, :epic}, else: label_issue_type(issue_map)
+  end
+
+  def extract_issue_type(issue_map), do: label_issue_type(issue_map)
+
+  defp label_issue_type(issue_map) do
     names = label_names(issue_map)
 
     case Enum.find_value(names, &match_explicit_issue_type_label/1) do
