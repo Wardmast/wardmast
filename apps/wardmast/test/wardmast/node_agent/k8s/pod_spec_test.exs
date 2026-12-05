@@ -1237,6 +1237,77 @@ defmodule Wardmast.NodeAgent.K8s.PodSpecTest do
       end
     end
 
+    # bd-4cjf9b: a repo that declares `test_services: ["postgres:16", "minio"]` gets both as
+    # pinned native sidecars, the worker gets the env, and the pod's network posture is the
+    # one of a pod with no services: nothing here can open a new path out.
+    test "a repo's postgres + minio test services: pinned sidecars, worker env, no wider egress" do
+      alias Wardmast.Worker.TestServices
+
+      {:ok, terms} =
+        TestServices.terms_for(
+          %{config: %{"worker" => %{"test_services" => ["postgres:16", "minio"]}}},
+          "tonic"
+        )
+
+      services = [%{"preset" => "postgres", "version" => 16}, %{"preset" => "s3"}]
+      {:ok, resolved} = TestServices.resolve(terms)
+
+      env =
+        Map.new(
+          TestServices.worker_env(resolved) ++ [{"ARB_WORKER_BEAD_ID", "bd-1nfuq5"}],
+          fn {k, v} -> {k, v} end
+        )
+
+      config = %{service_image_allowlist: ["docker.io/pgsty/"]}
+      bare = build!(run_spec(%{"env" => env}), config)
+      pod = build!(run_spec(%{"services" => services, "env" => env}), config)
+
+      # Pinned images, as sidecars that outlive nothing: native (restartPolicy Always), probed.
+      assert container(pod, "svc-postgres")["image"] == "docker.io/library/postgres:16-alpine"
+      assert container(pod, "svc-s3")["image"] == "docker.io/pgsty/silo"
+
+      for name <- ["svc-postgres", "svc-s3"] do
+        svc = container(pod, name)
+        assert svc["restartPolicy"] == "Always"
+        assert svc["startupProbe"]["exec"]["command"] != []
+        assert svc["securityContext"]["allowPrivilegeEscalation"] == false
+        assert svc["securityContext"]["capabilities"] == %{"drop" => ["ALL"]}
+        # sized from services_resources, so the namespace's quota and LimitRange see them
+        assert svc["resources"]["requests"]["memory"]
+        assert svc["resources"]["limits"]["memory"]
+      end
+
+      # The worker reaches them on the pod's loopback, with the credentials injected as env.
+      worker_env = env_pairs(worker(pod))
+
+      assert {"DATABASE_URL", "postgres://postgres:postgres@127.0.0.1:5432/app_test"} in worker_env
+
+      assert {"S3_ENDPOINT", "http://127.0.0.1:9000"} in worker_env
+      assert {"AWS_ACCESS_KEY_ID", "minioadmin"} in worker_env
+      assert {"AWS_SECRET_ACCESS_KEY", "minioadmin"} in worker_env
+
+      # Egress is unchanged: same labels (so the same NetworkPolicy selects the pod), same pod
+      # network settings, no ports, nothing on the host's network, no service account token.
+      assert pod["metadata"]["labels"] == bare["metadata"]["labels"]
+
+      for key <- ~w(dnsPolicy dnsConfig automountServiceAccountToken enableServiceLinks hostUsers) do
+        assert pod["spec"][key] == bare["spec"][key]
+      end
+
+      assert Map.keys(pod["spec"]) -- Map.keys(bare["spec"]) == []
+      refute pod["spec"]["hostNetwork"]
+      refute pod["spec"]["hostPID"]
+      refute pod["spec"]["hostIPC"]
+      refute Enum.any?(all_containers(pod), &Map.has_key?(&1, "ports"))
+      refute Enum.any?(all_containers(pod), &Map.has_key?(&1, "hostPort"))
+
+      # the sidecars have no env that names an address outside the pod
+      for name <- ["svc-postgres", "svc-s3"],
+          {_k, v} <- env_pairs(container(pod, name)) do
+        refute v =~ ~r{https?://(?!127\.0\.0\.1)}
+      end
+    end
+
     test "services share the worker's pod: no ports, no hostPort, 127.0.0.1 in worker env" do
       pod = build!(run_spec(%{"services" => [%{"preset" => "postgres"}]}))
       refute Enum.any?(all_containers(pod), &Map.has_key?(&1, "ports"))
