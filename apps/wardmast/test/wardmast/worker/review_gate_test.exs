@@ -74,6 +74,11 @@ defmodule Wardmast.Worker.ReviewGateTest do
                                  )
   @hang Path.expand("../../fixtures/review_hang.sh", __DIR__)
   @auth_expired Path.expand("../../fixtures/review_auth_expired.sh", __DIR__)
+  @codex_timeout_then_approve Path.expand(
+                                "../../fixtures/review_codex_timeout_then_approve.sh",
+                                __DIR__
+                              )
+  @codex_timeout_always Path.expand("../../fixtures/review_codex_timeout_always.sh", __DIR__)
   @quota_exhausted Path.expand("../../fixtures/review_quota_exhausted.sh", __DIR__)
   @model_unavailable Path.expand("../../fixtures/review_model_unavailable.sh", __DIR__)
   @session_limit Path.expand("../../fixtures/review_session_limit.sh", __DIR__)
@@ -2430,6 +2435,95 @@ defmodule Wardmast.Worker.ReviewGateTest do
 
       refute Enum.any?(runs, &(&1.task_id == reprompt_id)),
              "did not expect a re-prompt run row for an auth-expiry crash"
+    end
+
+    # bd-aje0xn: a short network outage killed six Codex reviewers with "workspace
+    # routing discovery timed out". A timeout is transient, so the gate re-runs the
+    # pass once instead of parking the review `:reviewer_failed`.
+    test "a reviewer that dies on a transient network timeout is re-run once and then merges",
+         %{repo: repo, ws: ws} do
+      task = new_task(ws)
+      branch = "feature/rev-timeout-blip"
+      :ok = seed_feature_branch(repo, branch)
+
+      meta = %{
+        branch: branch,
+        repo_path: repo,
+        target_branch: "main",
+        merge_title: "Merge #{task.id}",
+        review_required: true,
+        worktree_path: repo,
+        review_command: [@codex_timeout_then_approve],
+        review_timeout_ms: 5_000
+      }
+
+      {:ok, pid} =
+        Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
+
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
+      :ok = Worker.advance(pid, :claude)
+      send(pid, {:__claude_session_done__, "arb done"})
+
+      wait_until(fn -> match?(%{state: :finished}, Worker.state(pid)) end, 8_000)
+
+      assert merge_commit_count(repo) == 1
+
+      refute Enum.any?(
+               Message.inbox("admiral", workspace_id: ws.id),
+               &(&1.directive_ref == task.id)
+             ),
+             "a transient blip the re-run recovered from must not escalate"
+    end
+
+    test "a reviewer that keeps timing out parks after the single transient re-run",
+         %{repo: repo, ws: ws} do
+      task = new_task(ws)
+      branch = "feature/rev-timeout-persistent"
+      :ok = seed_feature_branch(repo, branch)
+
+      meta = %{
+        branch: branch,
+        repo_path: repo,
+        target_branch: "main",
+        merge_title: "Merge #{task.id}",
+        review_required: true,
+        worktree_path: repo,
+        review_command: [@codex_timeout_always],
+        review_timeout_ms: 5_000
+      }
+
+      {:ok, pid} =
+        Worker.start(task_id: task.id, repo: "trib/repo", workspace_id: ws.id, meta: meta)
+
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
+      :ok = Worker.advance(pid, :claude)
+      send(pid, {:__claude_session_done__, "arb done"})
+
+      wait_until(
+        fn -> match?(%{state: :finished, outcome: :failed}, Worker.state(pid)) end,
+        8_000
+      )
+
+      assert merge_commit_count(repo) == 0
+      assert Worker.state(pid).meta.failure_reason == :review_gate_inconclusive
+
+      # The park names the real cause, not a schema-drift "harness bug".
+      escalation =
+        Message.inbox("admiral", workspace_id: ws.id)
+        |> Enum.find(&(&1.directive_ref == task.id))
+
+      assert escalation, "expected an escalation for the task"
+      refute escalation.body =~ "harness bug"
+
+      # Exactly one re-run: the original pass plus a single `#t<n>` retry run.
+      reviewer_id = ReviewGate.reviewer_task_id(task.id)
+
+      reviewer_runs =
+        Wardmast.Workers.Run
+        |> Ash.read!()
+        |> Enum.filter(&String.starts_with?(&1.task_id, reviewer_id))
+
+      assert Enum.count(reviewer_runs, &String.contains?(&1.task_id, "#t")) == 1
     end
 
     # bd-3hr6g2: a reviewer subprocess that dies because the account's own 5h
