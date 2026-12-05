@@ -4861,25 +4861,25 @@ defmodule Wardmast.Worker do
          %{category: :exited_without_done} = reason,
          session
        ) do
-    with true <- ticket_run?(state) do
-      case Wardmast.Tasks.Permissions.pending(%{id: state.task_id}) do
-        [_ | _] = pending ->
-          Wardmast.Worker.StopReason.awaiting_operator(pending)
-
-        _ ->
-          case Wardmast.Worker.ClaudeSession.permission_denials(session) do
-            [_ | _] = tools -> Wardmast.Worker.StopReason.awaiting_operator_denied(tools)
-            _ -> reason
-          end
-      end
-    else
-      _ -> reason
-    end
+    if ticket_run?(state),
+      do: operator_wait_reason(state, session) || reason,
+      else: reason
   rescue
     _ -> reason
   end
 
   defp refine_operator_wait(_state, reason, _session), do: reason
+
+  # nil when neither operator-wait signal is present.
+  defp operator_wait_reason(%State{} = state, session) do
+    with [] <- Wardmast.Tasks.Permissions.pending(%{id: state.task_id}),
+         [_ | _] = tools <- Wardmast.Worker.ClaudeSession.permission_denials(session) do
+      Wardmast.Worker.StopReason.awaiting_operator_denied(tools)
+    else
+      [_ | _] = pending -> Wardmast.Worker.StopReason.awaiting_operator(pending)
+      _ -> nil
+    end
+  end
 
   # bd-5uqs30: a run on a node that exits cleanly without `arb done` is the one stop
   # whose cause lives in its stream (a cluster canary lost the sentinel with the agent's
