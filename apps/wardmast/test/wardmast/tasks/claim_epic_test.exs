@@ -176,17 +176,26 @@ defmodule Wardmast.Tasks.ClaimEpicTest do
 
       Req.Test.stub(Wardmast.Trackers.GitHub.HTTP, fn conn ->
         case {conn.method, conn.request_path} do
-          {"GET", "/user"} -> Req.Test.json(conn, %{"login" => @member})
+          {"GET", "/user"} ->
+            Req.Test.json(conn, %{"login" => @member})
+
           {"GET", "/repos/o/r/issues/43/parent"} ->
             Req.Test.json(conn, issue.(42, "Parent epic"))
 
           {"GET", "/repos/o/r/issues/42/parent"} ->
             conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{})
 
-          {"GET", "/repos/o/r/issues/43"} -> Req.Test.json(conn, issue.(43, "Child"))
-          {"GET", "/repos/o/r/issues/42"} -> Req.Test.json(conn, issue.(42, "Parent epic"))
-          {"GET", _} -> Req.Test.json(conn, [])
-          _ -> conn |> Plug.Conn.put_status(201) |> Req.Test.json(%{})
+          {"GET", "/repos/o/r/issues/43"} ->
+            Req.Test.json(conn, issue.(43, "Child"))
+
+          {"GET", "/repos/o/r/issues/42"} ->
+            Req.Test.json(conn, issue.(42, "Parent epic"))
+
+          {"GET", _} ->
+            Req.Test.json(conn, [])
+
+          _ ->
+            conn |> Plug.Conn.put_status(201) |> Req.Test.json(%{})
         end
       end)
 
