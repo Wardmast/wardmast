@@ -130,9 +130,20 @@ defmodule Wardmast.Worker.NudgePlacementNonblockingTest do
     setup %{task: task, spawn_args: spawn_args} do
       pid = start_worker(task, %{})
 
-      caller =
-        Task.async(fn ->
-          GenServer.call(pid, {:__claude_session_open__, spawn_args, %{}}, :infinity)
+      # Unlinked and monitored, with the exit caught: a stop racing the call makes the
+      # call exit :normal along with the worker, which must not take the test down.
+      test_pid = self()
+
+      {caller, _ref} =
+        spawn_monitor(fn ->
+          result =
+            try do
+              GenServer.call(pid, {:__claude_session_open__, spawn_args, %{}}, :infinity)
+            catch
+              :exit, reason -> {:exit, reason}
+            end
+
+          send(test_pid, {:open_result, self(), result})
         end)
 
       assert_receive {:placing, placer, ^pid, placed_args}, 5_000
@@ -158,7 +169,7 @@ defmodule Wardmast.Worker.NudgePlacementNonblockingTest do
     } do
       assert placed_args.argv == ["claude", "--print", "original prompt"]
       send(placer, :go)
-      assert {:ok, @handle} = Task.await(caller, 5_000)
+      assert_receive {:open_result, ^caller, {:ok, @handle}}, 5_000
     end
   end
 end
