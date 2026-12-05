@@ -85,6 +85,16 @@ defmodule Wardmast.NodeAgent.K8s.ControllerConfigTest do
       end
     end
 
+    # bd-4cjf9b: the S3 test service's image (`docker.io/pgsty/silo`) is outside
+    # `docker.io/library/`, so a cluster can only run it when the operator lists its prefix.
+    test "service_image_allowlist is operator-settable, and a bare prefix is refused" do
+      assert {:ok, %{service_image_allowlist: ["docker.io/pgsty/"]}} =
+               ControllerConfig.parse(~s|service_image_allowlist: ["docker.io/pgsty/"]|)
+
+      assert {:error, {:bad_config, _}} =
+               ControllerConfig.parse(~s|service_image_allowlist: ["no-trailing-slash"]|)
+    end
+
     test "unknown nested keys are refused" do
       assert {:error, {:bad_config, _}} = ControllerConfig.parse("timeouts: {sched_s: 5}")
       assert {:error, {:bad_config, _}} = ControllerConfig.parse("worker: {privileged: true}")

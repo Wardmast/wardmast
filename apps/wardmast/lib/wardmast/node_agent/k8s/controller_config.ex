@@ -45,6 +45,7 @@ defmodule Wardmast.NodeAgent.K8s.ControllerConfig do
     "placement" => :placement,
     "image_pull_secrets" => :image_pull_secrets,
     "registries" => :registries,
+    "service_image_allowlist" => :service_image_allowlist,
     "timeouts" => :timeouts,
     "snapshot_interval_s" => :snapshot_interval_s,
     "event_feed" => :event_feed

@@ -273,7 +273,8 @@ defmodule Wardmast.Nodes.Placement do
           optional(:allowed_nodes) => [Allowlist.selector()] | nil,
           optional(:registry) => String.t() | nil,
           optional(:last_digest) => String.t() | nil,
-          optional(:agy_credential?) => boolean()
+          optional(:agy_credential?) => boolean(),
+          optional(:test_services) => [String.t()]
         }
   @type info :: %{
           required(:task_id) => String.t(),
@@ -612,7 +613,8 @@ defmodule Wardmast.Nodes.Placement do
 
   defp none(%{mode: :remote_only} = request, rows) do
     with nil <- registry_mismatch(request, rows),
-         nil <- provider_unavailable(request, rows) do
+         nil <- provider_unavailable(request, rows),
+         nil <- services_unavailable(request, rows) do
       none_allowlisted(request, rows)
     else
       hold -> {:error, {:no_node_capacity, hold}}
@@ -622,7 +624,8 @@ defmodule Wardmast.Nodes.Placement do
   # Under `prefer_remote` the run goes local; when an online node was passed over only because
   # its agent is older than this server, that is the reason, not "no node had a free slot".
   defp none(%{mode: mode} = request, rows) when mode in [:prefer_remote, :prefer_local] do
-    case outdated_skipped(rows) ++ provider_skipped(request, rows) do
+    case outdated_skipped(rows) ++
+           provider_skipped(request, rows) ++ services_skipped(request, rows) do
       [] -> {:ok, {:local, :no_node}}
       skipped -> {:ok, {:local, {:node_skipped, skipped}}}
     end
@@ -676,6 +679,66 @@ defmodule Wardmast.Nodes.Placement do
   end
 
   @doc """
+  bd-4cjf9b: can `row` run the test services the request's repo declares
+  (`worker.repos.<repo>.test_services`)? The agent advertises the presets it can start as
+  `caps.test_services` (`TestServices.presets/0`; a cluster only those whose image its
+  `service_image_allowlist` admits). A request that names no service fits every node; one
+  that names a `custom` definition fits none (a custom definition never crosses the wire);
+  a node that says nothing (an older agent) has none.
+  """
+  @spec test_services_ready?(map(), map()) :: boolean()
+  def test_services_ready?(row, request), do: missing_services(row, request) == []
+
+  defp missing_services(row, request) do
+    case Map.get(request, :test_services) do
+      [_ | _] = kinds -> kinds -- advertised_services(row)
+      _ -> []
+    end
+  end
+
+  defp advertised_services(row) do
+    case get_in(Map.get(row, :caps) || %{}, ["test_services"]) do
+      list when is_list(list) -> list
+      _ -> []
+    end
+  end
+
+  # The online, healthy nodes passed over only because they cannot run the repo's test services.
+  defp services_skipped(request, rows) do
+    for row <- rows,
+        row.state == :online,
+        row.health == :ready,
+        missing = missing_services(row, request),
+        missing != [] do
+      %{name: Map.get(row, :name) || row.id, test_services: missing}
+    end
+  end
+
+  # A `remote_only` run whose repo declares test services, with no online node that can run
+  # them: the hold names each node and what it lacks.
+  defp services_unavailable(request, rows) do
+    skipped = services_skipped(request, rows)
+
+    if skipped != [] and
+         not Enum.any?(rows, &(&1.state == :online and missing_services(&1, request) == [])) do
+      %{
+        task_id: request.task_id,
+        node: nil,
+        mode: :remote_only,
+        reason: :test_services_unavailable,
+        test_services: Map.get(request, :test_services),
+        skipped: skipped,
+        nodes_known: length(rows),
+        message:
+          "held — #{skipped_phrase(skipped)}: #{request.task_id}'s repo declares test services " <>
+            "(worker.repos.<repo>.test_services) and worker.placement is remote_only. A node takes " <>
+            "them once its agent advertises `caps.test_services` (a cluster also needs its " <>
+            "`service_image_allowlist` to admit the S3 image); run it under prefer_remote to use the primary."
+      }
+    end
+  end
+
+  @doc """
   The one-line account of nodes skipped, for the run's placement record, the board and the
   hold phrase: `remote skipped: my-cluster outdated (0.2.88 < 0.2.90)`, or, for a node that
   cannot run the run's provider, `remote skipped: agy not available on my-cluster (no credential)`.
@@ -687,6 +750,9 @@ defmodule Wardmast.Nodes.Placement do
 
   defp skipped_entry(%{provider: "gemini", name: name, missing: missing}),
     do: "agy not available on #{name} (#{missing_phrase(missing)})"
+
+  defp skipped_entry(%{test_services: kinds, name: name}),
+    do: "test services (#{Enum.join(kinds, ", ")}) not supported on #{name}"
 
   defp skipped_entry(s),
     do: "#{s.name} outdated (#{s.version || "?"} < #{s.server_version || "?"})"
@@ -800,7 +866,8 @@ defmodule Wardmast.Nodes.Placement do
       pin_allows?(Map.get(row, :workspace_ids, []), Map.get(request, :workspace_id)) and
       labels_match?(Map.get(row, :labels, []), Map.get(request, :labels, [])) and
       registry_usable?(row, Map.get(request, :registry)) and
-      credential_synced?(row, Map.get(request, :provider))
+      credential_synced?(row, Map.get(request, :provider)) and
+      test_services_ready?(row, request)
   end
 
   @doc """
