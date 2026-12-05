@@ -1384,12 +1384,12 @@ defmodule Wardmast.Trackers.Gitlab do
       }
       |> maybe_put_description_widget(description)
 
-    with {:ok, %{"workItem" => %{"id" => _, "iid" => _} = wi}} <-
-           cfg
-           |> graphql(work_item_create_mutation(), %{"input" => input})
-           |> extract_graphql_mutation("workItemCreate") do
-      {:ok, wi}
-    else
+    case cfg
+         |> graphql(work_item_create_mutation(), %{"input" => input})
+         |> extract_graphql_mutation("workItemCreate") do
+      {:ok, %{"workItem" => %{"id" => _, "iid" => _} = wi}} ->
+        {:ok, wi}
+
       {:ok, other} ->
         {:error,
          %Error{
@@ -1810,18 +1810,22 @@ defmodule Wardmast.Trackers.Gitlab do
   defp search_bare_epic_children(cfg, epic_ref) do
     with {:ok, iid} <- integer_ref_or_not_supported(epic_ref) do
       if cfg.epic_mode != :issue_links and is_binary(cfg.group_id) and cfg.group_id != "" do
-        case search_work_item_children(cfg, cfg.group_id, iid) do
-          {:ok, _} = ok ->
-            ok
-
-          {:error, reason} ->
-            if fallback_worthy_error?(reason) or match?(%Error{kind: :not_found}, reason),
-              do: search_linked_issue_children(cfg, iid),
-              else: {:error, reason}
-        end
+        search_work_item_or_linked_children(cfg, iid)
       else
         search_linked_issue_children(cfg, iid)
       end
+    end
+  end
+
+  defp search_work_item_or_linked_children(cfg, iid) do
+    case search_work_item_children(cfg, cfg.group_id, iid) do
+      {:ok, _} = ok ->
+        ok
+
+      {:error, reason} ->
+        if fallback_worthy_error?(reason) or match?(%Error{kind: :not_found}, reason),
+          do: search_linked_issue_children(cfg, iid),
+          else: {:error, reason}
     end
   end
 
