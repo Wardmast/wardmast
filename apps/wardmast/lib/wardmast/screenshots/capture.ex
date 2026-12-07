@@ -240,7 +240,7 @@ defmodule Wardmast.Screenshots.Capture do
             {:skip, :deps_changed, reason}
 
           {:error, message} ->
-            {:error, Failure.new(:deps_failed, detail_text(message))}
+            {:error, deps_failure(st, input, message)}
         end
     end
   end
@@ -252,6 +252,11 @@ defmodule Wardmast.Screenshots.Capture do
   end
 
   defp path_warning(%{path_warning: warning}, _input), do: warning
+
+  defp deps_failure(st, input, message) do
+    msg = join_notes(detail_text(message), path_warning(st, input))
+    Failure.new(:deps_failed, msg)
+  end
 
   defp mix_cache(%{input: %{config: %Config{deps: %{"mix" => true}}}} = st) do
     deps_input = deps_input(st)
@@ -267,7 +272,7 @@ defmodule Wardmast.Screenshots.Capture do
         {:skip, :deps_changed, reason}
 
       {:error, message} ->
-        {:error, Failure.new(:deps_failed, detail_text(message))}
+        {:error, deps_failure(st, deps_input, message)}
     end
   end
 
@@ -661,13 +666,19 @@ defmodule Wardmast.Screenshots.Capture do
           :ok
 
         {:error, detail} ->
+          log = server_log(st, spec, target)
+
           {:error,
            Failure.new(
              :app_not_ready,
-             "the app is not ready at the #{describe_role(spec.role)}, before its first shot: #{detail_text(detail)}",
+             append_reason(
+               "the app is not ready at the #{describe_role(spec.role)}, before its first shot: #{detail_text(detail)}",
+               nil,
+               log
+             ),
              role: spec.role,
              detail: detail_text(detail),
-             server_log: server_log(st, spec, target)
+             server_log: log
            )}
       end
     else
@@ -685,33 +696,106 @@ defmodule Wardmast.Screenshots.Capture do
 
     if transport_failure?(reason) do
       probe = host_probe(st, spec, target, failing_path(reason, path))
-      String.trim("#{log}\n--- host probe ---\n#{String.replace_invalid(probe)}")
+      probe_clean = String.replace_invalid(probe)
+      {String.trim("#{log}\n--- host probe ---\n#{probe_clean}"), probe_clean, log}
     else
+      {log, nil, log}
+    end
+  end
+
+  # The side's first goto died at the connection level and the host probe finds the socket closed or
+  # the app process gone: the server the ready probe saw is gone, so this is an unstable boot, not
+  # a browser problem. Every transport failure also appends the host probe and concise server log
+  # error into `failure.message` so tickets and CaptureRecords never show bare `ERR_EMPTY_RESPONSE`.
+  @unstable_probe_regex ~r/(socket closed|connection (?:is )?closed|econnrefused|connection refused|app process exited|app process is gone)/i
+
+  defp transport_failure_result(failure, _reason, _role, _first?, nil, _raw_log), do: failure
+
+  defp transport_failure_result(failure, reason, role, true, probe, raw_log) do
+    case transport_failure?(reason) && Regex.run(@unstable_probe_regex, probe) do
+      [matched | _] ->
+        Failure.new(
+          :boot_failed,
+          append_reason(
+            "the app was reachable at the #{describe_role(role)} during boot but its server was gone " <>
+              "before the first page load (#{String.downcase(matched)}): an unstable server; a setup or seed step " <>
+              "may be briefly binding the port. Browser: #{failure.message}",
+            probe,
+            raw_log
+          ),
+          role: role,
+          shot: failure.shot,
+          detail: %{phase: :unstable, output: failure.server_log || failure.detail},
+          server_log: failure.server_log
+        )
+
+      _ ->
+        %{failure | message: append_reason(failure.message, probe, raw_log)}
+    end
+  end
+
+  defp transport_failure_result(failure, _reason, _role, _first?, probe, raw_log),
+    do: %{failure | message: append_reason(failure.message, probe, raw_log)}
+
+  defp append_reason(message, probe, raw_log) do
+    extra =
+      [probe_snippet(probe), server_log_snippet(raw_log)]
+      |> Enum.reject(&(&1 in [nil, ""]))
+
+    case extra do
+      [] -> message
+      parts -> message <> "; " <> Enum.join(parts, "; ")
+    end
+  end
+
+  defp probe_snippet(nil), do: nil
+
+  defp probe_snippet(probe) do
+    trimmed = String.trim(probe)
+
+    cond do
+      trimmed == "" ->
+        nil
+
+      String.length(trimmed) <= 280 ->
+        trimmed
+
+      true ->
+        case String.split(trimmed, ": ", parts: 2) do
+          [prefix, rest] when byte_size(rest) <= 200 ->
+            String.slice(prefix, 0, 75) <> "...: " <> rest
+
+          _ ->
+            String.slice(trimmed, 0, 280)
+        end
+    end
+  end
+
+  defp server_log_snippet(nil), do: nil
+
+  defp server_log_snippet(log) when is_binary(log) do
+    lines =
       log
-    end
-  end
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
 
-  # The side's first goto died at the connection level and the host probe finds the socket closed: the
-  # server the ready probe saw is gone, so this is an unstable boot, not a browser problem.
-  defp unstable_server(%{server_log: log} = failure, reason, role, true) when is_binary(log) do
-    if transport_failure?(reason) and
-         log =~ ~r/--- host probe ---.*(socket closed|econnrefused|connection refused)/is do
-      Failure.new(
-        :boot_failed,
-        "the app was reachable at the #{describe_role(role)} during boot but its server was gone " <>
-          "before the first page load (socket closed): an unstable server; a setup or seed step " <>
-          "may be briefly binding the port. Browser: #{failure.message}",
-        role: role,
-        shot: failure.shot,
-        detail: %{phase: :unstable, output: failure.detail},
-        server_log: log
+    line =
+      lines
+      |> Enum.filter(
+        &(&1 =~
+            ~r/\*\* \(|\(EXIT\)|\berror\b|\bfailed\b|eaddrinuse|econnrefused|connection refused|exited with status/i)
       )
-    else
-      failure
-    end
-  end
+      |> List.last()
+      |> case do
+        nil -> List.last(lines)
+        match -> match
+      end
 
-  defp unstable_server(failure, _reason, _role, _first?), do: failure
+    if is_binary(line) and line != "",
+      do: "server output: " <> String.slice(line, 0, 200),
+      else: nil
+  end
 
   defp host_probe(st, spec, target, probe_path) do
     if Code.ensure_loaded?(st.booter) and function_exported?(st.booter, :diagnose, 3) do
@@ -830,8 +914,17 @@ defmodule Wardmast.Screenshots.Capture do
 
       reason ->
         failure = shot_failure(reason, role, entry, path)
-        log = failure_log(st, spec, target, reason, path)
-        {:error, unstable_server(%{failure | server_log: log}, reason, role, first?)}
+        {log, probe, raw_log} = failure_log(st, spec, target, reason, path)
+
+        {:error,
+         transport_failure_result(
+           %{failure | server_log: log},
+           reason,
+           role,
+           first?,
+           probe,
+           raw_log
+         )}
     end
   end
 

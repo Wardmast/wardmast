@@ -248,7 +248,7 @@ defmodule Wardmast.Screenshots.Capture.NpmCache do
   defp fingerprint_error(detail) do
     "could not run node in the capture sandbox to key the npm cache: #{tail(detail)} (a " <>
       "toolchain outside the system directories must be listed in screenshots.sandbox." <>
-      "readonly_paths)"
+      "readonly_paths and on screenshots.env.PATH)"
   end
 
   defp readonly_paths(input), do: Map.get(input, :readonly_paths, [])
