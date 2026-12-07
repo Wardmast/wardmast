@@ -22,7 +22,7 @@ defmodule WardmastCli.Cmd.Doctor.SandboxKeyTest do
     assert result.detail =~ "`sandbox.backend: auto` is ignored"
     assert result.detail =~ "effective backend bwrap"
     assert result.detail =~ "from `agent.security.sandbox.backend`"
-    assert result.hint =~ "arb config set agent.security.sandbox.backend"
+    assert result.hint =~ "ward config set agent.security.sandbox.backend"
     assert result.hint =~ "ward server restart"
   end
 
