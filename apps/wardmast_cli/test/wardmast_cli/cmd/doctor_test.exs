@@ -3180,7 +3180,7 @@ defmodule WardmastCli.Cmd.DoctorTest do
       assert detail =~ "53 of 59"
       assert detail =~ "7 days"
       assert detail =~ "fails open"
-      assert hint =~ "arb worker show"
+      assert hint =~ "ward worker show"
     end
 
     test "no pre-push line when every checked run was checked, or none ran (bd-1yxerr)" do

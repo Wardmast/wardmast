@@ -24,7 +24,7 @@ defmodule WardmastCli.Cmd.Doctor.DataHome do
   alias WardmastCli.Cmd.ReleaseDeploy.ReleaseFiles
 
   @name "data home"
-  @fix "Re-run `arb install service` from the shell whose WARDMAST_DATA_HOME you want, then `arb restart`."
+  @fix "Re-run `ward install service` from the shell whose WARDMAST_DATA_HOME you want, then `ward restart`."
 
   @spec check(keyword()) :: Result.t()
   def check(opts \\ []) do
@@ -82,7 +82,7 @@ defmodule WardmastCli.Cmd.Doctor.DataHome do
 
   defp pin_warnings(:legacy),
     do: [
-      "the installed service pins no WARDMAST_DATA_HOME (legacy install); re-run `arb install service`"
+      "the installed service pins no WARDMAST_DATA_HOME (legacy install); re-run `ward install service`"
     ]
 
   defp pin_warnings(_), do: []
