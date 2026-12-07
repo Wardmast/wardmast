@@ -892,7 +892,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpecTest do
         refute m["subPath"] == "claude-config", c["name"]
 
         if String.starts_with?(m["mountPath"], codex_home() <> "/"),
-          do: assert(m["mountPath"] == codex_home() <> "/sessions")
+          do: assert(m["mountPath"] in [codex_home() <> "/sessions", codex_home() <> "/state"])
       end
     end
 
@@ -957,6 +957,21 @@ defmodule Wardmast.NodeAgent.K8s.PodSpecTest do
 
       names = fn pod -> Enum.map(pod["spec"]["volumes"], & &1["name"]) end
       assert names.(codex) -- names.(plain) == ["config-home"]
+    end
+
+    test "Codex's SQLite state (CODEX_SQLITE_HOME) is on disk-backed work, not the 8Mi memory home (bd-4roarn)" do
+      pod = build!(codex_spec())
+      state = codex_home() <> "/state"
+
+      assert {"CODEX_SQLITE_HOME", state} in env_pairs(worker(pod))
+
+      assert mount_at(pod, state) == %{
+               "name" => "work",
+               "mountPath" => state,
+               "subPath" => "claude-config/state"
+             }
+
+      assert mount_at(pod, state, "snapshotter")["readOnly"] == true
     end
 
     test "the memory-backed volumes of a Codex pod are `run` and `config-home`" do
