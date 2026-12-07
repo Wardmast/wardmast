@@ -707,28 +707,30 @@ defmodule Wardmast.Screenshots.Capture do
   # the app process gone: the server the ready probe saw is gone, so this is an unstable boot, not
   # a browser problem. Every transport failure also appends the host probe and concise server log
   # error into `failure.message` so tickets and CaptureRecords never show bare `ERR_EMPTY_RESPONSE`.
+  @unstable_probe_regex ~r/(socket closed|connection (?:is )?closed|econnrefused|connection refused|app process exited|app process is gone)/i
+
   defp transport_failure_result(failure, _reason, _role, _first?, nil, _raw_log), do: failure
 
   defp transport_failure_result(failure, reason, role, true, probe, raw_log) do
-    if transport_failure?(reason) and
-         probe =~
-           ~r/(socket closed|connection (?:is )?closed|econnrefused|connection refused|app process exited|app process is gone)/i do
-      Failure.new(
-        :boot_failed,
-        append_reason(
-          "the app was reachable at the #{describe_role(role)} during boot but its server was gone " <>
-            "before the first page load (socket closed): an unstable server; a setup or seed step " <>
-            "may be briefly binding the port. Browser: #{failure.message}",
-          probe,
-          raw_log
-        ),
-        role: role,
-        shot: failure.shot,
-        detail: %{phase: :unstable, output: failure.server_log || failure.detail},
-        server_log: failure.server_log
-      )
-    else
-      %{failure | message: append_reason(failure.message, probe, raw_log)}
+    case transport_failure?(reason) && Regex.run(@unstable_probe_regex, probe) do
+      [matched | _] ->
+        Failure.new(
+          :boot_failed,
+          append_reason(
+            "the app was reachable at the #{describe_role(role)} during boot but its server was gone " <>
+              "before the first page load (#{String.downcase(matched)}): an unstable server; a setup or seed step " <>
+              "may be briefly binding the port. Browser: #{failure.message}",
+            probe,
+            raw_log
+          ),
+          role: role,
+          shot: failure.shot,
+          detail: %{phase: :unstable, output: failure.server_log || failure.detail},
+          server_log: failure.server_log
+        )
+
+      _ ->
+        %{failure | message: append_reason(failure.message, probe, raw_log)}
     end
   end
 

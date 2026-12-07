@@ -529,6 +529,8 @@ defmodule Wardmast.Screenshots.CaptureTest do
 
       assert {:error, failure} = run(dir, plan, ctx)
       assert failure.code == :boot_failed
+      assert failure.message =~ "(connection refused)"
+      refute failure.message =~ "(socket closed)"
       assert failure.message =~ "connection refused"
       assert failure.message =~ "app process exited with status 1"
       assert failure.message =~ "endpoint crashed"
@@ -555,6 +557,7 @@ defmodule Wardmast.Screenshots.CaptureTest do
 
       assert {:error, failure} = run(dir, plan, ctx)
       assert failure.code == :boot_failed
+      assert failure.message =~ "(connection is closed)"
       assert failure.message =~ "the connection is closed"
       assert failure.message =~ "app process exited with status 1"
     end

@@ -504,26 +504,36 @@ defmodule Wardmast.Screenshots.Capture.Shooter.CdpTest do
   end
 
   describe "runner.mjs navigation with mock playwright-core" do
+    @node_missing if(is_nil(System.find_executable("node")),
+                    do: "node not installed",
+                    else: false
+                  )
+    @describetag skip:
+                   if(System.get_env("ARB_REQUIRE_CDP") == "1" or System.get_env("CI") == "true",
+                     do: false,
+                     else: @node_missing
+                   )
+
     setup %{tmp_dir: dir} do
       if is_nil(System.find_executable("node")) do
-        {:ok, skip: true}
-      else
-        tools = Path.join(dir, "mock-tools")
-        pw_dir = Path.join([tools, "node_modules", "playwright-core"])
-        File.mkdir_p!(pw_dir)
-
-        File.cp!(
-          Application.app_dir(:wardmast, "priv/capture/runner.mjs"),
-          Path.join(tools, "runner.mjs")
-        )
-
-        File.write!(
-          Path.join(pw_dir, "package.json"),
-          ~s({"name":"playwright-core","type":"module","main":"index.mjs"})
-        )
-
-        {:ok, tools: tools, pw_index: Path.join(pw_dir, "index.mjs")}
+        raise "node is required on PATH when ARB_REQUIRE_CDP=1 or CI=true"
       end
+
+      tools = Path.join(dir, "mock-tools")
+      pw_dir = Path.join([tools, "node_modules", "playwright-core"])
+      File.mkdir_p!(pw_dir)
+
+      File.cp!(
+        Application.app_dir(:wardmast, "priv/capture/runner.mjs"),
+        Path.join(tools, "runner.mjs")
+      )
+
+      File.write!(
+        Path.join(pw_dir, "package.json"),
+        ~s({"name":"playwright-core","type":"module","main":"index.mjs"})
+      )
+
+      {:ok, tools: tools, pw_index: Path.join(pw_dir, "index.mjs")}
     end
 
     defp write_mock_pw!(pw_index, routes_js) do
@@ -579,7 +589,6 @@ defmodule Wardmast.Screenshots.Capture.Shooter.CdpTest do
       """)
     end
 
-    @tag skip: if(is_nil(System.find_executable("node")), do: "node not installed", else: false)
     test "post_login_path redirecting to a 404 spec.path leaves the 404 to the shot as :http_status",
          %{tmp_dir: dir, tools: tools, pw_index: pw_index} do
       write_mock_pw!(pw_index, """
@@ -611,7 +620,6 @@ defmodule Wardmast.Screenshots.Capture.Shooter.CdpTest do
       assert {:error, {:http_status, 404}} = Cdp.shoot(spec)
     end
 
-    @tag skip: if(is_nil(System.find_executable("node")), do: "node not installed", else: false)
     test "post_login_path itself answering 404 still fails login", %{
       tmp_dir: dir,
       tools: tools,
@@ -641,7 +649,6 @@ defmodule Wardmast.Screenshots.Capture.Shooter.CdpTest do
       assert msg =~ "answered 404"
     end
 
-    @tag skip: if(is_nil(System.find_executable("node")), do: "node not installed", else: false)
     test "fixture marker transport failure surfaces as a :shot error instead of fixture_marker_mismatch",
          %{tmp_dir: dir, tools: tools, pw_index: pw_index} do
       write_mock_pw!(pw_index, """
@@ -669,7 +676,6 @@ defmodule Wardmast.Screenshots.Capture.Shooter.CdpTest do
       assert msg =~ "/patients"
     end
 
-    @tag skip: if(is_nil(System.find_executable("node")), do: "node not installed", else: false)
     test "login submit landing on chrome-error://chromewebdata/ fails instead of matching path_not",
          %{tmp_dir: dir, tools: tools, pw_index: pw_index} do
       write_mock_pw!(pw_index, """
