@@ -146,23 +146,40 @@ defmodule Wardmast.Screenshots.Capture.Booter.Command do
   def log_tail(_spec, _handle), do: nil
 
   @impl true
-  def diagnose(_spec, %{base_url: base, reach: reach}, path) when is_binary(path) do
+  def diagnose(_spec, %{base_url: base, reach: reach} = handle, path) when is_binary(path) do
     url = String.trim_trailing(base, "/") <> path
 
     opts =
       [retry: false, redirect: false, receive_timeout: 3_000, request_timeout: 5_000] ++
         [into: &status_only/2] ++ reach
 
-    case Req.get(url, opts) do
-      {:ok, resp} ->
-        "host probe GET #{path} straight to the app (through the sandbox relay): status #{resp.status}"
+    probe =
+      case Req.get(url, opts) do
+        {:ok, resp} ->
+          "host probe GET #{path} straight to the app (through the sandbox relay): status #{resp.status}"
 
-      {:error, exception} ->
-        "host probe GET #{path} straight to the app (through the sandbox relay): #{Exception.message(exception)}"
+        {:error, exception} ->
+          "host probe GET #{path} straight to the app (through the sandbox relay): #{Exception.message(exception)}"
+      end
+
+    case process_state_line(Map.get(handle, :process)) do
+      nil -> probe
+      proc_line -> "#{probe}; #{proc_line}"
     end
   end
 
   def diagnose(_spec, _handle, _path), do: nil
+
+  defp process_state_line(pid) when is_pid(pid) do
+    case AppProcess.status(pid) do
+      {:running, _tail} -> "app process is running"
+      {{:exited, code}, _tail} -> "app process exited with status #{code}"
+    end
+  catch
+    :exit, _ -> "app process is gone"
+  end
+
+  defp process_state_line(_), do: nil
 
   @impl true
   def stop(_spec, %{process: process} = handle) do

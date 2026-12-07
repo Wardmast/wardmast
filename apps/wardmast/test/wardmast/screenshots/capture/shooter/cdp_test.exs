@@ -503,6 +503,173 @@ defmodule Wardmast.Screenshots.Capture.Shooter.CdpTest do
     end
   end
 
+  describe "runner.mjs navigation with mock playwright-core" do
+    setup %{tmp_dir: dir} do
+      if is_nil(System.find_executable("node")) do
+        {:ok, skip: true}
+      else
+        tools = Path.join(dir, "mock-tools")
+        pw_dir = Path.join([tools, "node_modules", "playwright-core"])
+        File.mkdir_p!(pw_dir)
+
+        File.cp!(
+          Application.app_dir(:wardmast, "priv/capture/runner.mjs"),
+          Path.join(tools, "runner.mjs")
+        )
+
+        File.write!(
+          Path.join(pw_dir, "package.json"),
+          ~s({"name":"playwright-core","type":"module","main":"index.mjs"})
+        )
+
+        {:ok, tools: tools, pw_index: Path.join(pw_dir, "index.mjs")}
+      end
+    end
+
+    defp write_mock_pw!(pw_index, routes_js) do
+      File.write!(pw_index, """
+      export const chromium = {
+        async launch() {
+          let currentUrl = "about:blank";
+          const routeMap = #{routes_js};
+          const locator = () => ({
+            async fill() {},
+            async click() { currentUrl = routeMap.__afterSubmit || currentUrl; },
+            async waitFor() {},
+            async screenshot() {}
+          });
+          const page = {
+            setDefaultNavigationTimeout() {},
+            url() { return currentUrl; },
+            async $(sel) { return null; },
+            locator,
+            async waitForSelector() {},
+            async waitForURL(pred) { if (!pred(new URL(currentUrl))) throw new Error("timeout"); },
+            async waitForLoadState() {},
+            async waitForFunction() {},
+            async evaluate(fn) {
+              const fnStr = fn.toString();
+              if (fnStr.includes("innerText")) return ["mock body"];
+              return undefined;
+            },
+            async screenshot() {},
+            context() { return { async cookies() { return [{ name: "_s", value: "v" }]; } }; },
+            async goto(url) {
+              const u = new URL(url);
+              const key = u.pathname + u.search;
+              const spec = routeMap[key] || routeMap[u.pathname] || { status: 200 };
+              if (spec.throw) throw new Error(spec.throw + " at " + url);
+              currentUrl = spec.finalUrl ? new URL(spec.finalUrl, u.origin).toString() : u.toString();
+              return { status: () => spec.status ?? 200 };
+            }
+          };
+          return {
+            async newContext() {
+              return {
+                async route() {},
+                async addInitScript() {},
+                clock: { async setFixedTime() {} },
+                async newPage() { return page; }
+              };
+            },
+            async close() {}
+          };
+        }
+      };
+      """)
+    end
+
+    @tag skip: if(is_nil(System.find_executable("node")), do: "node not installed", else: false)
+    test "post_login_path redirecting to a 404 spec.path leaves the 404 to the shot as :http_status",
+         %{tmp_dir: dir, tools: tools, pw_index: pw_index} do
+      write_mock_pw!(pw_index, """
+      {
+        "__afterSubmit": "http://127.0.0.1:41234/pick-tenant",
+        "/switch-tenant/t1?return_to=%2Fnew-route": { "finalUrl": "/new-route", "status": 404 },
+        "/patients": { "status": 200 },
+        "/new-route": { "status": 404 }
+      }
+      """)
+
+      login = Map.put(@login, "post_login_path", "/switch-tenant/t1?return_to={{return_to}}")
+
+      config =
+        struct!(Config,
+          login: login,
+          fixture_check: %{"marker" => %{"path" => "/patients", "contains" => "Jordan"}}
+        )
+
+      spec =
+        shot(dir, %{
+          base_url: "http://127.0.0.1:41234",
+          path: "/new-route",
+          entry: entry(%{path: "/new-route"}),
+          config: config,
+          ctx: %{capture_dir: tools, chrome: "/bin/sh"}
+        })
+
+      assert {:error, {:http_status, 404}} = Cdp.shoot(spec)
+    end
+
+    @tag skip: if(is_nil(System.find_executable("node")), do: "node not installed", else: false)
+    test "post_login_path itself answering 404 still fails login", %{
+      tmp_dir: dir,
+      tools: tools,
+      pw_index: pw_index
+    } do
+      write_mock_pw!(pw_index, """
+      {
+        "__afterSubmit": "http://127.0.0.1:41234/pick-tenant",
+        "/switch-tenant/t1?return_to=%2Fhome": { "status": 404 }
+      }
+      """)
+
+      login = Map.put(@login, "post_login_path", "/switch-tenant/t1?return_to={{return_to}}")
+      config = struct!(Config, login: login)
+
+      spec =
+        shot(dir, %{
+          base_url: "http://127.0.0.1:41234",
+          path: "/home",
+          entry: entry(%{path: "/home"}),
+          config: config,
+          ctx: %{capture_dir: tools, chrome: "/bin/sh"}
+        })
+
+      assert {:error, {:shot, msg}} = Cdp.shoot(spec)
+      assert msg =~ "login.post_login_path"
+      assert msg =~ "answered 404"
+    end
+
+    @tag skip: if(is_nil(System.find_executable("node")), do: "node not installed", else: false)
+    test "fixture marker transport failure surfaces as a :shot error instead of fixture_marker_mismatch",
+         %{tmp_dir: dir, tools: tools, pw_index: pw_index} do
+      write_mock_pw!(pw_index, """
+      {
+        "__afterSubmit": "http://127.0.0.1:41234/home",
+        "/patients": { "throw": "page.goto: net::ERR_EMPTY_RESPONSE" }
+      }
+      """)
+
+      config =
+        struct!(Config,
+          login: @login,
+          fixture_check: %{"marker" => %{"path" => "/patients", "contains" => "Jordan"}}
+        )
+
+      spec =
+        shot(dir, %{
+          base_url: "http://127.0.0.1:41234",
+          config: config,
+          ctx: %{capture_dir: tools, chrome: "/bin/sh"}
+        })
+
+      assert {:error, {:shot, msg}} = Cdp.shoot(spec)
+      assert msg =~ "net::ERR_EMPTY_RESPONSE"
+      assert msg =~ "/patients"
+    end
+  end
+
   describe "the real runner against the fixture app" do
     @availability Cdp.available(%{})
     @missing if(@availability == :ok, do: nil, else: elem(@availability, 1))

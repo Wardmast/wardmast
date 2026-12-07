@@ -49,6 +49,42 @@ defmodule Wardmast.Screenshots.Capture.Booter.CommandReadyTest do
     assert :ok = Command.ready(%{}, h)
   end
 
+  describe "diagnose/3" do
+    test "reports an exited app process status alongside the host probe" do
+      {:ok, probe} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(probe)
+      :gen_tcp.close(probe)
+
+      h =
+        "echo boom >&2; exit 7"
+        |> handle("http://127.0.0.1:#{port}/sign-in")
+        |> Map.merge(%{base_url: "http://127.0.0.1:#{port}", reach: []})
+
+      {:exited, 7, _} = AppProcess.await_exit(h.process, 5_000)
+
+      diag = Command.diagnose(%{}, h, "/sign-in")
+      assert diag =~ "host probe GET /sign-in"
+      assert diag =~ "app process exited with status 7"
+    end
+
+    test "reports running process state when the app answers from the host" do
+      bandit =
+        start_supervised!({Bandit, plug: Wardmast.Test.CdpFixtureApp, port: 0, ip: :loopback})
+
+      {:ok, {_ip, port}} = ThousandIsland.listener_info(bandit)
+
+      h =
+        "sleep 30"
+        |> handle("http://127.0.0.1:#{port}/login")
+        |> Map.merge(%{base_url: "http://127.0.0.1:#{port}", reach: []})
+
+      diag = Command.diagnose(%{}, h, "/login")
+      assert diag =~ "host probe GET /login"
+      assert diag =~ "status 200"
+      assert diag =~ "app process is running"
+    end
+  end
+
   describe "stability (bd-dycfy8)" do
     setup do
       old = Application.get_env(:wardmast, :screenshots_ready_stable_ms)

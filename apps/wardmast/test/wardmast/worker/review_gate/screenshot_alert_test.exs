@@ -42,4 +42,34 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotAlertTest do
 
     assert raise_with(failure).subject == "UI screenshot capture failing for tonic (boot_failed)"
   end
+
+  test "app_not_ready names server_log error line in subject and is cleared by clear/1" do
+    failure =
+      Failure.new(
+        :app_not_ready,
+        "the app is not ready at the head, before its first shot: closed",
+        role: "after",
+        server_log: "starting\n** (Mix) Could not start application tonic: :eaddrinuse\n"
+      )
+
+    alert = raise_with(failure)
+    assert alert.subject =~ "(app_not_ready)"
+    assert alert.subject =~ "** (Mix) Could not start application tonic: :eaddrinuse"
+
+    :ok = ScreenshotAlert.clear(%{task_id: "bd-x", repo: "tonic", workspace_id: nil})
+    assert Alerts.active(kind: ScreenshotAlert.kind()) == []
+  end
+
+  test "shot_failed with server_log host probe or error names it in the subject" do
+    failure =
+      Failure.new(:shot_failed, "home: page.goto: net::ERR_EMPTY_RESPONSE",
+        role: "before",
+        detail: "page.goto: net::ERR_EMPTY_RESPONSE",
+        server_log: "info ok\n--- host probe ---\nhost probe GET /: connection refused"
+      )
+
+    alert = raise_with(failure)
+    assert alert.subject =~ "(shot_failed)"
+    assert alert.subject =~ "connection refused"
+  end
 end

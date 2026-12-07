@@ -264,17 +264,32 @@ async function doLogin(page, spec, timeoutMs) {
     )
   }
 
-  // A persona that belongs to several tenants lands on a picker after sign-in. The configured
-  // post-login path (already rendered by the caller) selects one, e.g. a tenant switch.
-  if (typeof login.post_login_path === "string" && login.post_login_path !== "") {
-    const target = spec.base_url + login.post_login_path
-    let resp
-    try {
-      resp = await navigate(page, target, { waitUntil: "load", timeout: timeoutMs })
-    } catch (err) {
-      throw fail(`login.post_login_path ${login.post_login_path}: ${firstLine(err)}`)
-    }
-    if (resp && resp.status() >= 400) {
+  await runPostLogin(page, spec, login, timeoutMs)
+}
+
+const trimPath = (p) => (p.length > 1 ? p.replace(/\/+$/, "") : p)
+
+// A persona that belongs to several tenants lands on a picker after sign-in. The configured
+// post-login path (already rendered by the caller) selects one, e.g. a tenant switch.
+async function runPostLogin(page, spec, login, timeoutMs) {
+  if (typeof login.post_login_path !== "string" || login.post_login_path === "") return
+  const target = spec.base_url + login.post_login_path
+  let resp
+  try {
+    resp = await navigate(page, target, { waitUntil: "load", timeout: timeoutMs })
+  } catch (err) {
+    throw fail(`login.post_login_path ${login.post_login_path}: ${firstLine(err)}`)
+  }
+  if (resp && resp.status() >= 400) {
+    // post_login_path often 302-redirects to spec.path (return_to). When spec.path is a new
+    // route that answers 404 at the merge-base, let the shot step record http_status 404 (:absent).
+    const finalPath = trimPath(new URL(page.url()).pathname)
+    const postPath = trimPath(new URL(target).pathname)
+    const shotPath =
+      typeof spec.path === "string" && spec.path !== ""
+        ? trimPath(new URL(spec.base_url + spec.path).pathname)
+        : null
+    if (!(resp.status() === 404 && finalPath !== postPath && finalPath === shotPath)) {
       throw fail(`login.post_login_path ${login.post_login_path} answered ${resp.status()}`)
     }
   }
@@ -299,14 +314,15 @@ async function checkFixtureMarker(page, spec, timeoutMs) {
   let resp
   try {
     resp = await navigate(page, spec.base_url + marker.path, { waitUntil: "load", timeout: timeoutMs })
-  } catch {
-    throw problem("failed")
+  } catch (err) {
+    // A transport/load failure (e.g. ERR_EMPTY_RESPONSE or timeout) is not a fixture-data
+    // mismatch: report it as a shot failure so the host probes the port and attaches server logs.
+    throw fail(`fixture_check: GET ${marker.path} after login: ${firstLine(err)}`)
   }
   if (!resp || resp.status() !== 200) throw problem("status", { status: resp ? resp.status() : 0 })
 
-  const trim = (p) => (p.length > 1 ? p.replace(/\/+$/, "") : p)
-  const wanted = trim(new URL(spec.base_url + marker.path).pathname)
-  if (trim(new URL(page.url()).pathname) !== wanted) throw problem("redirected")
+  const wanted = trimPath(new URL(spec.base_url + marker.path).pathname)
+  if (trimPath(new URL(page.url()).pathname) !== wanted) throw problem("redirected")
 
   // A LiveView page renders its content once connected: give the text a moment to appear.
   try {

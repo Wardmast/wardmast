@@ -466,6 +466,31 @@ defmodule Wardmast.Screenshots.CaptureTest do
 
       assert {:error, failure} = run(dir, plan, ctx)
       assert failure.code == :shot_failed
+      assert failure.message =~ "host probe GET /"
+      assert failure.message =~ "socket closed"
+    end
+
+    test "a transport failure surfaces both host probe status and server log error in failure.message",
+         %{tmp_dir: dir} do
+      plan = write_plan!(dir, [%{"id" => "home", "path" => "/"}])
+
+      ctx = %{
+        shoot_error:
+          {:shot, "page.goto: net::ERR_EMPTY_RESPONSE at http://127.0.0.1:31874/sign-in"},
+        diagnoses: %{
+          "before" =>
+            "host probe GET /sign-in straight to the app (through the sandbox relay): connection refused; app process exited with status 1"
+        },
+        server_logs: %{"before" => "Booting server...\n** (EXIT) no process: endpoint crashed"}
+      }
+
+      assert {:error, failure} = run(dir, plan, ctx)
+      assert failure.code == :boot_failed
+      assert failure.message =~ "connection refused"
+      assert failure.message =~ "app process exited with status 1"
+      assert failure.message =~ "endpoint crashed"
+      assert recorded(dir)["reason"] =~ "app process exited with status 1"
+      assert recorded(dir)["reason"] =~ "endpoint crashed"
     end
 
     test "a failure that is not a transport error is not probed", %{tmp_dir: dir} do
@@ -512,6 +537,7 @@ defmodule Wardmast.Screenshots.CaptureTest do
       assert failure.code == :app_not_ready
       assert failure.role == "after"
       assert failure.message =~ "not ready"
+      assert failure.message =~ "AFTER-CRASH-LOG"
       assert failure.server_log =~ "AFTER-CRASH-LOG"
       refute_received {:shoot, "after", _, _, _}
       assert recorded(dir)["failure"]["code"] == "app_not_ready"
