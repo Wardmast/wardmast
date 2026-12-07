@@ -67,13 +67,18 @@ defmodule WardmastCli.Cmd.Doctor.DataHomeTest do
     assert r.detail =~ "/cli/home"
     assert r.detail =~ "/pinned/home"
     assert r.hint =~ "WARDMAST_DATA_HOME"
+    assert r.hint =~ "ward install service"
+    assert r.hint =~ "ward restart"
+    refute r.hint =~ "arb install service"
+    refute r.hint =~ "arb restart"
   end
 
   test "a legacy plist with no pin warns to re-run the installer", %{tmp_dir: dir} do
     r = run(cli_home: "/h", unit_file: plist!(dir, nil), server: nil)
 
     assert r.status == :warn
-    assert r.hint =~ "arb install service"
+    assert r.detail =~ "ward install service"
+    refute r.detail =~ "arb install service"
   end
 
   test "a dev-mode unit with no pin is not legacy; server compared to the CLI", %{tmp_dir: dir} do

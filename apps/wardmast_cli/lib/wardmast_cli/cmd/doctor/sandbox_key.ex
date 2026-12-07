@@ -60,7 +60,7 @@ defmodule WardmastCli.Cmd.Doctor.SandboxKey do
               Enum.join(findings, "; "),
           hint:
             "The backend runs use is `#{@canonical}`. Set the one you want with " <>
-              "`arb config set #{@canonical} <bwrap|auto|podman>`, then restart the server " <>
+              "`ward config set #{@canonical} <bwrap|auto|podman>`, then restart the server " <>
               "(`ward server restart`): the boot config migrator folds the root key into " <>
               "`agent.security.sandbox` (the canonical value wins). Without a restart: " <>
               "`bin/wardmast eval Wardmast.Release.migrate_config`.",

@@ -2916,7 +2916,7 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
       "#{unrun} of #{runs} run(s) placed on #{n["name"]} in the last #{counts["window_days"] || 7} days " <>
         "had a pre-push check that could not be run; the commit gate fails open, so lint and " <>
         "test mistakes on those runs only surface in CI",
-      "`arb worker show <task-id>` lists the Pre-push checks per run (the check could not be run). " <>
+      "`ward worker show <task-id>` lists the Pre-push checks per run (the check could not be run). " <>
         "A Kubernetes controller cannot run them: see #{WardmastCli.Version.doc_url("docs/design/remote-workers.md")}, " <>
         "section 3.7. Run them locally before pushing, or place the work on a machine node."
     )
