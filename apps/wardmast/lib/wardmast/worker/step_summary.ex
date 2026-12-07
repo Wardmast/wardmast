@@ -135,6 +135,35 @@ defmodule Wardmast.Worker.StepSummary do
 
   def summarize_tool_input(_input), do: ""
 
+  @attr_max 2048
+
+  @doc """
+  Clamp the `input_summary` / `output_summary` of a `RunStep` attrs map to
+  what the attribute accepts (`max_length: 2048` codepoints), ending in a
+  visible `…` marker when cut. `truncate/2` counts graphemes, so combining
+  marks or an unbounded `file_path` could still overflow and make
+  `RunStep.create` reject (and the step vanish). Every `RunStep` writer calls
+  this before `Ash.create`; under-length values are returned unchanged.
+  """
+  @spec fit_attrs(map()) :: map()
+  def fit_attrs(attrs) when is_map(attrs) do
+    Enum.reduce([:input_summary, :output_summary], attrs, fn key, acc ->
+      case acc do
+        %{^key => value} when is_binary(value) -> %{acc | key => fit(value)}
+        _ -> acc
+      end
+    end)
+  end
+
+  defp fit(value) do
+    if length(String.codepoints(value)) > @attr_max do
+      kept = value |> String.codepoints() |> Enum.take(@attr_max - 1) |> Enum.join()
+      kept <> "…"
+    else
+      value
+    end
+  end
+
   @doc "Truncate with an ellipsis marker, by graphemes."
   @spec truncate(String.t(), pos_integer()) :: String.t()
   def truncate(str, max) when is_binary(str) do

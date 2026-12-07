@@ -198,7 +198,7 @@ defmodule Wardmast.Workers.StepBackfill do
       source: "backfill"
     }
 
-    case Ash.create(RunStep, attrs) do
+    case Ash.create(RunStep, StepSummary.fit_attrs(attrs)) do
       {:ok, _row} ->
         :ok
 
