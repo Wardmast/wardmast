@@ -25,7 +25,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
   | the `.git` guards | `.git` itself (K1-A8) then the four guards, `readOnly` `subPath` mounts |
   | the objects overlay | not applicable: the clone is self-contained |
   | per-run `HOME`, config dir | `subPath`s of `work` at the primary's paths |
-  | a `tmpfs` config dir (SI8: a Codex run's `CODEX_HOME`) | SI10: the `config-home` memory `emptyDir` (`sizeLimit` 8Mi) at the primary's path, read-only in `snapshotter`, filled by `seed` at `/arb/config-home`; only its `sessions/` is on `work` (`subPath: claude-config/sessions`) |
+  | a `tmpfs` config dir (SI8: a Codex run's `CODEX_HOME`) | SI10: the `config-home` memory `emptyDir` (`sizeLimit` 8Mi) at the primary's path, read-only in `snapshotter`, filled by `seed` at `/arb/config-home`; only its `sessions/` and `state/` (CODEX_SQLITE_HOME, bd-4roarn) are on `work` (`subPath: claude-config/sessions`) |
   | `/tmp`, `/dev/shm` | a disk `emptyDir` for `/tmp` (not memory-backed); `/dev/shm` at the runtime default |
   | `-e NAME` | never in the spec: a memory file sourced and deleted by the entry wrapper |
   | `-e NAME=value` | `env:` literals |
@@ -915,6 +915,15 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
     |> Map.put("ARB_BRIDGES", Enum.join(run.bridges, " "))
     |> then(&if(cfg.event_feed, do: Map.put(&1, "ARB_EVENTS", "1"), else: &1))
     |> then(&if(path = mount_path(run, "home"), do: Map.put(&1, "HOME", path), else: &1))
+    |> put_sqlite_home(run)
+  end
+
+  # bd-4roarn: point Codex's SQLite stores at the disk-backed `state` dir under its home.
+  defp put_sqlite_home(env, run) do
+    case Enum.find(run.mounts, &Map.get(&1, :tmpfs, false)) do
+      %{path: path} -> Map.put(env, "CODEX_SQLITE_HOME", path <> "/state")
+      nil -> env
+    end
   end
 
   # Sorted by name: the same spec always renders the same bytes.
@@ -993,7 +1002,10 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
         "name" => "work",
         "mountPath" => path <> "/sessions",
         "subPath" => "claude-config/sessions"
-      }
+      },
+      # bd-4roarn: Codex's SQLite thread/log stores (WAL included) are MiBs and grow per
+      # run; in the 8Mi memory home they hit "database or disk is full" (code 13).
+      %{"name" => "work", "mountPath" => path <> "/state", "subPath" => "claude-config/state"}
     ]
     |> Enum.map(&if(role == :snapshotter, do: Map.put(&1, "readOnly", true), else: &1))
   end

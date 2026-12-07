@@ -520,4 +520,44 @@ defmodule Wardmast.Worker.RunStepsTest do
     assert step.is_error == true
     assert step.output_summary =~ "cannot kill task"
   end
+
+  describe "over-long summaries are truncated, never dropped (bd-7o2c41)" do
+    test "output whose graphemes fit but codepoints exceed the max is persisted with a marker" do
+      task_id = "bd-runsteps-#{System.unique_integer([:positive])}"
+      # 1,500 graphemes of 3 codepoints each = 4,500 codepoints.
+      long = String.duplicate("é̂", 1_500)
+
+      _ =
+        new_session(task_id)
+        |> feed([
+          assistant_tool_use("t_long", "Bash", %{"command" => "ls"}),
+          user_tool_result("t_long", long)
+        ])
+
+      assert [step] = steps_for(task_id)
+      assert length(String.codepoints(step.output_summary)) <= 2048
+      assert String.ends_with?(step.output_summary, "…")
+    end
+
+    test "a very long file_path input is persisted truncated with a marker" do
+      task_id = "bd-runsteps-#{System.unique_integer([:positive])}"
+      path = "/" <> String.duplicate("a", 5_000)
+
+      _ =
+        new_session(task_id)
+        |> feed([
+          assistant_tool_use("t_path", "Read", %{"file_path" => path}),
+          user_tool_result("t_path", "ok")
+        ])
+
+      assert [step] = steps_for(task_id)
+      assert length(String.codepoints(step.input_summary)) <= 2048
+      assert String.ends_with?(step.input_summary, "…")
+    end
+
+    test "under-length summaries are stored unchanged" do
+      assert Wardmast.Worker.StepSummary.fit_attrs(%{output_summary: "short", input_summary: "x"}) ==
+               %{output_summary: "short", input_summary: "x"}
+    end
+  end
 end
