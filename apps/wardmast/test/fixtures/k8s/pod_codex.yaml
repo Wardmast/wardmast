@@ -163,6 +163,8 @@ spec:
           value: bd-1nfuq5
         - name: CODEX_HOME
           value: /var/lib/arb/run/codex-home
+        - name: CODEX_SQLITE_HOME
+          value: /var/lib/arb/run/codex-home/state
         - name: HEX_HOME
           value: /var/lib/arb/run/home/.hex
         - name: HOME
@@ -227,6 +229,9 @@ spec:
         - mountPath: /var/lib/arb/run/codex-home/sessions
           name: work
           subPath: claude-config/sessions
+        - mountPath: /var/lib/arb/run/codex-home/state
+          name: work
+          subPath: claude-config/state
         - mountPath: /home/arbiter/worktrees/bd-1nfuq5/.git/objects/info/alternates
           name: work
           readOnly: true
@@ -393,6 +398,10 @@ spec:
           name: work
           readOnly: true
           subPath: claude-config/sessions
+        - mountPath: /var/lib/arb/run/codex-home/state
+          name: work
+          readOnly: true
+          subPath: claude-config/state
         - mountPath: /tmp
           name: tmp
         - mountPath: /run/arb
