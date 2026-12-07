@@ -668,6 +668,29 @@ defmodule Wardmast.Screenshots.Capture.Shooter.CdpTest do
       assert msg =~ "net::ERR_EMPTY_RESPONSE"
       assert msg =~ "/patients"
     end
+
+    @tag skip: if(is_nil(System.find_executable("node")), do: "node not installed", else: false)
+    test "login submit landing on chrome-error://chromewebdata/ fails instead of matching path_not",
+         %{tmp_dir: dir, tools: tools, pw_index: pw_index} do
+      write_mock_pw!(pw_index, """
+      {
+        "__afterSubmit": "chrome-error://chromewebdata/"
+      }
+      """)
+
+      config = struct!(Config, login: @login)
+
+      spec =
+        shot(dir, %{
+          base_url: "http://127.0.0.1:41234",
+          config: config,
+          ctx: %{capture_dir: tools, chrome: "/bin/sh"}
+        })
+
+      assert {:error, {:shot, msg}} = Cdp.shoot(spec)
+      assert msg =~ "did not succeed"
+      assert msg =~ "chrome-error://"
+    end
   end
 
   describe "the real runner against the fixture app" do

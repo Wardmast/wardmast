@@ -240,7 +240,7 @@ defmodule Wardmast.Screenshots.Capture do
             {:skip, :deps_changed, reason}
 
           {:error, message} ->
-            {:error, Failure.new(:deps_failed, detail_text(message))}
+            {:error, deps_failure(st, input, message)}
         end
     end
   end
@@ -252,6 +252,11 @@ defmodule Wardmast.Screenshots.Capture do
   end
 
   defp path_warning(%{path_warning: warning}, _input), do: warning
+
+  defp deps_failure(st, input, message) do
+    msg = join_notes(detail_text(message), path_warning(st, input))
+    Failure.new(:deps_failed, msg)
+  end
 
   defp mix_cache(%{input: %{config: %Config{deps: %{"mix" => true}}}} = st) do
     deps_input = deps_input(st)
@@ -267,7 +272,7 @@ defmodule Wardmast.Screenshots.Capture do
         {:skip, :deps_changed, reason}
 
       {:error, message} ->
-        {:error, Failure.new(:deps_failed, detail_text(message))}
+        {:error, deps_failure(st, deps_input, message)}
     end
   end
 
@@ -707,7 +712,7 @@ defmodule Wardmast.Screenshots.Capture do
   defp transport_failure_result(failure, reason, role, true, probe, raw_log) do
     if transport_failure?(reason) and
          probe =~
-           ~r/(socket closed|econnrefused|connection refused|app process exited|app process is gone)/i do
+           ~r/(socket closed|connection (?:is )?closed|econnrefused|connection refused|app process exited|app process is gone)/i do
       Failure.new(
         :boot_failed,
         append_reason(
@@ -744,9 +749,23 @@ defmodule Wardmast.Screenshots.Capture do
   defp probe_snippet(nil), do: nil
 
   defp probe_snippet(probe) do
-    case String.trim(probe) do
-      "" -> nil
-      trimmed -> String.slice(trimmed, 0, 220)
+    trimmed = String.trim(probe)
+
+    cond do
+      trimmed == "" ->
+        nil
+
+      String.length(trimmed) <= 280 ->
+        trimmed
+
+      true ->
+        case String.split(trimmed, ": ", parts: 2) do
+          [prefix, rest] when byte_size(rest) <= 200 ->
+            String.slice(prefix, 0, 75) <> "...: " <> rest
+
+          _ ->
+            String.slice(trimmed, 0, 280)
+        end
     end
   end
 

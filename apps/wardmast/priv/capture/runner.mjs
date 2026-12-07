@@ -70,7 +70,15 @@ function successMatcher(success) {
     conds.push((u) => !u.includes(success.url_not_contains))
   }
   if (conds.length === 0) throw fail("login.success has neither path_not nor url_not_contains")
-  return (u) => conds.every((c) => c(u))
+  return (u) => {
+    try {
+      const parsed = new URL(u)
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false
+    } catch {
+      return false
+    }
+    return conds.every((c) => c(u))
+  }
 }
 
 const describeSuccess = (success) =>
@@ -80,7 +88,9 @@ const describeSuccess = (success) =>
 
 const where = (url) => {
   try {
-    return new URL(url).pathname
+    const u = new URL(url)
+    if (u.protocol !== "http:" && u.protocol !== "https:") return url
+    return u.pathname
   } catch {
     return url
   }

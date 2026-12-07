@@ -332,6 +332,49 @@ defmodule Wardmast.Screenshots.CaptureTest do
     assert File.read!(result.manifest_path) =~ "/home/nobody/mise/bin"
   end
 
+  defmodule FailingDeps do
+    def prepare(_input, _opts),
+      do:
+        {:error,
+         "could not run node in the capture sandbox: bwrap: execvp node: No such file or directory"}
+  end
+
+  test "deps_failed surfaces dropped pinned PATH entries that were outside readonly_paths",
+       %{tmp_dir: dir} do
+    config = %Config{
+      ui_paths: ["web/**"],
+      start_cmd: "true",
+      env: %{"PATH" => "/opt/ok/bin:/home/nobody/mise/installs/node/24/bin"},
+      deps: %{"npm" => true}
+    }
+
+    plan = write_plan!(dir, [%{"id" => "home", "path" => "/"}])
+    {repo, base, head} = Process.get(:repo)
+
+    assert {:error, failure} =
+             Capture.run(
+               %{
+                 task_id: "bd-test",
+                 repo_path: repo,
+                 base_sha: base,
+                 head_sha: head,
+                 config: config,
+                 plan_path: plan,
+                 out_dir: Path.join(dir, "out")
+               },
+               booter: CaptureStubBooter,
+               shooter: CaptureStubShooter,
+               sandbox: CaptureHostSandbox,
+               npm: FailingDeps,
+               ctx: %{test_pid: self()}
+             )
+
+    assert failure.code == :deps_failed
+    assert failure.message =~ "execvp node"
+    assert failure.message =~ "/home/nobody/mise/installs/node/24/bin"
+    assert recorded(dir)["reason"] =~ "/home/nobody/mise/installs/node/24/bin"
+  end
+
   describe "failures are distinct and recorded" do
     test "a missing manifest", %{tmp_dir: dir} do
       assert {:error, failure} = run(dir, Path.join(dir, "nope.json"))
@@ -491,6 +534,29 @@ defmodule Wardmast.Screenshots.CaptureTest do
       assert failure.message =~ "endpoint crashed"
       assert recorded(dir)["reason"] =~ "app process exited with status 1"
       assert recorded(dir)["reason"] =~ "endpoint crashed"
+    end
+
+    test "long failing path preserves app process status in host probe and matches Mint HTTP1 closed error",
+         %{tmp_dir: dir} do
+      plan = write_plan!(dir, [%{"id" => "home", "path" => "/"}])
+
+      long_path =
+        "/switch-tenant/01900000-0000-7000-8000-0000000000a1?return_to=" <>
+          String.duplicate("a", 220)
+
+      ctx = %{
+        shoot_error:
+          {:shot, "page.goto: net::ERR_EMPTY_RESPONSE at http://127.0.0.1:31874#{long_path}"},
+        diagnoses: %{
+          "before" =>
+            "host probe GET #{long_path} straight to the app (through the sandbox relay): the connection is closed; app process exited with status 1"
+        }
+      }
+
+      assert {:error, failure} = run(dir, plan, ctx)
+      assert failure.code == :boot_failed
+      assert failure.message =~ "the connection is closed"
+      assert failure.message =~ "app process exited with status 1"
     end
 
     test "a failure that is not a transport error is not probed", %{tmp_dir: dir} do
