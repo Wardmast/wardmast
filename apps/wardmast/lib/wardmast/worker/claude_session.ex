@@ -2011,7 +2011,7 @@ defmodule Wardmast.Worker.ClaudeSession do
   # (unlike the usage ledger, which batches at session exit) so `duration_ms`
   # and the tool_use_id correlation are captured while still fresh.
   defp write_step(session, attrs) do
-    case Ash.create(RunStep, attrs) do
+    case Ash.create(RunStep, StepSummary.fit_attrs(attrs)) do
       {:ok, _row} ->
         :ok
 
