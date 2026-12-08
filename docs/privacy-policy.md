@@ -8,7 +8,7 @@
 
 Wardmast (also called Arbiter) is self-hosted software. You run it on your own machines. The controller for the limited data described in this policy is **[LEGAL ENTITY]** ("we", "the project"). Contact: **[CONTACT EMAIL]**.
 
-The short version: **the project receives nothing from your install unless you opt in to crash reporting.** The only other traffic from your install to places the project controls or chooses is a version check against GitHub, which sends no data about you or your work.
+The short version: **the project receives nothing from your install unless you opt in to crash reporting.** Apart from the GitHub version check (section 2), the dashboard fonts (section 3) and the public package and image sources listed in section 4, your install contacts only services you configure. None of these requests carry data about you or your work.
 
 ## 1. Opt-in crash reporting (the only data the project receives)
 
@@ -24,9 +24,9 @@ The short version: **the project receives nothing from your install unless you o
 | `timestamp` | Unix time of the crash |
 | `namespace` | `server` or `desktop-shell` |
 | `revision` | App version, plus build SHA when known |
-| `error.name` | Exception module name or sanitized exit reason (generic `Exception` / `exit:error` if it is not a plain identifier), or `RustPanic` |
+| `error.name` | Exception module name or sanitized exit reason (generic `Exception`, `exit:error` or `ErlangError` if it is not a plain identifier), or `RustPanic` |
 | `error.message` | Only for a fixed list of built-in exception types whose text is a template built from identifiers (for example `key :worker_id not found`), and only if it still passes secret redaction and a safety check. Otherwise omitted. Rust panics send a message only for a static string literal. |
-| `error.backtrace` | Stack frames as `module.function/arity (relative_path:line)`; argument values removed, paths cut to `apps/`, `lib/`, `deps/`, `src/` or the file name |
+| `error.backtrace` | Stack frames as `module.function/arity (relative_path:line)`; argument values removed, paths cut to `apps/`, `lib/`, `test/`, `deps/`, `src/` or the file name; at most 50 frames |
 | `tags.schema_version` | `1` |
 | `tags.install_id` | Random UUID generated for your install; you can reset it on the Settings screen |
 | `tags.app_version`, `tags.os`, `tags.arch`, `tags.component` | Version, OS family, CPU architecture, `elixir-server` or `rust-shell` |
@@ -51,7 +51,7 @@ Wardmast acts on your behalf with accounts you set up. **This traffic goes from 
 
 - **AI providers:** agent CLIs you run (Claude, Codex, Grok and similar) send prompts, code and transcripts to their providers; Wardmast also calls the providers' usage and token-refresh endpoints with your own credentials (Anthropic usage, ChatGPT usage and OpenAI token refresh, Grok OIDC refresh).
 - **Forges and trackers:** GitHub, GitLab, Jira, Linear and Shortcut (issues, pull/merge requests, CI status, comments, uploaded screenshots, and git credential/token exchange).
-- **Package and image sources:** npm registry and GitHub releases when fetching agent CLIs; a container registry you configure when publishing worker images.
+- **Package and image sources:** public sources the project hardcodes, which receive ordinary download requests (your IP address, no account or project data): the npm registry and GitHub releases for agent CLIs; Google Cloud Storage (`storage.googleapis.com`) for the Antigravity CLI tarballs; Docker Hub (`docker.io/library/erlang`, `docker.io/library/debian`) as base images for worker images; and the Debian mirrors `deb.debian.org` and `snapshot.debian.org` for packages installed into those images. Also a container registry you configure when publishing worker images.
 - **Secret stores:** AWS Secrets Manager / SSM (and the AWS credential endpoints) if you use `aws-sm:` / `aws-ssm:` references.
 - **Your other machines:** remote worker nodes and Kubernetes clusters you register, including over Tailscale if you choose that reach. Tailscale and Kubernetes traffic is between your own devices and clusters.
 - **Your own app:** local preview and screenshot capture contact the app under test at the address you configure.
