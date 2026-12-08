@@ -697,6 +697,17 @@ defmodule WardmastWeb.SettingsLive do
                   v{@cr.schema_version} (docs/crash-reporting-schema.md)
                 </.link>
               </span>
+              <span>
+                <.link
+                  id="settings-crash-reporting-privacy-link"
+                  href="https://github.com/ryanrborn/arbiter/blob/main/docs/privacy-policy.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-[var(--accent-primary)] hover:underline"
+                >
+                  privacy policy (draft)
+                </.link>
+              </span>
             </p>
             <p
               :if={@cr.install_id}
