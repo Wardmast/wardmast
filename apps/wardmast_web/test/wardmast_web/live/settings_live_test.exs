@@ -339,6 +339,11 @@ defmodule WardmastWeb.SettingsLiveTest do
                ~s(#settings-crash-reporting-schema-link[href="/settings/crash-reporting/schema"])
              )
 
+      assert has_element?(
+               view,
+               ~s(#settings-crash-reporting-privacy-link[href$="/docs/privacy-policy.md"])
+             )
+
       # Real example payload conforms to published schema
       example_html =
         view
