@@ -696,6 +696,35 @@ defmodule WardmastWeb.Api.ServerControllerTest do
       assert [%{"repo" => "tonic", "expires_at" => "2099-01-01", "source" => "live"}] =
                entry["git_credential_tokens"]
     end
+
+    test "reports declared-but-unbound permissions on open tickets even when guardrails are off",
+         %{conn: conn} do
+      {:ok, ws} =
+        Ash.create(Wardmast.Tasks.Workspace, %{
+          name: "gr-unbound",
+          prefix: "gru",
+          config: %{}
+        })
+
+      {:ok, issue} =
+        Ash.create(
+          Wardmast.Tasks.Issue,
+          %{
+            title: "unbound prod",
+            workspace_id: ws.id,
+            permissions: ["prod_read"]
+          },
+          context: %{guardrail_authority: :operator, permission_actor: "operator:cli"}
+        )
+
+      resp = conn |> get("/api/server/guardrails") |> json_response(200)
+
+      assert Enum.any?(
+               resp["issues"],
+               &(&1["kind"] == "unbound_permission" and &1["workspace"] == ws.name and
+                   &1["message"] =~ "prod_read" and &1["message"] =~ issue.id)
+             )
+    end
   end
 
   test "POST /api/server/update_check runs the check, then returns the cached result", %{

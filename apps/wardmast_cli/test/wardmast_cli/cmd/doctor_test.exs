@@ -1691,6 +1691,29 @@ defmodule WardmastCli.Cmd.DoctorTest do
       assert out =~ "bot token (GL_BOT) expires 2027-01-31"
     end
 
+    test "warns and lists declared-but-unbound permissions" do
+      guardrail_routes(%{
+        "active" => false,
+        "rules" => 0,
+        "workspaces" => [%{"workspace" => "vstim", "subjects" => []}],
+        "issues" => [
+          %{
+            "kind" => "unbound_permission",
+            "workspace" => "vstim",
+            "message" =>
+              "permission prod_read is declared on vs-1zub0r but has no binding in guardrails.bindings"
+          }
+        ]
+      })
+
+      {out, _err, exit_code} = capture(fn -> Doctor.run(["--all"]) end)
+      assert exit_code == 0
+      assert out =~ "[warn] guardrail profiles"
+      assert out =~ "vstim"
+      assert out =~ "prod_read"
+      assert out =~ "vs-1zub0r"
+    end
+
     test "FAILs (not warns) when the bot token's dispatch guard would refuse" do
       guardrail_routes(%{
         "active" => false,

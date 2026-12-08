@@ -53,6 +53,23 @@ defmodule Wardmast.Worker.ContainerSpawnRemoteSpecTest do
     assert spec["install"] == InstallId.get()
   end
 
+  test "remote_spec does not overwrite the container image PATH with the primary host PATH", %{
+    request: request
+  } do
+    assert {:ok, spec} =
+             ContainerSpawn.remote_spec(
+               request,
+               %{
+                 argv: ["claude"],
+                 env: [{"PATH", "/home/host/.local/bin:/usr/bin"}, {"FOO", "bar"}]
+               },
+               "run-1"
+             )
+
+    refute Map.has_key?(spec["env"], "PATH")
+    assert spec["secrets"]["FOO"] == "bar"
+  end
+
   # bd-8tg3uv (#891): a pod has none of the primary's Unix sockets, so a cluster node's
   # command forwards each loopback listener over TCP to the controller's bridge address.
   describe "the network script per node kind (bd-8tg3uv)" do

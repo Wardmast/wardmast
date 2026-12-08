@@ -545,6 +545,7 @@ defmodule Wardmast.Worker.ClaudeSession do
                    :image_source,
                    :podman,
                    :egress,
+                   :projection,
                    :services,
                    :git_material
                  ] ++ @cli_set_opts

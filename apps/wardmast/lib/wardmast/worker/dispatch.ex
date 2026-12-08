@@ -1870,7 +1870,12 @@ defmodule Wardmast.Worker.Dispatch do
   defp ensure_dispatchable(%Issue{} = task, opts) do
     case Pair.claimed_by(task.id) do
       nil ->
-        case Lifecycle.dispatchable(task, %{blocked_by: EdgeGate.blockers_of(task)}) do
+        ctx = %{
+          blocked_by: EdgeGate.blockers_of(task),
+          guardrail: unbound_guardrail_hold(task)
+        }
+
+        case Lifecycle.dispatchable(task, ctx) do
           :ok -> :ok
           {:held, hold} -> admit(task, hold, opts)
         end
@@ -1879,6 +1884,19 @@ defmodule Wardmast.Worker.Dispatch do
         {:error, {:not_dispatchable, task.id, {:pair_session, session_id}}}
     end
   end
+
+  defp unbound_guardrail_hold(%Issue{permissions: permissions} = task)
+       when is_list(permissions) and permissions != [] do
+    in_force = Wardmast.Tasks.Permissions.in_force(task)
+    block = Wardmast.Tasks.Permissions.workspace_block(task.workspace_id)
+
+    case Wardmast.Guardrails.Permissions.unbound(in_force, block) do
+      [] -> :ok
+      unbound -> {:hold, Wardmast.Guardrails.Permissions.unbound_phrase(unbound)}
+    end
+  end
+
+  defp unbound_guardrail_hold(_task), do: :ok
 
   # A closed ticket is reopened, never dispatched — force or not.
   defp admit(%Issue{id: id}, {:column, :closed}, _opts), do: {:error, {:task_closed, id}}
@@ -5478,6 +5496,13 @@ defmodule Wardmast.Worker.Dispatch do
                 PromptBuilder.test_tool_for_node?(Keyword.get(opts, :node))
               )
               |> Keyword.put(:projection, projection)
+              |> Keyword.put(:research_grant, research)
+              |> Keyword.put(:pending_permissions, Wardmast.Tasks.Permissions.pending(task))
+              |> Keyword.put(:remote_node?, Keyword.get(opts, :node) != nil)
+              |> Keyword.put(
+                :present_env,
+                Wardmast.Worker.WorkerEnv.present_projected_env(workspace, projection)
+              )
               |> Keyword.put(
                 :prepush_steps,
                 PromptBuilder.prepush_steps(workspace, Keyword.get(opts, :repo))

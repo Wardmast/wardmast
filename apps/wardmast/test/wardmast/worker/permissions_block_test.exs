@@ -69,4 +69,45 @@ defmodule Wardmast.Worker.PermissionsBlockTest do
     block = PermissionsBlock.render(Projection.sealed(role: :reviewer))
     assert block =~ "reviewer"
   end
+
+  test "an unguarded spawn with declared permissions lists which are live and which are not" do
+    block =
+      PermissionsBlock.render(Projection.unguarded(),
+        declared: ["prod_read", "research_read"],
+        research_grant: %{granted?: true, claims: ["research_read"], withheld: nil},
+        remote_node?: true,
+        block: %{"bindings" => %{"research_read" => %{}}}
+      )
+
+    assert block =~ "PERMISSIONS"
+    assert block =~ "research_read"
+    assert block =~ "prod_read"
+    assert block =~ "no binding for prod_read"
+    assert block =~ "Wardmast API"
+  end
+
+  test "a guarded spawn includes research_read live or withheld status and missing env secrets" do
+    projection = %{
+      Projection.sealed()
+      | granted: ["prod_read"],
+        env: [{"DATABASE_URL", "prod_db_url"}]
+    }
+
+    block =
+      PermissionsBlock.render(projection,
+        declared: ["prod_read", "research_read"],
+        research_grant: %{
+          granted?: false,
+          claims: [],
+          withheld: "this workspace has no guardrails.bindings.research_read"
+        },
+        present_env: []
+      )
+
+    assert block =~ "prod_read"
+    assert block =~ "research_read"
+    assert block =~ "no guardrails.bindings.research_read"
+    assert block =~ "DATABASE_URL"
+    assert block =~ "missing"
+  end
 end

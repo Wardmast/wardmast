@@ -447,4 +447,51 @@ defmodule Wardmast.Guardrails.ReportGitCredentialTest do
       assert is_list(issues)
     end
   end
+
+  describe "declared-but-unbound permissions" do
+    test "flags open tickets and defaults declaring permissions with no workspace binding" do
+      ws =
+        workspace!(%{
+          "guardrails" => %{
+            "defaults" => %{"permissions" => ["secrets:default_secret"]},
+            "bindings" => %{"tracker_write" => %{}}
+          }
+        })
+
+      open =
+        Ash.create!(
+          Wardmast.Tasks.Issue,
+          %{
+            title: "unbound open",
+            workspace_id: ws.id,
+            issue_type: :research,
+            permissions: ["prod_read", "research_read"]
+          },
+          context: %{guardrail_authority: :operator, permission_actor: "operator:cli"}
+        )
+
+      closed =
+        Ash.create!(
+          Wardmast.Tasks.Issue,
+          %{
+            title: "unbound closed",
+            workspace_id: ws.id,
+            permissions: ["prod_ssh"]
+          },
+          context: %{guardrail_authority: :operator, permission_actor: "operator:cli"}
+        )
+        |> Ash.update!(%{}, action: :close)
+
+      report = Report.build([ws], rules: [])
+      unbound = Enum.filter(report.issues, &(&1.kind == :unbound_permission))
+      text = Enum.map_join(unbound, "\n", & &1.message)
+
+      assert text =~ "prod_read"
+      assert text =~ "research_read"
+      assert text =~ open.id
+      assert text =~ "secrets:default_secret"
+      refute text =~ closed.id
+      refute text =~ "prod_ssh"
+    end
+  end
 end

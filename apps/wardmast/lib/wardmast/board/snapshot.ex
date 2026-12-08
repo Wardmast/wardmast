@@ -1040,14 +1040,15 @@ defmodule Wardmast.Board.Snapshot do
   # and yields no entry here), so Autopilot plans past the card and the board
   # says why. Only a guarded install evaluates anything.
   defp ticket_guardrail_holds(%Wardmast.Tasks.Workspace{} = default, issues, opts) do
-    if Wardmast.Guardrails.guarded?() do
-      issues
-      |> Enum.filter(&(Lifecycle.state_of(&1) == :queued and not epic?(&1)))
-      |> Enum.flat_map(&guardrail_hold(default, &1, opts))
-      |> Map.new()
-    else
-      %{}
-    end
+    guarded? = Wardmast.Guardrails.guarded?()
+
+    issues
+    |> Enum.filter(fn issue ->
+      Lifecycle.state_of(issue) == :queued and not epic?(issue) and
+        (guarded? or (Map.get(issue, :permissions) || []) != [])
+    end)
+    |> Enum.flat_map(&guardrail_hold(default, &1, guarded?, opts))
+    |> Map.new()
   rescue
     _ -> %{}
   end
@@ -1092,18 +1093,31 @@ defmodule Wardmast.Board.Snapshot do
     _ -> %{}
   end
 
-  defp guardrail_hold(default, issue, opts) do
+  defp guardrail_hold(default, issue, guarded?, opts) do
     ws_id = Map.get(issue, :workspace_id)
     workspace = if ws_id in [nil, default.id], do: default, else: safe_workspace(ws_id)
+    permissions = Map.get(issue, :permissions) || []
+    pending = if guarded? or permissions != [], do: pending_grants(issue, workspace), else: []
+    pending_set = MapSet.new(pending, &elem(&1, 0))
+    in_force = Enum.reject(permissions, &MapSet.member?(pending_set, &1))
 
-    case {pending_grants(issue, workspace), workspace} do
-      {[_ | _] = pending, _} ->
+    unbound =
+      Wardmast.Guardrails.Permissions.unbound(
+        in_force,
+        Wardmast.Guardrails.Config.block(workspace)
+      )
+
+    cond do
+      pending != [] ->
         [{issue.id, {:hold, pending_phrase(pending)}}]
 
-      {[], nil} ->
+      unbound != [] ->
+        [{issue.id, {:hold, Wardmast.Guardrails.Permissions.unbound_phrase(unbound)}}]
+
+      is_nil(workspace) or not guarded? ->
         []
 
-      {[], workspace} ->
+      true ->
         analysis =
           Alternatives.analyse(issue, workspace,
             routing_opts: Keyword.get(opts, :routing_opts, []),

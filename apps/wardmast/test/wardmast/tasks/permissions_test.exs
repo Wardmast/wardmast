@@ -414,4 +414,53 @@ defmodule Wardmast.Tasks.PermissionsTest do
       assert Enum.sort(Enum.uniq(actions)) == [:create, :read]
     end
   end
+
+  describe "promote requires workspace bindings for bound-kind permissions" do
+    test "refuses :promote and :promote_to_ready when prod_read has no binding, naming it" do
+      {:ok, issue} = create(ws!(), %{issue_type: :task, permissions: ["prod_read"]}, operator())
+
+      for action <- [:promote_to_ready, :promote] do
+        assert {:error, %Ash.Error.Invalid{} = err} = Ash.update(issue, %{}, action: action)
+        assert Exception.message(err) =~ "prod_read"
+        assert Exception.message(err) =~ "binding"
+      end
+    end
+
+    test "refuses :promote_to_ready when research_read or secrets:<name> has no binding" do
+      {:ok, research} =
+        create(ws!(), %{issue_type: :research, permissions: ["research_read"]}, coordinator())
+
+      assert {:error, err} = Ash.update(research, %{}, action: :promote_to_ready)
+      assert Exception.message(err) =~ "research_read"
+
+      {:ok, sec} =
+        create(ws!(), %{issue_type: :task, permissions: ["secrets:broker"]}, coordinator())
+
+      assert {:error, err2} = Ash.update(sec, %{}, action: :promote_to_ready)
+      assert Exception.message(err2) =~ "secrets:broker"
+    end
+
+    test "allows promotion when the permission is bound, optional, or needs no binding" do
+      ws =
+        ws!(%{
+          "bindings" => %{
+            "prod_read" => %{"enforced_read_only" => true},
+            "research_read" => %{}
+          }
+        })
+
+      {:ok, issue} =
+        create(
+          ws,
+          %{
+            issue_type: :research,
+            permissions: ["prod_read", "research_read", "secrets?:opt", "network:api.example.com"]
+          },
+          coordinator()
+        )
+
+      assert {:ok, promoted} = Ash.update(issue, %{}, action: :promote_to_ready)
+      assert promoted.state == :queued
+    end
+  end
 end

@@ -1146,6 +1146,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
 
     with :ok <- remote_provider(provider),
          :ok <- container_backend(policy, provider),
+         :ok <- no_ssh_agent(Keyword.get(opts, :projection)),
          {:ok, agy_key} <- agy_credential(provider, opts),
          {:ok, git} <- GitCredential.remote_delivery(material),
          {:ok, worktree} <- fetch_worktree(opts),
@@ -1862,7 +1863,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
          {:ok, prompts} <- prompt_mounts(prompt_paths(argv)) do
       {secret, literal} =
         port_args
-        |> env_pairs(request)
+        |> remote_env_pairs(request)
         |> withhold(Map.get(request, :withheld, []), request.task_id)
         |> split_env()
 
@@ -2300,6 +2301,18 @@ defmodule Wardmast.Worker.ContainerSpawn do
     set = for {name, value} <- Map.get(port_args, :env, []), is_binary(value), do: {name, value}
     pairs = Map.to_list(Map.new(set ++ request.env))
     if offline?, do: GateEnv.drop_proxy(pairs), else: pairs
+  end
+
+  # A remote container runs on its own image (`ENV PATH=/opt/arbiter/cli:$PATH`);
+  # sending the primary host's PATH in `spec["env"]` shadows it and hides `arb`.
+  defp remote_env_pairs(port_args, request) do
+    set =
+      for {name, value} <- Map.get(port_args, :env, []),
+          is_binary(value),
+          name != "PATH",
+          do: {name, value}
+
+    Map.to_list(Map.new(set ++ request.env))
   end
 
   defp inherit_pairs(port_args, request, offline?),

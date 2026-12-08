@@ -181,6 +181,22 @@ defmodule Wardmast.Worker.WorkerEnv do
     {pairs, Enum.map(pairs, &elem(&1, 1))}
   end
 
+  @doc """
+  Names of the projected environment variables (`projection.env`) whose backing
+  secret actually resolves to a non-nil binary value in `workspace`. Used by
+  the prompt builder to distinguish live env vars from missing secrets without
+  exposing any secret name or value.
+  """
+  @spec present_projected_env(Workspace.t() | nil, Projection.t() | nil) :: [String.t()]
+  def present_projected_env(%Workspace{} = ws, %Projection{env: [_ | _] = env}) do
+    store = Map.merge(Workspace.worker_env_map(ws), Workspace.secrets_map(ws))
+    for {var, secret} <- env, is_binary(Map.get(store, secret)), do: var
+  rescue
+    _ -> []
+  end
+
+  def present_projected_env(_ws, _projection), do: []
+
   # Credential vars are swapped for the account's — the only source since the
   # P13 flip removed `:provider_accounts_enabled` (bd-9gqj8e).
   #

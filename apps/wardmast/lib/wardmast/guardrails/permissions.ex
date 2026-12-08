@@ -50,6 +50,7 @@ defmodule Wardmast.Guardrails.Permissions do
 
   @data_classes [:phi_data]
   @never_optional [:prod_read, :prod_ssh, :phi_data, :research_read, :blast]
+  @bound_kinds [:prod_read, :prod_ssh, :secrets, :research_read]
   @marker_re ~r/\A[a-z][a-z0-9_]*\z/
   @research_issue_types [:task, :research]
   @host_re ~r/\A[a-z0-9]([a-z0-9.-]*[a-z0-9])?\z/
@@ -273,6 +274,34 @@ defmodule Wardmast.Guardrails.Permissions do
   end
 
   defp strip_default_port(key), do: String.replace(key, ~r/:443\z/, "")
+
+  @doc """
+  Required permissions among `permissions` that need a workspace binding in
+  `guardrails.bindings` (`prod_read`, `prod_ssh`, `secrets:<name>`, `research_read`)
+  and have none in `block`. Optional permissions (`?`) are excluded.
+  """
+  @spec unbound([String.t()], map()) :: [String.t()]
+  def unbound(permissions, block) when is_list(permissions) do
+    permissions
+    |> Enum.flat_map(fn raw ->
+      case parse(raw) do
+        {:ok, %{kind: kind, optional?: false} = parsed} when kind in @bound_kinds ->
+          if is_nil(binding(block, parsed)), do: [parsed.canonical], else: []
+
+        _ ->
+          []
+      end
+    end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  def unbound(_, _), do: []
+
+  @doc "Human-readable phrase for unbound permissions, naming every permission."
+  @spec unbound_phrase([String.t()]) :: String.t()
+  def unbound_phrase([_ | _] = unbound),
+    do: "no binding for #{Enum.join(unbound, ", ")} in this workspace"
 
   # ---- authority ---------------------------------------------------------------
 

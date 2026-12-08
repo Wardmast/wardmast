@@ -313,9 +313,18 @@ defmodule Wardmast.Worker.PromptBuilder do
     end
   end
 
-  # bd-ld8qde (G14): what the ticket's declared permissions were projected into.
-  # Empty for an unguarded spawn, so the prompt is unchanged there.
-  defp permissions_section(opts), do: PermissionsBlock.render(Keyword.get(opts, :projection))
+  # bd-ld8qde (G14): what the ticket's declared permissions were projected into, and
+  # which declared permissions are live in this container/run. Empty for an
+  # unguarded spawn with no declared permissions, so the prompt is unchanged there.
+  defp permissions_section(%Issue{} = task, opts) do
+    perm_opts =
+      opts
+      |> Keyword.take([:research_grant, :present_env, :remote_node?, :workspace])
+      |> Keyword.put(:declared, task.permissions || [])
+      |> Keyword.put_new(:pending, Keyword.get(opts, :pending_permissions, []))
+
+    PermissionsBlock.render(Keyword.get(opts, :projection), perm_opts)
+  end
 
   # bd-8cn795: whole-file reads of large modules (or a large PR body / API
   # dump piped straight into context) refill the window faster than
@@ -557,7 +566,7 @@ defmodule Wardmast.Worker.PromptBuilder do
     #{isolation_section}
     #{process_kill_discipline_section()}
     #{read_discipline_section()}
-    #{test_tool_section(opts)}#{commit_gate_section(Keyword.get(opts, :prepush_steps), test_tool?(opts), nil)}#{EvidenceIntegrity.worker_block()}#{screenshots_section(task, opts)}#{podman_push_section(opts)}#{workflow_push_section(opts)}#{skills_section(opts)}#{permissions_section(opts)}
+    #{test_tool_section(opts)}#{commit_gate_section(Keyword.get(opts, :prepush_steps), test_tool?(opts), nil)}#{EvidenceIntegrity.worker_block()}#{screenshots_section(task, opts)}#{podman_push_section(opts)}#{workflow_push_section(opts)}#{skills_section(opts)}#{permissions_section(task, opts)}
     Work the task to completion: load context, design, implement, test,
     commit on this branch#{push_clause(opts)}.
 
@@ -734,7 +743,7 @@ defmodule Wardmast.Worker.PromptBuilder do
     #{pr_follow_up_note(task, opts)}#{isolation_section(Keyword.get(opts, :worktree_path))}
     #{process_kill_discipline_section()}
     #{read_discipline_section()}
-    #{EvidenceIntegrity.worker_block()}#{permissions_section(opts)}
+    #{EvidenceIntegrity.worker_block()}#{permissions_section(task, opts)}
     #{prior_notes_section(task)}#{no_pr_job(task, kind, mcp?)}
 
     #{String.trim_trailing(AcceptanceSplit.planner_block())}
