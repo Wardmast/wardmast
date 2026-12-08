@@ -996,18 +996,31 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
   # `config-home` volume, never `work`; only the rollouts (`sessions/`) are on `work`, below
   # it (seed makes both sources). The snapshotter only reads either.
   defp dir_mounts(%{kind: "config_dir", path: path, tmpfs: true}, role) do
-    [
+    base = [
       %{"name" => @config_home_volume, "mountPath" => path},
       %{
         "name" => "work",
         "mountPath" => path <> "/sessions",
         "subPath" => "claude-config/sessions"
-      },
-      # bd-4roarn: Codex's SQLite thread/log stores (WAL included) are MiBs and grow per
-      # run; in the 8Mi memory home they hit "database or disk is full" (code 13).
-      %{"name" => "work", "mountPath" => path <> "/state", "subPath" => "claude-config/state"}
+      }
     ]
-    |> Enum.map(&if(role == :snapshotter, do: Map.put(&1, "readOnly", true), else: &1))
+
+    # bd-4roarn: Codex's SQLite thread/log stores (WAL included) are MiBs and grow per run;
+    # in the 8Mi memory home they hit "database or disk is full" (code 13). `state/` is not
+    # made by `seed`, so runc must create its mountpoint itself, which it can only do where
+    # the home is writable: the worker. The snapshotter's home is read-only (mkdirat there
+    # fails with EROFS and the pod crash-loops) and it never reads state/.
+    state = %{
+      "name" => "work",
+      "mountPath" => path <> "/state",
+      "subPath" => "claude-config/state"
+    }
+
+    if role == :snapshotter do
+      Enum.map(base, &Map.put(&1, "readOnly", true))
+    else
+      base ++ [state]
+    end
   end
 
   defp dir_mounts(%{kind: "config_dir", path: path}, _role),
