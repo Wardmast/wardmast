@@ -94,7 +94,7 @@ Reports **never** include:
 
 1. Create an AppSignal application for Arbiter.
 2. Generate a **Front-end API key** in AppSignal (never use a Push API key).
-3. Publish the Arbiter privacy policy covering opt-in crash reporting and schema v1 before enabling in a release.
+3. Publish the Arbiter privacy policy ([`docs/privacy-policy.md`](privacy-policy.md), currently DRAFT: fill `[LEGAL ENTITY]`, `[CONTACT EMAIL]` and `[EFFECTIVE DATE]` and remove the DRAFT banner once approved) covering opt-in crash reporting and schema v1 before enabling in a release.
 4. Supply the Front-end key via release secret / environment:
    - `WARDMAST_CRASH_REPORTING_API_KEY` (required to reveal and activate crash reporting)
    - `WARDMAST_CRASH_REPORTING_ENDPOINT` (optional; defaults to `https://appsignal-endpoint.net/errors`)
