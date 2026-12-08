@@ -494,4 +494,39 @@ defmodule Wardmast.Guardrails.ReportGitCredentialTest do
       refute text =~ "prod_ssh"
     end
   end
+
+  describe "bound permissions while guardrails are off" do
+    defp open_ticket!(ws, perms) do
+      Ash.create!(
+        Wardmast.Tasks.Issue,
+        %{title: "t", workspace_id: ws.id, issue_type: :research, permissions: perms},
+        context: %{guardrail_authority: :operator, permission_actor: "operator:cli"}
+      )
+    end
+
+    test "flags each open ticket declaring a bound-kind permission, with a hint" do
+      ws = workspace!(%{"guardrails" => %{"bindings" => %{"prod_read" => %{}}}})
+      bound = open_ticket!(ws, ["prod_read"])
+      plain = open_ticket!(ws, ["tracker_write"])
+
+      report = Report.build([ws], rules: [])
+
+      text =
+        report.issues
+        |> Enum.filter(&(&1.kind == :permission_unprojected))
+        |> Enum.map_join("\n", & &1.message)
+
+      assert text =~ bound.id
+      assert text =~ "prod_read"
+      assert text =~ "turn guardrails on"
+      refute text =~ plain.id
+    end
+
+    test "is silent when guardrails are on" do
+      ws = workspace!(%{"guardrails" => %{"bindings" => %{"prod_read" => %{}}}})
+      open_ticket!(ws, ["prod_read"])
+      report = Report.build([ws], rules: [%{match: %{provider: "codex"}, tier: :trusted}])
+      refute Enum.any?(report.issues, &(&1.kind == :permission_unprojected))
+    end
+  end
 end

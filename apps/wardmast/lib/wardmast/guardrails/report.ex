@@ -130,6 +130,7 @@ defmodule Wardmast.Guardrails.Report do
           cap_issues(ws, block, Enum.map(subjects, &elem(&1, 1))) ++
           binding_issues(name, block, resolved) ++
           unbound_permission_issues(ws, name, block, open_by_ws) ++
+          unprojected_permission_issues(rules, name, ws, open_by_ws) ++
           secret_issues(ws, name, block) ++
           git_credential_issues(ws, name, rules != []) ++
           token_issues(name, tokens, refused) ++
@@ -282,6 +283,33 @@ defmodule Wardmast.Guardrails.Report do
 
     ticket_issues ++ default_issues
   end
+
+  # With no subject rules `Guardrails.effective/4` returns nil, so a declared
+  # bound-kind permission is never projected to the worker.
+  defp unprojected_permission_issues([], name, ws, open_by_ws) do
+    open_by_ws
+    |> Map.get(Map.get(ws, :id), [])
+    |> Enum.sort_by(& &1.id)
+    |> Enum.flat_map(fn issue ->
+      case Permissions.bound_kind(issue.permissions || []) do
+        [] ->
+          []
+
+        perms ->
+          [
+            issue(
+              :permission_unprojected,
+              name,
+              "#{issue.id} declares #{Enum.join(perms, ", ")} but guardrails are off " <>
+                "(no subject rules), so the binding is never projected to its worker; " <>
+                "turn guardrails on by configuring a guardrail subject rule"
+            )
+          ]
+      end
+    end)
+  end
+
+  defp unprojected_permission_issues(_rules, _name, _ws, _open), do: []
 
   defp default_permissions(block, nil) do
     block |> Map.get("defaults", %{}) |> map_or_empty() |> Map.get("permissions") |> List.wrap()
