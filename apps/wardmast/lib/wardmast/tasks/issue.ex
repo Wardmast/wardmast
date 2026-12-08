@@ -849,6 +849,7 @@ defmodule Wardmast.Tasks.Issue do
       argument :acceptance_waived, :string, allow_nil?: true
 
       change {Wardmast.Tasks.Issue.Changes.RequireAcceptanceCriteria, []}
+      change {Wardmast.Tasks.Issue.Changes.RequireBoundPermissions, []}
       change {Transition, transition: :promote, idempotent: true}
       change {Wardmast.Tasks.Issue.Changes.RankOnPromote, []}
 
@@ -919,6 +920,7 @@ defmodule Wardmast.Tasks.Issue do
       argument :acceptance_waived, :string, allow_nil?: true
 
       change {Wardmast.Tasks.Issue.Changes.RequireAcceptanceCriteria, []}
+      change {Wardmast.Tasks.Issue.Changes.RequireBoundPermissions, []}
       change {Transition, transition: :promote}
       change {Wardmast.Tasks.Issue.Changes.RankOnPromote, []}
 

@@ -22,17 +22,24 @@ defmodule Wardmast.Guardrails.Report do
       not have.
     * `unreachable_binding` — a binding's `min_tier` is above every tier an
       attached subject holds, so no ticket can be granted it.
+    * `unbound_permission` — an open ticket or workspace/repo default declares a
+      permission (`prod_read`, `prod_ssh`, `secrets:<name>`, `research_read`)
+      with no binding in `guardrails.bindings`.
 
   With no rules and no `guardrails` block anywhere the report is `active: false`
   with no issues: nothing is configured, nothing is wrong.
   """
+
+  require Ash.Query
 
   alias Wardmast.Agents
   alias Wardmast.Agents.ModelFamily
   alias Wardmast.Agents.SecurityPolicy
   alias Wardmast.Guardrails
   alias Wardmast.Guardrails.Config
+  alias Wardmast.Guardrails.Permissions
   alias Wardmast.Guardrails.Rules
+  alias Wardmast.Tasks.Issue
   alias Wardmast.Tasks.Workspace
   alias Wardmast.Worker.GitCredential
   alias Wardmast.Worker.GitCredential.GitlabBot
@@ -54,7 +61,8 @@ defmodule Wardmast.Guardrails.Report do
       req_options: Keyword.get(opts, :req_options, [])
     ]
 
-    entries = Enum.map(workspaces, &workspace_entry(&1, rules, expiry))
+    open_by_ws = open_issues_by_workspace(workspaces, opts)
+    entries = Enum.map(workspaces, &workspace_entry(&1, rules, expiry, open_by_ws))
     inert = if rules == [], do: Enum.filter(entries, & &1.block?), else: []
 
     %{
@@ -81,7 +89,8 @@ defmodule Wardmast.Guardrails.Report do
   @spec posture(map(), keyword()) :: map()
   def posture(ws, opts \\ []) do
     rules = Keyword.get_lazy(opts, :rules, &Rules.all/0)
-    entry = workspace_entry(ws, rules, nil)
+    open_by_ws = open_issues_by_workspace([ws], opts)
+    entry = workspace_entry(ws, rules, nil, open_by_ws)
 
     %{
       "active" => rules != [],
@@ -93,7 +102,7 @@ defmodule Wardmast.Guardrails.Report do
   defp stringify_keys(map),
     do: Map.new(map, fn {k, v} -> {Atom.to_string(k), v} end)
 
-  defp workspace_entry(ws, rules, expiry_opts) do
+  defp workspace_entry(ws, rules, expiry_opts, open_by_ws) do
     name = ws_name(ws)
     block = Config.block(ws)
     subjects = attached_subjects(ws)
@@ -120,6 +129,7 @@ defmodule Wardmast.Guardrails.Report do
         Enum.flat_map(entries, & &1.issues) ++
           cap_issues(ws, block, Enum.map(subjects, &elem(&1, 1))) ++
           binding_issues(name, block, resolved) ++
+          unbound_permission_issues(ws, name, block, open_by_ws) ++
           secret_issues(ws, name, block) ++
           git_credential_issues(ws, name, rules != []) ++
           token_issues(name, tokens, refused) ++
@@ -234,6 +244,82 @@ defmodule Wardmast.Guardrails.Report do
       end
 
     dead ++ unknown
+  end
+
+  defp unbound_permission_issues(ws, name, block, open_by_ws) do
+    ticket_issues =
+      open_by_ws
+      |> Map.get(Map.get(ws, :id), [])
+      |> Enum.flat_map(fn issue ->
+        for perm <- Permissions.unbound(issue.permissions || [], block), do: {perm, issue.id}
+      end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(fn {perm, ids} ->
+        issue(
+          :unbound_permission,
+          name,
+          "permission #{perm} is declared on #{Enum.join(Enum.sort(ids), ", ")} " <>
+            "but has no binding in guardrails.bindings (add guardrails.bindings.#{perm} or remove it)"
+        )
+      end)
+
+    default_sources =
+      [{"guardrails.defaults", nil}] ++
+        for {repo, _} <- block |> Map.get("repos", %{}) |> map_or_empty(),
+            do: {"guardrails.repos.#{repo}.defaults", repo}
+
+    default_issues =
+      for {label, repo} <- default_sources,
+          perms = default_permissions(block, repo),
+          perm <- Permissions.unbound(perms, block) do
+        issue(
+          :unbound_permission,
+          name,
+          "#{label} declares #{perm}, which has no binding in guardrails.bindings"
+        )
+      end
+
+    ticket_issues ++ default_issues
+  end
+
+  defp default_permissions(block, nil) do
+    block |> Map.get("defaults", %{}) |> map_or_empty() |> Map.get("permissions") |> List.wrap()
+  end
+
+  defp default_permissions(block, repo) do
+    block
+    |> Map.get("repos", %{})
+    |> map_or_empty()
+    |> Map.get(repo, %{})
+    |> map_or_empty()
+    |> Map.get("defaults", %{})
+    |> map_or_empty()
+    |> Map.get("permissions")
+    |> List.wrap()
+  end
+
+  defp open_issues_by_workspace(workspaces, opts) do
+    case Keyword.fetch(opts, :open_issues) do
+      {:ok, issues} ->
+        Enum.group_by(issues, &Map.get(&1, :workspace_id))
+
+      :error ->
+        ws_ids = workspaces |> Enum.map(&Map.get(&1, :id)) |> Enum.filter(&is_binary/1)
+
+        if ws_ids == [] do
+          %{}
+        else
+          Issue
+          |> Ash.Query.filter(state != :closed and workspace_id in ^ws_ids)
+          |> Ash.Query.select([:id, :workspace_id, :permissions])
+          |> Ash.read!()
+          |> Enum.filter(&((&1.permissions || []) != []))
+          |> Enum.group_by(& &1.workspace_id)
+        end
+    end
+  rescue
+    _ -> %{}
   end
 
   # G14: every secret a binding names must exist in the workspace's secrets (or

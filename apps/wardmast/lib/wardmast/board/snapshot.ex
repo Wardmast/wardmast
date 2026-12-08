@@ -1040,14 +1040,15 @@ defmodule Wardmast.Board.Snapshot do
   # and yields no entry here), so Autopilot plans past the card and the board
   # says why. Only a guarded install evaluates anything.
   defp ticket_guardrail_holds(%Wardmast.Tasks.Workspace{} = default, issues, opts) do
-    if Wardmast.Guardrails.guarded?() do
-      issues
-      |> Enum.filter(&(Lifecycle.state_of(&1) == :queued and not epic?(&1)))
-      |> Enum.flat_map(&guardrail_hold(default, &1, opts))
-      |> Map.new()
-    else
-      %{}
-    end
+    guarded? = Wardmast.Guardrails.guarded?()
+
+    issues
+    |> Enum.filter(fn issue ->
+      Lifecycle.state_of(issue) == :queued and not epic?(issue) and
+        (guarded? or (Map.get(issue, :permissions) || []) != [])
+    end)
+    |> Enum.flat_map(&guardrail_hold(default, &1, guarded?, opts))
+    |> Map.new()
   rescue
     _ -> %{}
   end
@@ -1092,29 +1093,58 @@ defmodule Wardmast.Board.Snapshot do
     _ -> %{}
   end
 
-  defp guardrail_hold(default, issue, opts) do
+  defp guardrail_hold(default, issue, guarded?, opts) do
+    workspace = issue_workspace(default, issue)
+
+    case permission_hold(issue, workspace, guarded?) do
+      {:hold, _} = hold -> [{issue.id, hold}]
+      :ok when not is_nil(workspace) and guarded? -> model_hold(issue, workspace, opts)
+      :ok -> []
+    end
+  end
+
+  defp issue_workspace(default, issue) do
     ws_id = Map.get(issue, :workspace_id)
-    workspace = if ws_id in [nil, default.id], do: default, else: safe_workspace(ws_id)
+    if ws_id in [nil, default.id], do: default, else: safe_workspace(ws_id)
+  end
 
-    case {pending_grants(issue, workspace), workspace} do
-      {[_ | _] = pending, _} ->
-        [{issue.id, {:hold, pending_phrase(pending)}}]
+  defp permission_hold(issue, workspace, guarded?) do
+    permissions = Map.get(issue, :permissions) || []
 
-      {[], nil} ->
-        []
+    case pending_if_needed(issue, workspace, guarded?, permissions) do
+      [_ | _] = pending -> {:hold, pending_phrase(pending)}
+      [] -> check_unbound_permissions(permissions, workspace)
+    end
+  end
 
-      {[], workspace} ->
-        analysis =
-          Alternatives.analyse(issue, workspace,
-            routing_opts: Keyword.get(opts, :routing_opts, []),
-            repo: Map.get(issue, :repo)
-          )
+  defp pending_if_needed(_issue, _workspace, false, []), do: []
 
-        case analysis do
-          {:none, nil} -> [{issue.id, {:hold, "no eligible model"}}]
-          {:none, detail} -> [{issue.id, {:hold, "no eligible model: " <> detail}}]
-          _ -> []
-        end
+  defp pending_if_needed(issue, workspace, _guarded?, _permissions),
+    do: pending_grants(issue, workspace)
+
+  defp check_unbound_permissions([], _workspace), do: :ok
+
+  defp check_unbound_permissions(permissions, workspace) do
+    case Wardmast.Guardrails.Permissions.unbound(
+           permissions,
+           Wardmast.Guardrails.Config.block(workspace)
+         ) do
+      [] -> :ok
+      unbound -> {:hold, Wardmast.Guardrails.Permissions.unbound_phrase(unbound)}
+    end
+  end
+
+  defp model_hold(issue, workspace, opts) do
+    analysis =
+      Alternatives.analyse(issue, workspace,
+        routing_opts: Keyword.get(opts, :routing_opts, []),
+        repo: Map.get(issue, :repo)
+      )
+
+    case analysis do
+      {:none, nil} -> [{issue.id, {:hold, "no eligible model"}}]
+      {:none, detail} -> [{issue.id, {:hold, "no eligible model: " <> detail}}]
+      _ -> []
     end
   end
 

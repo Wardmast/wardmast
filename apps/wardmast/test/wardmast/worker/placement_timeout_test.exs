@@ -227,4 +227,35 @@ defmodule Wardmast.Worker.PlacementTimeoutTest do
     assert log =~ "reason=unschedulable"
     refute log =~ "timed out"
   end
+
+  test "remote placement forwards projection tunnels and grants to egress", ctx do
+    test = self()
+    put_app_env(:wardmast, :node_placement, placement_timeout_ms: 5_000)
+
+    projection = %{
+      Wardmast.Guardrails.Projection.sealed()
+      | granted: ["prod_read"],
+        hosts: ["replica.internal:5432"],
+        tunnels: [{5432, "replica.internal", 5432}]
+    }
+
+    egress = fn start_opts ->
+      send(test, {:egress_opts, start_opts})
+      ctx.egress.(start_opts)
+    end
+
+    task =
+      Task.async(fn ->
+        place(ctx, argv([]), [egress: egress, projection: projection], owner: self())
+      end)
+
+    assert_receive {:egress_opts, start_opts}, 5_000
+    assert {5432, "replica.internal", 5432} in Keyword.fetch!(start_opts, :tunnels)
+    grants = Keyword.fetch!(start_opts, :grants)
+    assert grants.("bd-cch1jh-run") == ["replica.internal:5432"]
+
+    assert_receive {:node_session, {:push, "assign", %{"run" => run}}}, 5_000
+    Session.node_event(ctx.session, "run.refused", %{"run" => run, "reason" => "done"})
+    Task.await(task)
+  end
 end

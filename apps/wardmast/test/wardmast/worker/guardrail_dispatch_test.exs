@@ -427,5 +427,71 @@ defmodule Wardmast.Worker.GuardrailDispatchTest do
       {:ok, _} = dispatch(task)
       assert latest_run(task.id).guardrail_decision == nil
     end
+
+    test "non-forced dispatch holds a queued ticket declaring an unbound permission even when unguarded" do
+      put_app_env(:wardmast, :guardrail_subject_rules, [])
+      ws = workspace!(%{"agent" => %{"type" => ["claude"]}})
+
+      task =
+        Ash.create!(
+          Issue,
+          %{title: "unbound prod", workspace_id: ws.id, issue_type: :task}
+        )
+        |> Ash.update!(%{}, action: :promote_to_ready)
+        |> Ash.update!(
+          %{permissions: ["prod_read"]},
+          context: %{guardrail_authority: :operator, permission_actor: "operator:cli"}
+        )
+
+      assert {:error, {:not_dispatchable, id, {:guardrail, detail}}} =
+               Dispatch.dispatch(task.id, repo: "r", start_driver: false)
+
+      assert id == task.id
+      assert detail =~ "prod_read"
+      assert no_runs?(task.id)
+    end
+
+    test "dispatched worker prompt lists which declared permissions are live" do
+      {:ok, ws} =
+        Ash.create(Workspace, %{
+          name: "gdd-prompt-#{System.unique_integer([:positive])}",
+          prefix: "gdp",
+          config: %{
+            "agent" => %{"type" => ["claude"]},
+            "git_credentials" => %{"legacy_operator" => true},
+            "guardrails" => %{
+              "bindings" => %{
+                "prod_read" => %{
+                  "enforced_read_only" => true,
+                  "env_from_secret" => %{"RO_DB_URL" => "prod_db"}
+                },
+                "research_read" => %{}
+              }
+            }
+          },
+          secrets: %{"prod_db" => "postgres://ro"}
+        })
+
+      task =
+        Ash.create!(
+          Issue,
+          %{
+            title: "live perms",
+            workspace_id: ws.id,
+            issue_type: :research,
+            difficulty: 1,
+            permissions: ["prod_read", "research_read"]
+          },
+          context: %{guardrail_authority: :operator, permission_actor: "operator:cli"}
+        )
+
+      {:ok, _result} = dispatch(task, repo: @repo, start_claude: true)
+      assert {:ok, prompt} = Wardmast.Worker.PromptLog.read(latest_run(task.id).id)
+
+      assert prompt =~ "PERMISSIONS"
+      assert prompt =~ "Granted (live in this run): prod_read, research_read"
+      assert prompt =~ "Environment variables live in container: RO_DB_URL"
+      assert prompt =~ "Research access: research_read is live"
+    end
   end
 end

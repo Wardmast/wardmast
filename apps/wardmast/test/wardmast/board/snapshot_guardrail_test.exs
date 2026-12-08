@@ -96,4 +96,23 @@ defmodule Wardmast.Board.SnapshotGuardrailTest do
     assert %{state: :blocked, reason: reason} = ready[real.id]
     assert reason == "held — guardrail (awaiting operator grant: prod_ssh)"
   end
+
+  test "an unbound permission holds the card even when subject rules are off" do
+    put_app_env(:wardmast, :guardrail_subject_rules, [])
+    ws = workspace!(["claude"])
+
+    real =
+      Ash.create!(
+        Issue,
+        %{title: "unbound prod", workspace_id: ws.id, permissions: ["prod_read"]},
+        context: %{guardrail_authority: :operator, permission_actor: "operator:cli"}
+      )
+
+    ready = load_ready(ws, [issue(real.id, ws, %{permissions: real.permissions})])
+
+    assert %{state: :blocked, reason: reason, hold: {:guardrail, detail}} = ready[real.id]
+    assert reason =~ "prod_read"
+    assert detail =~ "prod_read"
+    assert detail =~ "binding"
+  end
 end

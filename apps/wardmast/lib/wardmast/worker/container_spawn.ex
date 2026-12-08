@@ -1146,6 +1146,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
 
     with :ok <- remote_provider(provider),
          :ok <- container_backend(policy, provider),
+         :ok <- no_ssh_agent(Keyword.get(opts, :projection)),
          {:ok, agy_key} <- agy_credential(provider, opts),
          {:ok, git} <- GitCredential.remote_delivery(material),
          {:ok, worktree} <- fetch_worktree(opts),
@@ -1862,7 +1863,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
          {:ok, prompts} <- prompt_mounts(prompt_paths(argv)) do
       {secret, literal} =
         port_args
-        |> env_pairs(request)
+        |> remote_env_pairs(request)
         |> withhold(Map.get(request, :withheld, []), request.task_id)
         |> split_env()
 
@@ -2296,10 +2297,23 @@ defmodule Wardmast.Worker.ContainerSpawn do
 
   # The explicit pairs of the spawn plus the container's own. An offline (gate)
   # container carries none of the egress proxy's.
-  defp env_pairs(port_args, request, offline? \\ false) do
-    set = for {name, value} <- Map.get(port_args, :env, []), is_binary(value), do: {name, value}
-    pairs = Map.to_list(Map.new(set ++ request.env))
+  defp env_pairs(port_args, request, offline?) do
+    pairs = merge_env_pairs(Map.get(port_args, :env, []), request.env)
     if offline?, do: GateEnv.drop_proxy(pairs), else: pairs
+  end
+
+  # A remote container runs on its own image (`ENV PATH=/opt/arbiter/cli:$PATH`);
+  # sending the primary host's PATH in `spec["env"]` shadows it and hides `arb`.
+  defp remote_env_pairs(port_args, request) do
+    port_args
+    |> Map.get(:env, [])
+    |> Enum.reject(fn {name, _} -> name == "PATH" end)
+    |> merge_env_pairs(request.env)
+  end
+
+  defp merge_env_pairs(port_env, request_env) do
+    set = for {name, value} <- port_env, is_binary(value), do: {name, value}
+    Map.to_list(Map.new(set ++ request_env))
   end
 
   defp inherit_pairs(port_args, request, offline?),

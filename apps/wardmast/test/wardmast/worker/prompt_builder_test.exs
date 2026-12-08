@@ -87,6 +87,23 @@ defmodule Wardmast.Worker.PromptBuilderTest do
 
       refute plain =~ "PERMISSIONS"
     end
+
+    test "an unguarded spawn still lists declared permissions and which ones are live" do
+      prompt =
+        PromptBuilder.prompt_for_task(
+          task(%{issue_type: :research, permissions: ["prod_read", "research_read"]}),
+          projection: Projection.unguarded(),
+          research_grant: %{
+            granted?: false,
+            claims: [],
+            withheld: "this workspace has no guardrails.bindings.research_read"
+          }
+        )
+
+      assert prompt =~ "PERMISSIONS"
+      assert prompt =~ "prod_read"
+      assert prompt =~ "research_read"
+    end
   end
 
   test "work prompt is byte-identical for fixed inputs" do
