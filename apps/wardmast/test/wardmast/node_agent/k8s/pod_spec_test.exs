@@ -971,7 +971,17 @@ defmodule Wardmast.NodeAgent.K8s.PodSpecTest do
                "subPath" => "claude-config/state"
              }
 
-      assert mount_at(pod, state, "snapshotter")["readOnly"] == true
+      # Regression (v0.6.51): runc cannot mkdir a mountpoint under the snapshotter's
+      # read-only home, so the snapshotter must get no state mount at all.
+      assert mount_at(pod, state, "snapshotter") == nil
+
+      for c <- all_containers(pod),
+          m <- c["volumeMounts"],
+          String.starts_with?(m["mountPath"], codex_home() <> "/"),
+          c["name"] != "worker" do
+        # any nested mount outside the worker must be a dir `seed` already made
+        assert m["mountPath"] == codex_home() <> "/sessions"
+      end
     end
 
     test "the memory-backed volumes of a Codex pod are `run` and `config-home`" do
