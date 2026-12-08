@@ -1108,7 +1108,8 @@ defmodule Wardmast.Board.Snapshot do
     if ws_id in [nil, default.id], do: default, else: safe_workspace(ws_id)
   end
 
-  defp permission_hold(issue, workspace, guarded?) do
+  @doc false
+  def permission_hold(issue, workspace, guarded?) do
     permissions = Map.get(issue, :permissions) || []
 
     case pending_if_needed(issue, workspace, guarded?, permissions) do

@@ -276,6 +276,28 @@ defmodule Wardmast.Guardrails.Permissions do
   defp strip_default_port(key), do: String.replace(key, ~r/:443\z/, "")
 
   @doc """
+  Required permissions among `permissions` whose kind needs a workspace binding,
+  whether or not one exists. With guardrails off none of them is projected.
+  """
+  @spec bound_kind([String.t()]) :: [String.t()]
+  def bound_kind(permissions) when is_list(permissions) do
+    permissions
+    |> Enum.flat_map(fn raw ->
+      case parse(raw) do
+        {:ok, %{kind: kind, optional?: false} = parsed} when kind in @bound_kinds ->
+          [parsed.canonical]
+
+        _ ->
+          []
+      end
+    end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  def bound_kind(_), do: []
+
+  @doc """
   Required permissions among `permissions` that need a workspace binding in
   `guardrails.bindings` (`prod_read`, `prod_ssh`, `secrets:<name>`, `research_read`)
   and have none in `block`. Optional permissions (`?`) are excluded.

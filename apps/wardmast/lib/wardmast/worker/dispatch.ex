@@ -1887,13 +1887,15 @@ defmodule Wardmast.Worker.Dispatch do
 
   defp unbound_guardrail_hold(%Issue{permissions: permissions} = task)
        when is_list(permissions) and permissions != [] do
-    in_force = Wardmast.Tasks.Permissions.in_force(task)
-    block = Wardmast.Tasks.Permissions.workspace_block(task.workspace_id)
+    # Same checks, same order, as the board (`Board.Snapshot.permission_hold/3`),
+    # so a manual dispatch admits exactly what the board shows as ready.
+    workspace =
+      case task.workspace_id && Ash.get(Wardmast.Tasks.Workspace, task.workspace_id) do
+        {:ok, ws} -> ws
+        _ -> nil
+      end
 
-    case Wardmast.Guardrails.Permissions.unbound(in_force, block) do
-      [] -> :ok
-      unbound -> {:hold, Wardmast.Guardrails.Permissions.unbound_phrase(unbound)}
-    end
+    Wardmast.Board.Snapshot.permission_hold(task, workspace, true)
   end
 
   defp unbound_guardrail_hold(_task), do: :ok

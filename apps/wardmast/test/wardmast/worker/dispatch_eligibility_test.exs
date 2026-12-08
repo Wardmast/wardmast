@@ -142,4 +142,34 @@ defmodule Wardmast.Worker.DispatchEligibilityTest do
       assert forced_events(ws) == []
     end
   end
+
+  describe "a pending permission on an unguarded install" do
+    test "the board and a manual dispatch hold it with the same phrase", %{ws: ws} do
+      ws =
+        Ash.update!(ws, %{config: %{"guardrails" => %{"bindings" => %{"prod_ssh" => %{}}}}})
+
+      {:ok, task} =
+        Ash.create(
+          Issue,
+          %{
+            title: "awaits grant",
+            workspace_id: ws.id,
+            acceptance: "- ok",
+            permissions: ["prod_ssh"]
+          },
+          context: %{guardrail_authority: :coordinator, permission_actor: "coordinator:test"}
+        )
+
+      task = Ash.update!(task, %{}, action: :promote_to_ready)
+      assert Wardmast.Tasks.Permissions.pending(task) == ["prod_ssh"]
+      assert Wardmast.Guardrails.Rules.all() == []
+
+      assert {:hold, board_phrase} = Wardmast.Board.Snapshot.permission_hold(task, ws, false)
+      assert board_phrase =~ "awaiting"
+
+      assert {:error, {:not_dispatchable, _, hold}} = dispatch(task)
+      assert inspect(hold) =~ board_phrase
+      assert Worker.whereis(task.id) == nil
+    end
+  end
 end
