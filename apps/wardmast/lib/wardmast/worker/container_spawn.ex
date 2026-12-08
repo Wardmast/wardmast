@@ -2297,22 +2297,23 @@ defmodule Wardmast.Worker.ContainerSpawn do
 
   # The explicit pairs of the spawn plus the container's own. An offline (gate)
   # container carries none of the egress proxy's.
-  defp env_pairs(port_args, request, offline? \\ false) do
-    set = for {name, value} <- Map.get(port_args, :env, []), is_binary(value), do: {name, value}
-    pairs = Map.to_list(Map.new(set ++ request.env))
+  defp env_pairs(port_args, request, offline?) do
+    pairs = merge_env_pairs(Map.get(port_args, :env, []), request.env)
     if offline?, do: GateEnv.drop_proxy(pairs), else: pairs
   end
 
   # A remote container runs on its own image (`ENV PATH=/opt/arbiter/cli:$PATH`);
   # sending the primary host's PATH in `spec["env"]` shadows it and hides `arb`.
   defp remote_env_pairs(port_args, request) do
-    set =
-      for {name, value} <- Map.get(port_args, :env, []),
-          is_binary(value),
-          name != "PATH",
-          do: {name, value}
+    port_args
+    |> Map.get(:env, [])
+    |> Enum.reject(fn {name, _} -> name == "PATH" end)
+    |> merge_env_pairs(request.env)
+  end
 
-    Map.to_list(Map.new(set ++ request.env))
+  defp merge_env_pairs(port_env, request_env) do
+    set = for {name, value} <- port_env, is_binary(value), do: {name, value}
+    Map.to_list(Map.new(set ++ request_env))
   end
 
   defp inherit_pairs(port_args, request, offline?),
