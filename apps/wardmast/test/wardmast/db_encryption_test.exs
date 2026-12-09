@@ -356,6 +356,44 @@ defmodule Wardmast.DbEncryptionTest do
       assert DbEncryption.file_state(backup) == :encrypted
     end
 
+    test "a real Wardmast.Repo pool boots on a fresh path encrypted, and the data is not in the file",
+         %{tmp_dir: dir} do
+      path = Path.join(dir, "pool.sqlite3")
+      System.put_env("WARDMAST_DB_KEY", @raw_key)
+
+      repo_opts = [name: :db_encryption_pool, database: path, pool_size: 3, journal_mode: :wal]
+      pid = start_supervised!({Wardmast.Repo, repo_opts}, id: :pool_1)
+
+      for sql <- [
+            "create table t(v text)",
+            "insert into t values ('secret-pool-row')"
+          ] do
+        {:ok, _} = Ecto.Adapters.SQL.query(pid, sql, [])
+      end
+
+      # checkpoint so the row is in the main file, then look at the bytes
+      {:ok, _} = Ecto.Adapters.SQL.query(pid, "PRAGMA wal_checkpoint(TRUNCATE)", [])
+      assert DbEncryption.file_state(path) == :encrypted
+      refute File.read!(path) =~ "secret-pool-row"
+
+      stop_supervised!(:pool_1)
+
+      # a restart with the same key reads it back
+      pid = start_supervised!({Wardmast.Repo, repo_opts}, id: :pool_2)
+
+      assert {:ok, %{rows: [["secret-pool-row"]]}} =
+               Ecto.Adapters.SQL.query(pid, "select v from t", [])
+
+      stop_supervised!(:pool_2)
+
+      # and with no key the boot is refused rather than silently misreading
+      System.delete_env("WARDMAST_DB_KEY")
+
+      assert_raise RuntimeError, ~r/WARDMAST_DB_KEY/, fn ->
+        Wardmast.Repo.init(:supervisor, repo_opts)
+      end
+    end
+
     test "status/1 reports SQLCipher mode for a live encrypted DB", %{tmp_dir: dir} do
       plain = seeded_plain_db(Path.join(dir, "plain.sqlite3"))
       db = Path.join(dir, "arbiter.sqlite3")
