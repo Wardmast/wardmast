@@ -242,7 +242,11 @@ defmodule Wardmast.Accounts.EndpointTest do
         endpoint_config: %{"kind" => "vertex", "region" => "us-east5", "project_id" => "p1"}
       }
 
-      assert Endpoint.egress_infra(vertex_reg) == ["us-east5-aiplatform.googleapis.com:443"]
+      assert Endpoint.egress_infra(vertex_reg) == [
+               "us-east5-aiplatform.googleapis.com:443",
+               "oauth2.googleapis.com:443",
+               "www.googleapis.com:443"
+             ]
 
       vertex_global = %ProviderAccount{
         provider: :claude,
@@ -250,7 +254,23 @@ defmodule Wardmast.Accounts.EndpointTest do
         endpoint_config: %{"kind" => "vertex", "region" => "global", "project_id" => "p1"}
       }
 
-      assert Endpoint.egress_infra(vertex_global) == ["aiplatform.googleapis.com:443"]
+      assert Endpoint.egress_infra(vertex_global) == [
+               "aiplatform.googleapis.com:443",
+               "oauth2.googleapis.com:443",
+               "www.googleapis.com:443"
+             ]
+
+      vertex_custom_url = %ProviderAccount{
+        provider: :claude,
+        slug: "vc",
+        endpoint_config: %{
+          "kind" => "vertex",
+          "region" => "us-east5",
+          "base_url" => "https://vertex-gw.corp.internal"
+        }
+      }
+
+      assert Endpoint.egress_infra(vertex_custom_url) == ["vertex-gw.corp.internal:443"]
     end
 
     test "config_env emits CLI env vars and model_map env vars for each mode" do
@@ -346,6 +366,27 @@ defmodule Wardmast.Accounts.EndpointTest do
 
       assert {:ok, [{"ANTHROPIC_API_KEY", "ws-secret-val"}]} =
                Endpoint.credential_env(custom, workspace: ws)
+
+      # Direct %Workspace{} or workspace_id string targets (Checks / ClaudeInvoker) also resolve secret:
+      {:ok, persisted} =
+        Accounts.create_account(%{
+          "provider" => "claude",
+          "slug" => "sec-target-#{System.unique_integer([:positive])}",
+          "endpoint_config" => %{
+            "kind" => "custom_base_url",
+            "base_url" => "https://proxy.corp",
+            "credential_ref" => "secret:corp_claude_key",
+            "credential_env_var" => "CORP_GATEWAY_KEY"
+          }
+        })
+
+      {:ok, _} = Accounts.attach_workspace(ws.id, :claude, persisted.id)
+
+      assert {:ok, [{"CORP_GATEWAY_KEY", "ws-secret-val"}]} = Endpoint.credential_env(ws)
+      assert {:ok, [{"CORP_GATEWAY_KEY", "ws-secret-val"}]} = Endpoint.credential_env(ws.id)
+      assert Map.new(Endpoint.spawn_env(ws))["CORP_GATEWAY_KEY"] == "ws-secret-val"
+      assert Map.new(Endpoint.spawn_env(ws.id))["CORP_GATEWAY_KEY"] == "ws-secret-val"
+      assert "CORP_GATEWAY_KEY" in Endpoint.configured_credential_env_vars()
     end
 
     test "map_model translates tier/family/explicit names" do
@@ -401,6 +442,11 @@ defmodule Wardmast.Accounts.EndpointTest do
       })
 
       refute Endpoint.oauth_account?(api_only_acct.id)
+    end
+
+    test "doctor_report/2 rescues Ash failures and returns []" do
+      assert Endpoint.doctor_report(nil, read_workspaces: fn -> raise "ash read failed" end) ==
+               []
     end
   end
 end

@@ -187,7 +187,13 @@ defmodule Wardmast.Worker.ContainerSpawnEndpointTest do
 
       assert {:ok, req_v} = ContainerSpawn.prepare(Keyword.put(base_opts, :workspace, ws_v))
       assert_received {:egress_opts, opts_v}
-      assert Keyword.fetch!(opts_v, :infra) == ["us-east5-aiplatform.googleapis.com:443"]
+
+      assert Keyword.fetch!(opts_v, :infra) == [
+               "us-east5-aiplatform.googleapis.com:443",
+               "oauth2.googleapis.com:443",
+               "www.googleapis.com:443"
+             ]
+
       refute "api.anthropic.com:443" in Keyword.fetch!(opts_v, :infra)
 
       assert {:ok, wrapped_v} =
@@ -284,6 +290,77 @@ defmodule Wardmast.Worker.ContainerSpawnEndpointTest do
                )
 
       assert pod["kind"] == "Pod"
+    end
+
+    test "custom credential_env_var secret stays in spec secrets and is redacted from remote --resume transcripts",
+         %{base_opts: base_opts} do
+      custom_secret = "corp-gw-secret-value-9988"
+      System.put_env("POD_CUSTOM_GW_KEY", custom_secret)
+      on_exit(fn -> System.delete_env("POD_CUSTOM_GW_KEY") end)
+
+      {ws, acct} =
+        account_with_endpoint!(%{
+          "kind" => "custom_base_url",
+          "base_url" => "https://gw.corp.internal:8443",
+          "credential_ref" => "env:POD_CUSTOM_GW_KEY",
+          "credential_env_var" => "CORP_GATEWAY_KEY"
+        })
+
+      node = %{id: Ecto.UUID.generate(), kind: :cluster, caps: %{"image" => "registry"}}
+      ref = "registry.example/arbiter/claude@sha256:" <> String.duplicate("d", 64)
+
+      sid = "7a2e0c52-3c7a-4a55-9d0e-6b1c1f6a2b11"
+      prior_cfg = Path.join(base_opts[:tmp_dir], "prior-cfg")
+      prior_path = Path.join([prior_cfg, "projects", "-old-cwd", "#{sid}.jsonl"])
+      File.mkdir_p!(Path.dirname(prior_path))
+
+      File.write!(
+        prior_path,
+        Jason.encode!(%{"type" => "assistant", "message" => "token=#{custom_secret}"}) <> "\n"
+      )
+
+      {:ok, task} =
+        Ash.create(Wardmast.Tasks.Issue, %{
+          title: "remote custom cred redact",
+          workspace_id: ws.id
+        })
+
+      {:ok, _} =
+        Ash.create(Wardmast.Workers.Run, %{
+          task_id: task.id,
+          task_title: "t",
+          repo: "r/r",
+          state: :finished,
+          outcome: :interrupted,
+          started_at: DateTime.utc_now(),
+          session_id: sid,
+          config_dir: prior_cfg,
+          provider: "claude"
+        })
+
+      remote_opts =
+        base_opts
+        |> Keyword.put(:task_id, task.id)
+        |> Keyword.put(:node, node)
+        |> Keyword.put(:account, acct)
+        |> Keyword.put(:publish, stub: fn _ -> {:ok, %{ref: ref}} end)
+
+      assert {:ok, request} = ContainerSpawn.prepare_remote(remote_opts)
+
+      assert {:ok, spec} =
+               ContainerSpawn.remote_spec(
+                 request,
+                 %{argv: ["claude", "--print", "--resume", sid, "continue"], env: []},
+                 "run-custom-cred"
+               )
+
+      assert spec["secrets"]["CORP_GATEWAY_KEY"] == custom_secret
+      refute Map.has_key?(spec["env"], "CORP_GATEWAY_KEY")
+
+      slug = Wardmast.Usage.ClaudeSessionFile.project_slug(request.worktree)
+      seeded = File.read!(Path.join([request.config_dir, "projects", slug, "#{sid}.jsonl"]))
+      refute seeded =~ custom_secret
+      assert seeded =~ "[REDACTED]"
     end
   end
 end

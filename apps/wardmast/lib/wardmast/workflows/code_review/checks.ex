@@ -188,7 +188,8 @@ defmodule Wardmast.Workflows.CodeReview.Checks do
   defp persist_review_transcript(_raw, _state), do: :ok
 
   defp review_redact_values(%{workspace: %Wardmast.Tasks.Workspace{} = ws}) do
-    Wardmast.Tasks.Workspace.worker_env_secret_values(ws)
+    Wardmast.Tasks.Workspace.worker_env_secret_values(ws) ++
+      Wardmast.Accounts.Endpoint.resolved_credential_values(ws)
   end
 
   defp review_redact_values(_state), do: []
@@ -335,7 +336,8 @@ defmodule Wardmast.Workflows.CodeReview.Checks do
   #
   # bd-7r0qrj: allowlisted — the reviewer CLI must not inherit the server's
   # secrets or another provider's credential.
-  defp build_invoke_env(workspace),
+  @doc false
+  def build_invoke_env(workspace),
     do:
       SpawnEnv.cmd_env(
         ConfigDir.env(workspace) ++ Wardmast.Accounts.Endpoint.spawn_env(workspace),

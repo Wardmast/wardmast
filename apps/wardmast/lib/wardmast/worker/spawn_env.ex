@@ -65,6 +65,7 @@ defmodule Wardmast.Worker.SpawnEnv do
       dev server cannot touch the live database or port.
   """
 
+  alias Wardmast.Accounts.Endpoint
   alias Wardmast.Agents.CredentialStore
   alias Wardmast.Agents.Gemini.ConfigDir, as: GeminiConfigDir
   alias Wardmast.Worker.ReleaseEnv
@@ -207,10 +208,20 @@ defmodule Wardmast.Worker.SpawnEnv do
   def drop_foreign_credentials(pairs, provider) do
     provider = normalize_provider(provider)
 
+    custom_claude_vars =
+      if provider == "claude", do: [], else: Endpoint.configured_credential_env_vars()
+
     Enum.reject(pairs, fn {name, _} ->
-      owner = credential_owner(name)
+      owner = credential_owner(name, custom_claude_vars)
       owner != nil and owner != provider
     end)
+  end
+
+  defp credential_owner(name, custom_claude_vars) do
+    case credential_owner(name) do
+      nil -> if(name in custom_claude_vars, do: "claude", else: nil)
+      owner -> owner
+    end
   end
 
   defp unset_pairs(provider, os) do

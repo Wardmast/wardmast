@@ -277,5 +277,120 @@ defmodule Wardmast.Agents.ClaudeEndpointTest do
       assert captured =~ "ANTHROPIC_BASE_URL=https://local-gw.corp.example/v1"
       assert captured =~ "ANTHROPIC_API_KEY=local-sandbox-secret"
     end
+
+    @tag :tmp_dir
+    test "custom credential_env_var is redacted from ClaudeSession output and dropped for non-claude providers",
+         %{tmp_dir: dir} do
+      secret_val = "corp-gw-secret-redact-1234"
+      System.put_env("EP_CUSTOM_VAR_REF", secret_val)
+      on_exit(fn -> System.delete_env("EP_CUSTOM_VAR_REF") end)
+
+      {ws, _acct} =
+        attach_claude_account!(%{
+          "kind" => "custom_base_url",
+          "base_url" => "https://gw.corp.example/v1",
+          "credential_ref" => "env:EP_CUSTOM_VAR_REF",
+          "credential_env_var" => "CORP_GATEWAY_KEY"
+        })
+
+      # Non-claude providers drop Claude's custom credential_env_var via SpawnEnv
+      codex_env =
+        SpawnEnv.drop_foreign_credentials(
+          [{"CORP_GATEWAY_KEY", secret_val}, {"OPENAI_API_KEY", "ok"}],
+          "codex"
+        )
+
+      assert codex_env == [{"OPENAI_API_KEY", "ok"}]
+
+      claude_env =
+        SpawnEnv.drop_foreign_credentials(
+          [{"CORP_GATEWAY_KEY", secret_val}, {"OPENAI_API_KEY", "nope"}],
+          "claude"
+        )
+
+      assert claude_env == [{"CORP_GATEWAY_KEY", secret_val}]
+
+      # ClaudeSession redacts the custom credential_env_var value from output lines
+      task_id = "ep-custom-redact-#{System.unique_integer([:positive])}"
+      {:ok, worker_pid} = Worker.start(task_id: task_id, repo: "arbiter")
+      on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(worker_pid, :normal) end)
+
+      sandbox_none =
+        Wardmast.Agents.SecurityPolicy.resolve(nil, %{
+          "sandbox" => %{"backend" => "none", "egress" => "open"}
+        })
+
+      {:ok, _port} =
+        ClaudeSession.start(
+          owner: worker_pid,
+          worktree_path: dir,
+          command: ["sh", "-c", ~s(echo "gw=$CORP_GATEWAY_KEY"; echo "arb done")],
+          env: Claude.spawn_env(workspace: ws),
+          workspace: ws,
+          security_policy: sandbox_none
+        )
+
+      deadline = System.monotonic_time(:millisecond) + 3_000
+
+      wait_exit = fn f ->
+        case Worker.state(worker_pid).meta do
+          %{exit_status: s} when not is_nil(s) ->
+            s
+
+          _ ->
+            if System.monotonic_time(:millisecond) >= deadline do
+              flunk("timed out waiting for worker exit")
+            else
+              Process.sleep(20)
+              f.(f)
+            end
+        end
+      end
+
+      _ = wait_exit.(wait_exit)
+      lines = Worker.state(worker_pid).meta.output_lines
+      refute Enum.any?(lines, &String.contains?(&1, secret_val))
+      assert Enum.any?(lines, &String.contains?(&1, "[REDACTED]"))
+    end
+
+    @tag :tmp_dir
+    test "Loop.Discovery.ClaudeInvoker resolves secret: credential_ref via workspace_id", %{
+      tmp_dir: dir
+    } do
+      {ws, _acct} =
+        attach_claude_account!(
+          %{
+            "kind" => "custom_base_url",
+            "base_url" => "https://discover-gw.corp.example/v1",
+            "credential_ref" => "secret:discover_key",
+            "credential_env_var" => "CORP_GATEWAY_KEY"
+          },
+          attrs: %{
+            name: "discover-sec-#{System.unique_integer([:positive])}",
+            secrets: %{"discover_key" => "discover-secret-token"}
+          }
+        )
+
+      env_dump = Path.join(dir, "invoker-env.txt")
+      stub = Path.join(dir, "claude")
+
+      File.write!(stub, """
+      #!/bin/sh
+      env > "#{env_dump}"
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":0,"usage":{}}'
+      """)
+
+      File.chmod!(stub, 0o755)
+      old_path = System.get_env("PATH") || ""
+      System.put_env("PATH", "#{dir}:#{old_path}")
+      on_exit(fn -> System.put_env("PATH", old_path) end)
+
+      assert {:ok, "ok", _usage} =
+               Wardmast.Loop.Discovery.ClaudeInvoker.invoke("hi", workspace_id: ws.id)
+
+      captured = File.read!(env_dump)
+      assert captured =~ "ANTHROPIC_BASE_URL=https://discover-gw.corp.example/v1"
+      assert captured =~ "CORP_GATEWAY_KEY=discover-secret-token"
+    end
   end
 end

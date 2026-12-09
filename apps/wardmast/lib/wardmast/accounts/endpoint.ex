@@ -25,6 +25,7 @@ defmodule Wardmast.Accounts.Endpoint do
   alias Wardmast.Tasks.Workspace
 
   require Ash.Query
+  require Logger
 
   @kinds ~w(anthropic_api custom_base_url bedrock vertex)
   @keys ~w(kind base_url region project_id model_map credential_ref credential_env_var)
@@ -409,10 +410,20 @@ defmodule Wardmast.Accounts.Endpoint do
   end
 
   @doc """
-  The configured credential env var name for an account (used to ensure secret splitting
-  and worker env allowlisting keep it off plain client args / logs).
+  The configured credential env var name for an account or target (used to ensure
+  secret splitting, transcript redaction, and worker env allowlisting keep it off
+  plain client args and logs).
   """
-  @spec credential_env_var(ProviderAccount.t() | map() | nil) :: String.t() | nil
+  @spec credential_env_var(
+          ProviderAccount.t()
+          | Workspace.t()
+          | keyword()
+          | map()
+          | String.t()
+          | nil
+        ) ::
+          String.t() | nil
+  def credential_env_var(nil), do: nil
   def credential_env_var(%ProviderAccount{endpoint_config: cfg}), do: credential_env_var(cfg)
 
   def credential_env_var(%{"credential_ref" => ref} = cfg) when is_binary(ref) and ref != "" do
@@ -422,13 +433,67 @@ defmodule Wardmast.Accounts.Endpoint do
   def credential_env_var(%{"credential_env_var" => var}) when is_binary(var) and var != "",
     do: var
 
-  def credential_env_var(_), do: nil
+  def credential_env_var(%{}), do: nil
+
+  def credential_env_var(target) do
+    case resolve_account(target) do
+      %ProviderAccount{} = acct -> credential_env_var(acct)
+      nil -> nil
+    end
+  end
+
+  @doc """
+  All distinct `endpoint_config` credential env var names configured across Claude
+  provider accounts. Best-effort: returns `[]` if the database is unavailable.
+  """
+  @spec configured_credential_env_vars() :: [String.t()]
+  def configured_credential_env_vars do
+    ProviderAccount
+    |> Ash.Query.filter(provider == :claude)
+    |> Ash.read!()
+    |> Enum.flat_map(fn acct ->
+      case credential_env_var(acct) do
+        var when is_binary(var) and var != "" -> [var]
+        _ -> []
+      end
+    end)
+    |> Enum.uniq()
+  rescue
+    _ -> []
+  catch
+    :exit, _ -> []
+  end
+
+  @doc """
+  Resolve any `endpoint_config["credential_ref"]` secret values for `target`
+  so callers can include them in redaction lists. Returns `[]` on miss or error.
+  """
+  @spec resolved_credential_values(
+          ProviderAccount.t() | Workspace.t() | keyword() | String.t() | nil,
+          keyword()
+        ) :: [String.t()]
+  def resolved_credential_values(target, opts \\ []) do
+    case credential_env(target, opts) do
+      {:ok, pairs} ->
+        for {_k, val} <- pairs, is_binary(val) and val != "", do: val
+
+      {:error, _} ->
+        []
+    end
+  rescue
+    _ -> []
+  catch
+    :exit, _ -> []
+  end
 
   @doc """
   Resolve an account's `endpoint_config[\"credential_ref\"]` into `[{env_var, value}]`.
   Returns `{:ok, []}` when no `credential_ref` is configured.
   """
-  @spec credential_env(ProviderAccount.t() | Workspace.t() | keyword() | nil, keyword()) ::
+  @spec credential_env(
+          ProviderAccount.t() | Workspace.t() | keyword() | String.t() | nil,
+          keyword()
+        ) ::
           {:ok, [{String.t(), String.t()}]} | {:error, term()}
   def credential_env(target, opts \\ []) do
     ws = target_workspace(target, opts)
@@ -444,8 +509,15 @@ defmodule Wardmast.Accounts.Endpoint do
   end
 
   defp target_workspace(target, opts) do
-    Keyword.get(opts, :workspace) || if(is_list(target), do: Keyword.get(target, :workspace))
+    Keyword.get(opts, :workspace) || target_workspace_from_target(target)
   end
+
+  defp target_workspace_from_target(target) when is_list(target),
+    do: Keyword.get(target, :workspace) || Keyword.get(target, :workspace_id)
+
+  defp target_workspace_from_target(%Workspace{} = ws), do: ws
+  defp target_workspace_from_target(id) when is_binary(id), do: id
+  defp target_workspace_from_target(_), do: nil
 
   defp resolve_ref_pair(ref, cfg, ws) do
     raw = secret_raw_context(ws)
@@ -559,10 +631,21 @@ defmodule Wardmast.Accounts.Endpoint do
 
   def egress_infra_for_config(cfg) do
     case {kind(cfg), non_empty_string?(cfg["base_url"])} do
-      {"anthropic_api", _} -> @default_egress
-      {_, true} -> [url_host_port!(cfg["base_url"])]
-      {"bedrock", false} -> ["bedrock-runtime.#{cfg["region"]}.amazonaws.com:443"]
-      {"vertex", false} -> [vertex_host_port(cfg["region"])]
+      {"anthropic_api", _} ->
+        @default_egress
+
+      {_, true} ->
+        [url_host_port!(cfg["base_url"])]
+
+      {"bedrock", false} ->
+        ["bedrock-runtime.#{cfg["region"]}.amazonaws.com:443"]
+
+      {"vertex", false} ->
+        [
+          vertex_host_port(cfg["region"]),
+          "oauth2.googleapis.com:443",
+          "www.googleapis.com:443"
+        ]
     end
   end
 
@@ -653,9 +736,10 @@ defmodule Wardmast.Accounts.Endpoint do
   endpoint (e.g. `egress: :open` or non-container sandbox on a non-`anthropic_api`
   account) or whose `credential_ref` fails to resolve.
   """
-  @spec doctor_report([Workspace.t()] | nil) :: [map()]
-  def doctor_report(workspaces \\ nil) do
-    workspaces = workspaces || Ash.read!(Workspace)
+  @spec doctor_report([Workspace.t()] | nil, keyword()) :: [map()]
+  def doctor_report(workspaces \\ nil, opts \\ []) do
+    read_workspaces = Keyword.get(opts, :read_workspaces, fn -> Ash.read!(Workspace) end)
+    workspaces = workspaces || read_workspaces.()
     accounts = Accounts.list_accounts(provider: :claude)
 
     Enum.map(accounts, fn acct ->
@@ -679,6 +763,14 @@ defmodule Wardmast.Accounts.Endpoint do
         "credential_issue" => cred_issue
       }
     end)
+  rescue
+    e ->
+      Logger.warning("Endpoint.doctor_report/1 failed: #{Exception.message(e)}")
+      []
+  catch
+    :exit, reason ->
+      Logger.warning("Endpoint.doctor_report/1 exited: #{inspect(reason)}")
+      []
   end
 
   defp workspace_uses_account?(ws, account_id) do
