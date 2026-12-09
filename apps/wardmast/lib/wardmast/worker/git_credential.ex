@@ -302,18 +302,19 @@ defmodule Wardmast.Worker.GitCredential do
       "git_credentials.legacy_operator: true"
   end
 
+  # A self-hosted GitHub (GHE) host with no explicit api_url must target its own
+  # REST API (`https://<host>/api/v3`), never public api.github.com.
+  defp default_api_url(url, _host, _gitlab?) when is_binary(url) and url != "", do: url
+  defp default_api_url(other, _host, true), do: other
+  defp default_api_url(other, host, false) when host in ["github.com", ""], do: other
+  defp default_api_url(other, host, false) when is_binary(host), do: "https://#{host}/api/v3"
+  defp default_api_url(other, _host, false), do: other
+
   defp parse_entry(entry) do
     gitlab? = entry["kind"] in ["gitlab_project_token", "gitlab_bot_token"]
     host = entry["host"] || if(gitlab?, do: "gitlab.com", else: "github.com")
 
-    # A self-hosted GitHub (GHE) host with no explicit api_url must target its own
-    # REST API (`https://<host>/api/v3`), never public api.github.com.
-    api_url =
-      case entry["api_url"] do
-        url when is_binary(url) and url != "" -> url
-        _ when not gitlab? and host not in ["github.com", "", nil] -> "https://#{host}/api/v3"
-        other -> other
-      end
+    api_url = default_api_url(entry["api_url"], host, gitlab?)
 
     %{
       kind: String.to_existing_atom(entry["kind"]),
