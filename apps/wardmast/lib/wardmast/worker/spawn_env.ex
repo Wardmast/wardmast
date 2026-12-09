@@ -141,6 +141,8 @@ defmodule Wardmast.Worker.SpawnEnv do
   def port_env(extras, provider, os \\ :os.type()) when is_list(extras) do
     provider = normalize_provider(provider)
 
+    extras = Wardmast.Forge.Trust.worker_env() ++ extras
+
     (unset_pairs(provider, os) ++ drop_foreign_credentials(extras, provider))
     |> ReleaseEnv.port_env()
     |> dedupe()

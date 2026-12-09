@@ -397,6 +397,47 @@ defmodule Wardmast.Worker.GitCredentialTest do
       refute Map.has_key?(worker_body["permissions"], "actions")
     end
 
+    test "a GHE host without api_url mints against that host, never api.github.com" do
+      {key, pem} = rsa_pem()
+      _ = key
+      test_pid = self()
+
+      ws =
+        workspace(
+          %{
+            "repos" => %{
+              "tonic" => %{
+                "kind" => "github_app",
+                "host" => "ghe.corp",
+                "app_id" => "42",
+                "installation_id" => "7",
+                "private_key_secret" => "APP_KEY"
+              }
+            }
+          },
+          %{"APP_KEY" => pem}
+        )
+
+      Req.Test.stub(@http, fn conn ->
+        send(test_pid, {:mint, conn.host, conn.request_path})
+
+        conn
+        |> Plug.Conn.put_status(201)
+        |> Req.Test.json(%{"token" => "ghs_x", "expires_at" => "2099-01-01T00:00:00Z"})
+      end)
+
+      assert {:ok, _} =
+               GitCredential.materialize(
+                 plan(ws, "tonic"),
+                 ws,
+                 [remote: "acme/tonic"] ++ req_options()
+               )
+
+      assert_receive {:mint, host, path}
+      assert host == "ghe.corp"
+      assert path == "/api/v3/app/installations/7/access_tokens"
+    end
+
     test "mints an installation token restricted to the one repo, with no gist or delete rights",
          %{ws: ws, key: key} do
       test_pid = self()

@@ -1145,6 +1145,17 @@
         mcp: {:intentional, "Host/credential posture diagnostic read by `arb doctor`; an operator-host fact a coordinator cannot act on."}
       }
     },
+    %{
+      id: "misc/diag_forge_reachability",
+      title: "Diag: self-hosted forge reachability with the configured CA",
+      mcp: nil,
+      cli: ["arb doctor"],
+      rest: ["GET /api/server/forge_reach"],
+      status: :excluded,
+      absent: %{
+        mcp: {:intentional, "Host/network posture diagnostic read by `arb doctor`; an operator-host fact a coordinator cannot act on."}
+      }
+    },
     # ---- workspace ----
     %{
       id: "workspace/list_workspaces",
