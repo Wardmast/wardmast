@@ -14,6 +14,12 @@ on:
         type: boolean
         default: false
 
+# Single Rust toolchain pin for every job that builds mdex_native from source.
+# Must be >= mdex_native_nif's rust-version (guarded by
+# apps/wardmast/test/wardmast/release_rust_pin_test.exs).
+env:
+  RUST_VERSION: "1.95.0"
+
 jobs:
   build:
     name: Build OTP Release
@@ -119,7 +125,6 @@ jobs:
         # here rather than downloaded. Keep RUST_VERSION at or above the
         # `rust-version` in deps/mdex_native/native/mdex_native_nif/Cargo.toml.
         run: |
-          RUST_VERSION="1.91.0"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path
           echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
@@ -355,7 +360,6 @@ jobs:
 
       - name: Install Rust toolchain
         run: |
-          RUST_VERSION="1.91.0"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path
           echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
@@ -641,7 +645,6 @@ jobs:
         # deps/mdex_native/native/mdex_native_nif/Cargo.toml). The runner image
         # carries rustup; install it only if a future image drops it.
         run: |
-          RUST_VERSION="1.91.0"
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
@@ -801,9 +804,6 @@ jobs:
     permissions:
       contents: write
 
-    env:
-      RUST_VERSION: "1.91.0"
-
     steps:
       - uses: actions/checkout@v4
 
@@ -943,9 +943,6 @@ jobs:
 
     permissions:
       contents: write
-
-    env:
-      RUST_VERSION: "1.91.0"
 
     steps:
       - uses: actions/checkout@v4
@@ -1113,7 +1110,6 @@ jobs:
         # deps/mdex_native/native/mdex_native_nif/Cargo.toml). The runner image
         # carries rustup; install it only if a future image drops it.
         run: |
-          RUST_VERSION="1.91.0"
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
