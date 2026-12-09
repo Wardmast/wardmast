@@ -265,6 +265,11 @@
       cli: :same,
       rest: :same
     },
+    "endpoint_config" => %{
+      mcp: {:none, "enterprise endpoint and secret pointers are operator-only"},
+      cli: "endpoint_kind",
+      rest: :same
+    },
     "identity_source" => {:internal, "set by the credential attach / login flows, never typed"},
     "identity_verified_at" => {:internal, "set by identity verification, never typed"},
     "merged_into_id" => {:internal, "written by the typed merge operation (`arb account merge`)"}
@@ -292,6 +297,11 @@
     "spend_mode" => :same,
     "spend_metered" => :same,
     "budget_split" => :same,
+    "endpoint_config" => %{
+      mcp: {:none, "enterprise endpoint and secret pointers are operator-only"},
+      cli: "endpoint_kind",
+      rest: :same
+    },
     "provider_account_ref" =>
       {:internal,
        "create-only: the provider's own uuid is asserted at creation (`Wardmast.Accounts.Fields`)"},

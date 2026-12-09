@@ -218,11 +218,25 @@ defmodule WardmastCli.Cmd.Account do
 
   @quota_keys Enum.map(@quota_switches, fn {key, _} -> Atom.to_string(key) end)
 
+  @endpoint_switches [
+    endpoint_kind: :string,
+    endpoint_base_url: :string,
+    endpoint_region: :string,
+    endpoint_project_id: :string,
+    endpoint_model_map: [:string, :keep],
+    endpoint_credential_ref: :string,
+    endpoint_credential_env_var: :string,
+    unset_endpoint: [:string, :keep]
+  ]
+
+  @endpoint_clearable ~w(base_url region project_id model_map credential_ref credential_env_var)
+
   @doc "The `quota_config` keys `account create|set` has a flag for."
   @spec quota_keys() :: [String.t()]
   def quota_keys, do: @quota_keys
 
   @switches @quota_switches ++
+              @endpoint_switches ++
               [
                 provider: :string,
                 label: :string,
@@ -448,6 +462,7 @@ defmodule WardmastCli.Cmd.Account do
       |> maybe_put("provider_org_ref", opts[:provider_org_ref])
       |> maybe_put("enabled", if(opts[:disable], do: false))
       |> maybe_put_quota_config(opts, create: true)
+      |> maybe_put_endpoint_config(opts, create: true)
 
     case Client.post("/api/accounts", payload) do
       {:ok, account} -> emit_written(account, "created", mode)
@@ -468,11 +483,12 @@ defmodule WardmastCli.Cmd.Account do
       |> maybe_put_attrs(opts)
       |> maybe_put_ceiling(opts)
       |> maybe_put_quota_config(opts, [])
+      |> maybe_put_endpoint_config(opts, [])
 
     if payload == %{} do
       Output.die(
         "account set requires at least one of --label, --plan, --enable, --disable, " <>
-          "--max-concurrent, --budget-split, --unset, " <>
+          "--max-concurrent, --budget-split, --unset, --endpoint-*, --unset-endpoint, " <>
           Enum.map_join(@quota_keys, ", ", &flag_name/1)
       )
     end
@@ -558,6 +574,74 @@ defmodule WardmastCli.Cmd.Account do
       end
     end)
     |> Enum.uniq()
+  end
+
+  defp maybe_put_endpoint_config(payload, opts, create_opts) do
+    unsets = unset_endpoint_keys!(opts)
+
+    if create_opts[:create] && unsets != [] do
+      Output.die("--unset-endpoint only applies to `arb account set`")
+    end
+
+    given =
+      %{}
+      |> maybe_put("kind", opts[:endpoint_kind])
+      |> maybe_put("base_url", opts[:endpoint_base_url])
+      |> maybe_put("region", opts[:endpoint_region])
+      |> maybe_put("project_id", opts[:endpoint_project_id])
+      |> maybe_put("credential_ref", opts[:endpoint_credential_ref])
+      |> maybe_put("credential_env_var", opts[:endpoint_credential_env_var])
+      |> maybe_put(
+        "model_map",
+        parse_endpoint_model_map!(Keyword.get_values(opts, :endpoint_model_map))
+      )
+
+    case Enum.find(unsets, &Map.has_key?(given, &1)) do
+      nil ->
+        :ok
+
+      key ->
+        Output.die(
+          "--endpoint-#{String.replace(key, "_", "-")} and --unset-endpoint #{key} contradict each other"
+        )
+    end
+
+    endpoint_config = Enum.reduce(unsets, given, &Map.put(&2, &1, nil))
+
+    if endpoint_config == %{},
+      do: payload,
+      else: Map.put(payload, "endpoint_config", endpoint_config)
+  end
+
+  defp unset_endpoint_keys!(opts) do
+    opts
+    |> Keyword.get_values(:unset_endpoint)
+    |> Enum.map(fn raw ->
+      key = raw |> String.trim() |> String.replace("-", "_")
+
+      if key in @endpoint_clearable do
+        key
+      else
+        Output.die(
+          "--unset-endpoint takes one of #{Enum.join(@endpoint_clearable, ", ")}, got #{inspect(raw)}"
+        )
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  defp parse_endpoint_model_map!([]), do: nil
+
+  defp parse_endpoint_model_map!(pairs) do
+    Enum.reduce(pairs, %{}, fn entry, acc ->
+      case String.split(entry, "=", parts: 2) do
+        [k, v] when k != "" and v != "" ->
+          Map.put(acc, String.trim(k), String.trim(v))
+
+        _ ->
+          Output.die("--endpoint-model-map expects KEY=MODEL_ID, got #{inspect(entry)}")
+      end
+    end)
   end
 
   # `nil` when the flag was not given (`maybe_put` drops it).
@@ -666,12 +750,19 @@ defmodule WardmastCli.Cmd.Account do
 
   defp emit_set(account, :text) do
     quota_config = account["quota_config"] || %{}
+    endpoint_config = account["endpoint_config"] || %{}
+
+    ep_suffix =
+      if endpoint_config != %{},
+        do: " endpoint=#{endpoint_config["kind"] || "anthropic_api"}",
+        else: ""
 
     IO.puts(
       "#{account["provider"]}:#{account["slug"]} max_concurrent=" <>
         "#{account["max_concurrent"] || "(none)"}" <>
         " threshold_mode=#{quota_config["threshold_mode"] || "flat"}" <>
-        " enabled=#{account["enabled"]}"
+        " enabled=#{account["enabled"]}" <>
+        ep_suffix
     )
   end
 

@@ -45,9 +45,7 @@ defmodule Wardmast.Quota do
 
   use Ash.Domain
 
-  alias Wardmast.Accounts.Credentials
-  alias Wardmast.Accounts.ProviderAccount
-  alias Wardmast.Accounts.Resolver
+  alias Wardmast.Accounts.{Credentials, Endpoint, ProviderAccount, Resolver}
   alias Wardmast.Agents.Claude.ControlChannel
   alias Wardmast.Agents.ModelFamily
   alias Wardmast.Quota.AnthropicQuota
@@ -932,7 +930,7 @@ defmodule Wardmast.Quota do
   page with the re-login command for that config dir.
   """
   @spec capture_oauth_usage(String.t() | nil, keyword()) ::
-          {:ok, AnthropicQuota.t()} | {:error, term()}
+          {:ok, AnthropicQuota.t() | :skipped} | {:error, term()}
   def capture_oauth_usage(account_id, opts \\ []) do
     case capture_oauth_usage_tagged(account_id, opts) do
       {:error, {_stage, reason}} -> {:error, reason}
@@ -960,11 +958,15 @@ defmodule Wardmast.Quota do
         {:error, {:fetch, reason}}
 
       {:ok, id} ->
-        {fetch_opts, token_source} = account_oauth_fetch_opts(id, opts)
+        if Endpoint.oauth_account?(id) do
+          {fetch_opts, token_source} = account_oauth_fetch_opts(id, opts)
 
-        case fetch_oauth_usage(fetch_opts, token_source) do
-          {:error, reason} -> {:error, {:fetch, label_fetch_error(id, token_source, reason)}}
-          {:ok, usage} -> tag_write_error(record_oauth_usage(id, provider, usage))
+          case fetch_oauth_usage(fetch_opts, token_source) do
+            {:error, reason} -> {:error, {:fetch, label_fetch_error(id, token_source, reason)}}
+            {:ok, usage} -> tag_write_error(record_oauth_usage(id, provider, usage))
+          end
+        else
+          {:ok, :skipped}
         end
     end
   end
