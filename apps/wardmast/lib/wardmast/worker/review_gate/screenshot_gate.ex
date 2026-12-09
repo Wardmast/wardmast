@@ -12,10 +12,14 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
   | the change edits `mix.lock` (`deps_changed`, bd-3glf2a: the offline deps cache only trusts a default-branch lockfile) | proceeds; the reviewer is told why there are none. Nothing was booted |
   | a **worker fault**: no manifest, an invalid manifest, a named route that errors | sends the change back to the worker with an instruction (`{:send_back, findings}`) |
   | a failure the **change itself caused** (bd-ur1zty): its app does not boot at the head, which the base's did, and not for a service | parks (`{:escalate, message}`: `screenshot_capture_failed`) and does **not** loop the worker |
-  | an **infrastructure fault**: the deps cache, a service, the base's own boot, no Chromium, the checkout or diff failed, the budget ran out | **proceeds** (bd-ur1zty): the reviewer's brief says `No screenshots: capture failed: <reason>`; the gate raises one soft `ScreenshotAlert` per repo and cause. A failed capture never fails a merge |
+  | an **infrastructure fault**: the deps cache, a service, the base's own boot, no Chromium, the checkout or diff failed, the budget ran out | **proceeds** (bd-ur1zty): the reviewer's brief says `No screenshots: capture failed: <reason>`; the gate raises one soft `ScreenshotAlert` per repo and cause and puts the reason on the ticket's thread (bd-bimkot). A failed capture never fails a merge |
 
-  A repo with no `screenshots` config (or one that does not validate, or a gate with no worktree)
-  is `:skip`: the gate behaves exactly as it did before this step existed.
+  Only a repo with no `screenshots` config (or `enabled: false`) is `:skip`: the gate behaves
+  exactly as it did before this step existed. A configured repo the gate cannot capture for is
+  `{:unavailable, failure}` (bd-bimkot), routed like the infrastructure fault above:
+  `:config_invalid` (the block does not validate once merged and inherited from `preview`) or
+  `:no_checkout` (no worktree, head or merge-base to read). Both used to be the same silent
+  `:skip`, which is how a screenshot-enabled repo went without captures with nothing logged.
 
   `plan/2` and `route/1` are pure; `run/2` is what the gate runs in a task, because a capture boots the
   app twice and can take minutes.
@@ -71,9 +75,11 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
   @doc """
   Whether (and how) to run the step for `state` in `workspace`.
 
-  `:skip` leaves the gate as it was; `{:cached, outcome}` reuses the outcome already read for this
-  head; `{:run, job}` is a capture to run with `run/2`; `{:reuse, outcome, meta}` keeps the set
-  captured at an earlier head instead of taking a new one (see below).
+  `:skip` leaves the gate as it was (no `screenshots` config for the repo); `{:unavailable,
+  failure}` is a configured repo the gate cannot capture for (see the moduledoc);
+  `{:cached, outcome}` reuses the outcome already read for this head; `{:run, job}` is a capture
+  to run with `run/2`; `{:reuse, outcome, meta}` keeps the set captured at an earlier head
+  instead of taking a new one (see below).
 
   `history` is `Wardmast.Screenshots.Captures.history/1` (`nil` = no lifecycle rules, the
   pre-bd-8qj1sa behaviour). With it, for a head not yet checked:
