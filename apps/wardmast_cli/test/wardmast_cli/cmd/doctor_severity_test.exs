@@ -91,6 +91,16 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
       {{"get", "/api/version"}, {version_resp(), 200}},
       {{"get", "/api/server/migrations"}, {%{"status" => "ok", "pending_count" => 0}, 200}},
       {{"get", "/api/server/bind_address"}, {%{"loopback" => true, "ip" => "127.0.0.1"}, 200}},
+      {{"get", "/api/server/fips"},
+       {%{
+          "fips_mode" => "not_supported",
+          "fips_enabled" => false,
+          "fips_capable" => false,
+          "fips_provider_available" => false,
+          "provider_version" => nil,
+          "cryptolib" => "OpenSSL 3.5.8",
+          "env_requested" => false
+        }, 200}},
       {{"get", "/api/server/dashboard_auth"},
        {%{"impl" => "password", "mode" => "login", "trust_loopback" => false}, 200}},
       {{"get", "/"}, {%{}, 302}},
@@ -344,6 +354,7 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
     @endpoint_checks [
       {"/api/server/migrations", "migrations"},
       {"/api/server/bind_address", "bind_address"},
+      {"/api/server/fips", "fips_mode"},
       {"/api/server/agy_write_jail", "agy_write_jail"},
       {"/api/server/agy_models", "agy_models"},
       {"/api/server/egress_jail", "egress_jail"},
@@ -858,7 +869,7 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
     # one-shot migration check (`legacy safe_defaults key`).
     @expected_ids ~w(
       placement_nodes phoenix_reachable workspaces_exist active_workspace repos_resolved version
-      last_deploy migrations bind_address anonymous_api dashboard_auth
+      last_deploy migrations bind_address fips_mode anonymous_api dashboard_auth
       erlang_distribution secrets_at_rest key_backup restart_safety safe_default_categories agy_write_jail
       agy_jail_escape agy_jail_reads agy_jail_network agy_jail_keyring egress_jail
       guardrails agy_ssh_transport tmux podman_sandbox sandbox_backend_key private_clone_records worker_tmp socket_paths worker_jail_unmask worker_memory worker_repo_trust forge_reach

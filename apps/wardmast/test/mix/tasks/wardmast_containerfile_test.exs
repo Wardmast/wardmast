@@ -104,7 +104,8 @@ defmodule Mix.Tasks.Wardmast.ContainerfileTest do
             String.contains?("#{step["run"]} #{step["uses"]}", ["cosign sign", "cosign-installer"]),
             do: step
 
-      assert length(signing) == 2
+      # Two cosign steps (installer + sign) in publish-oci and two in publish-oci-fips.
+      assert length(signing) == 4
       assert Enum.all?(signing, &(&1["if"] == "env.SIGN == 'true'"))
     end
   end

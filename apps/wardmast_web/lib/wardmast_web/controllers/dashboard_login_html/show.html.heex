@@ -1,5 +1,13 @@
 <main id="dashboard-login" class="mx-auto mt-24 max-w-md px-6 text-base-content">
   <h1 class="text-xl font-semibold">Wardmast dashboard</h1>
+  <p
+    :if={@banner}
+    id="system-use-banner"
+    role="note"
+    class="mt-4 whitespace-pre-line rounded border border-base-300 bg-base-200 p-3 text-sm"
+  >
+    {@banner}
+  </p>
   <p :if={msg = Phoenix.Flash.get(@flash, :error)} id="login-error" class="mt-4 text-error">
     {msg}
   </p>

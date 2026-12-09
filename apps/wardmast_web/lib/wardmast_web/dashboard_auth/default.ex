@@ -56,10 +56,10 @@ defmodule WardmastWeb.DashboardAuth.Default do
 
   import Plug.Conn
 
+  alias WardmastWeb.AuthPolicy
   alias WardmastWeb.Loopback
 
   @session_key "dashboard_auth"
-  @max_age_seconds 7 * 86_400
 
   @impl true
   def authenticate(conn) do
@@ -67,7 +67,7 @@ defmodule WardmastWeb.DashboardAuth.Default do
 
     case authenticate_session(session) do
       {:ok, identity} ->
-        {:ok, conn, identity}
+        {:ok, touch(conn), identity}
 
       :error ->
         case tailscale_login(conn) do
@@ -82,10 +82,10 @@ defmodule WardmastWeb.DashboardAuth.Default do
   end
 
   @impl true
-  def authenticate_session(%{@session_key => %{"kind" => kind, "sub" => sub, "at" => at}})
+  def authenticate_session(%{@session_key => %{"kind" => kind, "sub" => sub, "at" => at} = grant})
       when is_binary(kind) and is_binary(sub) and is_integer(at) do
     cond do
-      System.system_time(:second) - at >= @max_age_seconds -> :error
+      expired?(at, grant["seen"]) -> :error
       kind == "token" -> {:ok, sub}
       kind == "tailscale" and allowlisted?(sub) -> {:ok, sub}
       true -> :error
@@ -101,7 +101,7 @@ defmodule WardmastWeb.DashboardAuth.Default do
       )
       when is_integer(at) do
     with true <- trust_loopback?(),
-         true <- System.system_time(:second) - at < @max_age_seconds,
+         false <- expired?(at, at),
          %{address: address} <- connect_info[:peer_data],
          true <- Loopback.loopback?(address),
          true <- Enum.all?(connect_info[:x_headers] || [], fn {k, _} -> not proxy_header?(k) end),
@@ -114,6 +114,27 @@ defmodule WardmastWeb.DashboardAuth.Default do
   end
 
   def authenticate_socket(_session, _connect_info), do: :error
+
+  # Absolute lifetime from `at` (login), idle timeout from `seen` (last request;
+  # a grant minted before idle tracking has none, so it falls back to `at`).
+  defp expired?(at, seen) do
+    now = System.system_time(:second)
+    seen = if is_integer(seen), do: seen, else: at
+    idle = AuthPolicy.idle_timeout()
+
+    now - at >= AuthPolicy.max_age() or (is_integer(idle) and now - seen >= idle)
+  end
+
+  # Stamp the request as activity. Only done when idle tracking is on, so the
+  # default cookie is not rewritten on every request.
+  defp touch(conn) do
+    with true <- is_integer(AuthPolicy.idle_timeout()),
+         %{} = grant <- get_session(conn, @session_key) do
+      put_session(conn, @session_key, Map.put(grant, "seen", System.system_time(:second)))
+    else
+      _ -> conn
+    end
+  end
 
   @impl true
   def mode do
@@ -148,14 +169,15 @@ defmodule WardmastWeb.DashboardAuth.Default do
       @session_key => %{
         "kind" => kind,
         "sub" => subject,
-        "at" => System.system_time(:second) - age_offset(age)
+        "at" => System.system_time(:second) - age_offset(age),
+        "seen" => System.system_time(:second)
       }
     }
   end
 
   # `age` 0 → fresh; any larger value → that many seconds past expiry.
   defp age_offset(0), do: 0
-  defp age_offset(age), do: @max_age_seconds + age
+  defp age_offset(age), do: AuthPolicy.max_age() + age
 
   @doc "Write a token grant onto the conn's session (after a successful login)."
   @spec put_token_grant(Plug.Conn.t(), String.t()) :: Plug.Conn.t()

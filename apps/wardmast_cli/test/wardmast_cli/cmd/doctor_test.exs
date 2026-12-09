@@ -201,6 +201,7 @@ defmodule WardmastCli.Cmd.DoctorTest do
     "/api/server/cli_versions",
     "/api/server/dashboard_auth",
     "/api/server/egress_jail",
+    "/api/server/fips",
     "/api/server/grok_auth",
     "/api/server/guardrails",
     "/api/server/merge_routing",
@@ -938,6 +939,83 @@ defmodule WardmastCli.Cmd.DoctorTest do
       assert exit_code == 0
       assert out =~ "[warn] bind address is loopback"
       assert out =~ "could not check"
+    end
+  end
+
+  describe "FIPS cryptography check" do
+    test "reports [ ok ] with crypto:info_fips() == enabled and provider version" do
+      stub_routes([
+        {{"get", "/api/workspaces"}, {@workspaces_resp, 200}},
+        {{"get", "/api/repos"}, {@repos_resp, 200}},
+        {{"get", "/api/version"}, {matching_version_resp(), 200}},
+        {{"get", "/api/server/migrations"}, {%{"status" => "ok", "pending_count" => 0}, 200}},
+        {{"get", "/api/server/fips"},
+         {%{
+            "fips_mode" => "enabled",
+            "fips_enabled" => true,
+            "fips_capable" => true,
+            "fips_provider_available" => true,
+            "provider_version" => "3.5.9",
+            "cryptolib" => "OpenSSL 3.5.9 29 Sep 2026",
+            "env_requested" => true
+          }, 200}}
+      ])
+
+      {out, _err, exit_code} = capture(fn -> Doctor.run(["--all"]) end)
+      assert exit_code == 0
+      assert out =~ "[ ok ] FIPS cryptography"
+      assert out =~ "crypto:info_fips() == enabled"
+      assert out =~ "3.5.9"
+    end
+
+    test "reports [n/a ] on a non-FIPS or non-enabled build when WARDMAST_FIPS is not requested" do
+      for mode <- ["not_supported", "not_enabled"] do
+        stub_routes([
+          {{"get", "/api/workspaces"}, {@workspaces_resp, 200}},
+          {{"get", "/api/repos"}, {@repos_resp, 200}},
+          {{"get", "/api/version"}, {matching_version_resp(), 200}},
+          {{"get", "/api/server/migrations"}, {%{"status" => "ok", "pending_count" => 0}, 200}},
+          {{"get", "/api/server/fips"},
+           {%{
+              "fips_mode" => mode,
+              "fips_enabled" => false,
+              "fips_capable" => mode == "not_enabled",
+              "fips_provider_available" => mode == "not_enabled",
+              "provider_version" => if(mode == "not_enabled", do: "3.5.9", else: nil),
+              "cryptolib" => "OpenSSL 3.5.8",
+              "env_requested" => false
+            }, 200}}
+        ])
+
+        {out, _err, exit_code} = capture(fn -> Doctor.run(["--all"]) end)
+        assert exit_code == 0
+        assert out =~ "[n/a ] FIPS cryptography"
+        assert out =~ mode
+      end
+    end
+
+    test "reports [fail] if env_requested is true yet fips_mode is not enabled" do
+      stub_routes([
+        {{"get", "/api/workspaces"}, {@workspaces_resp, 200}},
+        {{"get", "/api/repos"}, {@repos_resp, 200}},
+        {{"get", "/api/version"}, {matching_version_resp(), 200}},
+        {{"get", "/api/server/migrations"}, {%{"status" => "ok", "pending_count" => 0}, 200}},
+        {{"get", "/api/server/fips"},
+         {%{
+            "fips_mode" => "not_enabled",
+            "fips_enabled" => false,
+            "fips_capable" => true,
+            "fips_provider_available" => false,
+            "provider_version" => nil,
+            "cryptolib" => "OpenSSL 3.5.9",
+            "env_requested" => true
+          }, 200}}
+      ])
+
+      {out, _err, exit_code} = capture(fn -> Doctor.run(["--all"]) end)
+      assert exit_code == 1
+      assert out =~ "[fail] FIPS cryptography"
+      assert out =~ "WARDMAST_FIPS=1"
     end
   end
 

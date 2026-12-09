@@ -16,6 +16,7 @@ defmodule Wardmast.NodeAgent.PodChannel.Tls do
   certificate themselves.
   """
 
+  alias Wardmast.Fips
   alias Wardmast.NodeAgent.PodChannel.Cert
 
   @send_timeout_ms 30_000
@@ -23,11 +24,15 @@ defmodule Wardmast.NodeAgent.PodChannel.Tls do
   @doc """
   Server options for `identity` (`%{key:, der:}`, the controller's server
   certificate) and `ca`. Extra options: `:require_client_cert` (default `true`),
-  `:send_timeout_ms`, `:tls12_only` (default `false`; pins TLS 1.2).
+  `:send_timeout_ms`, `:tls12_only` (default `false`; pins TLS 1.2), `:fips`
+  (defaults to `Wardmast.Fips.enabled?/0`).
   """
   @spec server_options(Cert.t(), Cert.t(), keyword()) :: keyword()
   def server_options(identity, ca, opts \\ []) do
-    [
+    tls12_only? = Keyword.get(opts, :tls12_only, false)
+    fips? = Keyword.get_lazy(opts, :fips, &Fips.enabled?/0)
+
+    base = [
       cert: identity.der,
       key: {:ECPrivateKey, :public_key.der_encode(:ECPrivateKey, identity.key)},
       cacerts: [ca.der],
@@ -35,7 +40,7 @@ defmodule Wardmast.NodeAgent.PodChannel.Tls do
       depth: 0,
       fail_if_no_peer_cert: Keyword.get(opts, :require_client_cert, true),
       versions:
-        if(Keyword.get(opts, :tls12_only, false),
+        if(tls12_only?,
           do: [:"tlsv1.2"],
           else: [:"tlsv1.3", :"tlsv1.2"]
         ),
@@ -46,6 +51,12 @@ defmodule Wardmast.NodeAgent.PodChannel.Tls do
       reuse_sessions: false,
       honor_cipher_order: true
     ]
+
+    if fips? do
+      Fips.merge_tls_server_options(base, tls12_only: tls12_only?)
+    else
+      base
+    end
   end
 
   @doc "Socket options a listener's accepted sockets need (the stream relies on them)."

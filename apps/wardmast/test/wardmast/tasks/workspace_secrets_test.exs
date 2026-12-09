@@ -33,6 +33,34 @@ defmodule Wardmast.Tasks.WorkspaceSecretsTest do
       assert {:error, %Ash.Error.Invalid{}} =
                Ash.create(Workspace, %{name: "sec-bad", secrets: %{"k" => 123}})
     end
+
+    test "marks secrets and worker_env arguments sensitive and redacts them on validation failure" do
+      for action_name <- [:create, :update],
+          arg_name <- [:secrets, :worker_env] do
+        arg =
+          Workspace
+          |> Ash.Resource.Info.action(action_name)
+          |> Map.fetch!(:arguments)
+          |> Enum.find(&(&1.name == arg_name))
+
+        assert arg.sensitive?,
+               "Workspace.#{action_name} argument #{arg_name} must be sensitive? true"
+      end
+
+      changeset =
+        Ash.Changeset.for_create(Workspace, :create, %{
+          name: "",
+          secrets: %{"tracker_token" => "sentinel-secret-plaintext"},
+          worker_env: %{"API_KEY" => %{"value" => "sentinel-worker-env-plaintext"}}
+        })
+
+      refute inspect(changeset) =~ "sentinel-secret-plaintext"
+      refute inspect(changeset) =~ "sentinel-worker-env-plaintext"
+
+      assert {:error, err} = Ash.create(changeset)
+      refute inspect(err) =~ "sentinel-secret-plaintext"
+      refute inspect(err) =~ "sentinel-worker-env-plaintext"
+    end
   end
 
   describe "update merge-patch semantics" do

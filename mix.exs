@@ -23,7 +23,24 @@ defmodule Wardmast.Umbrella.MixProject do
       aliases: aliases(),
       listeners: [Phoenix.CodeReloader],
       releases: releases(),
-      dialyzer: dialyzer()
+      dialyzer: dialyzer(),
+      hex: hex()
+    ]
+  end
+
+  # Dated 2026-12-09: advisories acknowledged as not affecting Wardmast where no
+  # upstream fixed release exists yet. Remove each entry once a patched release
+  # lands or the dependency is replaced.
+  defp hex do
+    [
+      ignore_advisories: [
+        # cloak 1.1.4 (latest release; no patched version available as of 2026-12-09):
+        # EEF-CVE-2026-95105 (HIGH) — Cloak.Ciphers.AES.CTR and
+        # Cloak.Ciphers.Deprecated.AES.CTR lack ciphertext authentication.
+        # Wardmast.Vault configures Cloak.Ciphers.AES.GCM exclusively and never
+        # registers an AES.CTR cipher.
+        "EEF-CVE-2026-95105"
+      ]
     ]
   end
 
@@ -78,7 +95,8 @@ defmodule Wardmast.Umbrella.MixProject do
           :assemble,
           &restrict_cookie/1,
           &ship_no_dot_erlang_boot/1,
-          &vendor_capture_runner/1
+          &vendor_capture_runner/1,
+          &bundle_fips_provider/1
         ]
       ]
     ]
@@ -139,6 +157,48 @@ defmodule Wardmast.Umbrella.MixProject do
       Path.join([release.path, "releases", release.version, "start_clean.boot"]),
       Path.join([release.path, "bin", "no_dot_erlang.boot"])
     )
+
+    release
+  end
+
+  # BND-7: when WARDMAST_FIPS_BUILD=1, bundle the OpenSSL 3 FIPS provider
+  # (`fips.so`) and its flattened config (`openssl.cnf` + `fipsmodule.cnf`)
+  # from the build OTP's OpenSSL prefix so the release tarball is relocatable.
+  # Standard (non-FIPS) releases leave WARDMAST_FIPS_BUILD unset and stay
+  # completely unchanged.
+  defp bundle_fips_provider(release) do
+    if System.get_env("WARDMAST_FIPS_BUILD") == "1" do
+      ssl_root =
+        System.get_env("WARDMAST_FIPS_OPENSSL_DIR") ||
+          Path.expand("../../openssl", :code.root_dir())
+
+      fips_so_src = Path.join([ssl_root, "lib", "ossl-modules", "fips.so"])
+      openssl_cnf_src = Path.join([ssl_root, "ssl", "openssl-fips.cnf"])
+      fipsmodule_cnf_src = Path.join([ssl_root, "ssl", "fipsmodule.cnf"])
+
+      for path <- [fips_so_src, openssl_cnf_src, fipsmodule_cnf_src] do
+        unless File.regular?(path) do
+          Mix.raise(
+            "WARDMAST_FIPS_BUILD=1 requires #{path}, built by `scripts/build-release-otp.sh --fips`"
+          )
+        end
+      end
+
+      out_dir = Path.join(release.path, "openssl")
+      modules_dir = Path.join(out_dir, "ossl-modules")
+      File.mkdir_p!(modules_dir)
+
+      fips_so_dst = Path.join(modules_dir, "fips.so")
+      openssl_cnf_dst = Path.join(out_dir, "openssl.cnf")
+      fipsmodule_cnf_dst = Path.join(out_dir, "fipsmodule.cnf")
+
+      File.cp!(fips_so_src, fips_so_dst)
+      File.chmod!(fips_so_dst, 0o755)
+      File.cp!(openssl_cnf_src, openssl_cnf_dst)
+      File.chmod!(openssl_cnf_dst, 0o644)
+      File.cp!(fipsmodule_cnf_src, fipsmodule_cnf_dst)
+      File.chmod!(fipsmodule_cnf_dst, 0o644)
+    end
 
     release
   end
@@ -207,17 +267,12 @@ defmodule Wardmast.Umbrella.MixProject do
       # sibling codebases (app, my-app) run. Ordered cheapest-first so a
       # formatting slip fails in seconds rather than after dialyzer's PLT work.
       # `format --check-formatted` (not `format`) deliberately: audit reports,
-      # it never rewrites.
-      #
-      # `hex.audit` is deliberately NOT in this list. It currently exits 1 on
-      # five pre-existing advisories in the Ash tree (ash_phoenix
-      # EEF-CVE-2026-82724/82726/82725/82727, ash_cloak EEF-CVE-2026-81322,
-      # ash_sqlite EEF-CVE-2026-77846). Clearing those means upgrading Ash,
-      # which is its own piece of work — wiring it in here would make this
-      # alias, and therefore CI, red on arrival for reasons unrelated to
-      # static analysis. Run `mix hex.audit` by hand until that upgrade lands,
-      # then add it back to this list.
+      # it never rewrites. `hex.audit` runs first — before `format` loads the
+      # `Phoenix.LiveView.HTMLFormatter` plugin (which compiles/loads deps and
+      # prunes archive paths, hiding `hex.audit` unless `:hex` is in
+      # `:extra_applications`).
       audit: [
+        "hex.audit",
         "deps.unlock --check-unused",
         "format --check-formatted",
         "compile --warnings-as-errors",

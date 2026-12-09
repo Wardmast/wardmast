@@ -116,6 +116,7 @@ defmodule Wardmast.Accounts.ProviderCredential do
     # :create action's `secret` argument, never serialised.
     attribute :secret, :string do
       public? false
+      sensitive? true
       allow_nil? false
 
       description "The credential material. Encrypted at rest; never read back in plaintext."
