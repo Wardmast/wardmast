@@ -123,9 +123,10 @@ defmodule Wardmast.Screenshots.Captures do
   Whether captures in `workspace_id` work (bd-5eegxz), from the newest three attempts of the last
   week that say something about the capture itself (a capture, a route error, a boot or deps
   failure, a `deps_changed` or `no_sandbox` skip; a worker's own skip or bad manifest, and a
-  capture the gate could not attempt, say nothing): `:working` (one of them produced a set), `:failing` (two or more did not, and none
-  did) or `:unknown`. The ReviewGate does not spend a fix round on a missing manifest while it is
-  `:failing`: the worker cannot make a capture that never boots succeed.
+  capture the gate could not attempt, say nothing): `:working` (one of them produced a set),
+  `:failing` (two or more did not, and none did) or `:unknown`. The ReviewGate does not spend a
+  fix round on a missing manifest while it is `:failing`: the worker cannot make a capture that
+  never boots succeed.
   """
   @spec health(String.t() | nil) :: :working | :failing | :unknown
   def health(workspace_id) when is_binary(workspace_id) do
