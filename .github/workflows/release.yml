@@ -23,6 +23,9 @@ jobs:
 
     permissions:
       contents: write
+      # BND-9: keyless cosign signing + build-provenance attestations.
+      id-token: write
+      attestations: write
 
     outputs:
       tag: ${{ steps.tag.outputs.name }}
@@ -233,6 +236,42 @@ jobs:
         # Locally: scripts/check-release-shared-libs.sh _build/prod/rel/wardmast
         run: |
           bash scripts/check-release-shared-libs.sh "${TARBALL}"
+      - name: Generate the CycloneDX SBOM (BND-9)
+        # Hex deps (mix.lock), the OTP/ERTS the release bundles, OpenSSL +
+        # SQLite, every bundled ELF object, and JS assets. The script re-parses
+        # its own output and fails the release if the SBOM lacks any of them.
+        run: |
+          SBOM="arbiter-${TAG}-sbom.cdx.json"
+          elixir -pa _build/prod/lib/jason/ebin scripts/generate-sbom.exs \
+            --out "${SBOM}" --release-dir _build/prod/rel/wardmast --tag "${TAG}" --require-release
+          echo "SBOM=${SBOM}" >> "$GITHUB_ENV"
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign the release assets (cosign keyless, BND-9)
+        # One Sigstore bundle per asset: <asset>.sigstore.json. Verify with the
+        # command in docs/release-process.md (or `ward server deploy --verify-signature`).
+        run: |
+          mkdir -p "${RUNNER_TEMP}/sigs"
+          for f in "${TARBALL}" "${TARBALL}.sha256" apps/wardmast_cli/ward ward.sha256 arb arb.sha256 "${SBOM}"; do
+            out="$(basename "$f").sigstore.json"
+            cosign sign-blob --yes --bundle "${out}" "$f"
+            echo "${out}" >> "${RUNNER_TEMP}/sigs/list"
+          done
+          # Bundles are published beside the artefacts they sign.
+          echo "SIGS<<EOF" >> "$GITHUB_ENV"; cat "${RUNNER_TEMP}/sigs/list" >> "$GITHUB_ENV"; echo "EOF" >> "$GITHUB_ENV"
+
+      - name: Attest build provenance (SLSA, BND-9)
+        # Verify with `gh attestation verify <file> --repo <owner>/<repo>`.
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ env.TARBALL }}
+            apps/wardmast_cli/ward
+            ${{ env.SBOM }}
 
       - name: Render the container build inputs for the GHCR job
         # KH7 (docs/design/remote-workers.md §20.8): the controller image and the
@@ -271,6 +310,8 @@ jobs:
             ward.sha256
             arb
             arb.sha256
+            ${{ env.SBOM }}
+            ${{ env.SIGS }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
