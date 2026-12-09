@@ -78,7 +78,8 @@ defmodule Wardmast.Umbrella.MixProject do
           :assemble,
           &restrict_cookie/1,
           &ship_no_dot_erlang_boot/1,
-          &vendor_capture_runner/1
+          &vendor_capture_runner/1,
+          &bundle_fips_provider/1
         ]
       ]
     ]
@@ -139,6 +140,48 @@ defmodule Wardmast.Umbrella.MixProject do
       Path.join([release.path, "releases", release.version, "start_clean.boot"]),
       Path.join([release.path, "bin", "no_dot_erlang.boot"])
     )
+
+    release
+  end
+
+  # BND-7: when WARDMAST_FIPS_BUILD=1, bundle the OpenSSL 3 FIPS provider
+  # (`fips.so`) and its flattened config (`openssl.cnf` + `fipsmodule.cnf`)
+  # from the build OTP's OpenSSL prefix so the release tarball is relocatable.
+  # Standard (non-FIPS) releases leave WARDMAST_FIPS_BUILD unset and stay
+  # completely unchanged.
+  defp bundle_fips_provider(release) do
+    if System.get_env("WARDMAST_FIPS_BUILD") == "1" do
+      ssl_root =
+        System.get_env("WARDMAST_FIPS_OPENSSL_DIR") ||
+          Path.expand("../../openssl", :code.root_dir())
+
+      fips_so_src = Path.join([ssl_root, "lib", "ossl-modules", "fips.so"])
+      openssl_cnf_src = Path.join([ssl_root, "ssl", "openssl-fips.cnf"])
+      fipsmodule_cnf_src = Path.join([ssl_root, "ssl", "fipsmodule.cnf"])
+
+      for path <- [fips_so_src, openssl_cnf_src, fipsmodule_cnf_src] do
+        unless File.regular?(path) do
+          Mix.raise(
+            "WARDMAST_FIPS_BUILD=1 requires #{path}, built by `scripts/build-release-otp.sh --fips`"
+          )
+        end
+      end
+
+      out_dir = Path.join(release.path, "openssl")
+      modules_dir = Path.join(out_dir, "ossl-modules")
+      File.mkdir_p!(modules_dir)
+
+      fips_so_dst = Path.join(modules_dir, "fips.so")
+      openssl_cnf_dst = Path.join(out_dir, "openssl.cnf")
+      fipsmodule_cnf_dst = Path.join(out_dir, "fipsmodule.cnf")
+
+      File.cp!(fips_so_src, fips_so_dst)
+      File.chmod!(fips_so_dst, 0o755)
+      File.cp!(openssl_cnf_src, openssl_cnf_dst)
+      File.chmod!(openssl_cnf_dst, 0o644)
+      File.cp!(fipsmodule_cnf_src, fipsmodule_cnf_dst)
+      File.chmod!(fipsmodule_cnf_dst, 0o644)
+    end
 
     release
   end

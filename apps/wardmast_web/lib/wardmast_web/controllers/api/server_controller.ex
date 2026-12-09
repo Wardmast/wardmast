@@ -130,6 +130,8 @@ defmodule WardmastWeb.Api.ServerController do
 
   def bind_address(conn, _params), do: json(conn, WardmastWeb.InstallationSettings.bind_address())
 
+  def fips(conn, _params), do: json(conn, Wardmast.Fips.status())
+
   def worker_jail_unmask(conn, _params) do
     paths =
       :wardmast

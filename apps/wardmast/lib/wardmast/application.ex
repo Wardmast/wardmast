@@ -19,6 +19,8 @@ defmodule Wardmast.Application do
 
   @impl true
   def start(_type, _args) do
+    Wardmast.Fips.enforce_from_env!()
+    configure_req_fips!()
     warn_removed_env()
     # bd-5wfsj7: a GUI-launched server (minimal launchd/desktop PATH) learns the
     # operator's real PATH before anything resolves or spawns an agent CLI.
@@ -27,6 +29,15 @@ defmodule Wardmast.Application do
     with {:ok, role} <- Wardmast.NodeAgent.role(),
          {:ok, children} <- boot_children(role) do
       Supervisor.start_link(children, strategy: :one_for_one, name: Wardmast.Supervisor)
+    end
+  end
+
+  defp configure_req_fips! do
+    existing = Req.default_options()
+    plugins = Keyword.get(existing, :plugins, [])
+
+    unless Wardmast.Fips.ReqPlugin in plugins do
+      Req.default_options(Keyword.put(existing, :plugins, plugins ++ [Wardmast.Fips.ReqPlugin]))
     end
   end
 

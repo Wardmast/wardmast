@@ -1,5 +1,7 @@
 import Config
 
+Wardmast.Fips.enforce_from_env!()
+
 config :wardmast_web, WardmastWeb.Endpoint, http: [port: Wardmast.Env.server_port()]
 
 # Max concurrent `/api` requests before the server answers 503 + Retry-After

@@ -276,6 +276,7 @@ defmodule WardmastCli.Main do
     # Start :req's transitive applications. The escript bundles them but does
     # not auto-start. Without this, Req.get crashes with :finch not started.
     {:ok, _} = Application.ensure_all_started(:req)
+    Wardmast.Fips.enforce_from_env!()
 
     {allow_fanout?, argv} = take_allow_fanout(argv)
     if argv != [], do: WardmastCli.FanOut.enforce!(allow_fanout?)

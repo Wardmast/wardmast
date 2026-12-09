@@ -110,6 +110,7 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
       {"spawn", :sandboxes, nil, :always, plain(fn -> check_spawn(opts[:spawn] || :auto) end)},
       {"worker_jail_unmask", :sandboxes, nil, :always, plain(&check_worker_jail_unmask/0)},
       {"bind_address", :security, nil, :always, plain(&check_bind_address/0)},
+      {"fips_mode", :security, nil, :always, plain(&check_fips_mode/0)},
       {"anonymous_api", :security, nil, :always, plain(&check_anonymous_api/0)},
       {"dashboard_auth", :security, nil, :always, plain(&check_dashboard_auth/0)},
       {"erlang_distribution", :security, nil, :always, plain(&Distribution.check/0)},
@@ -3393,6 +3394,70 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
 
       other ->
         unknown_result("bind address is loopback", other)
+    end
+  end
+
+  defp check_fips_mode do
+    case Client.get("/api/server/fips") do
+      {:ok, %{"fips_mode" => "enabled"} = body} ->
+        provider = body["provider_version"] || "unknown"
+        cryptolib = body["cryptolib"] || "OpenSSL"
+
+        %Result{
+          name: "FIPS cryptography",
+          status: :ok,
+          detail:
+            "crypto:info_fips() == enabled (OpenSSL FIPS provider #{provider}; #{cryptolib})",
+          meta: %{
+            fips_mode: "enabled",
+            provider_version: body["provider_version"],
+            cryptolib: body["cryptolib"]
+          },
+          blocks_readiness: false
+        }
+
+      {:ok, %{"fips_mode" => mode, "env_requested" => true} = body} ->
+        %Result{
+          name: "FIPS cryptography",
+          status: :fail,
+          detail:
+            "WARDMAST_FIPS=1 requested, but crypto:info_fips() == #{mode} " <>
+              "(#{body["cryptolib"] || "OpenSSL"})",
+          hint:
+            "Boot the wardmast-<ver>-fips release with OPENSSL_CONF / OPENSSL_MODULES configured, " <>
+              "or unset WARDMAST_FIPS.",
+          blocks_readiness: true
+        }
+
+      {:ok, %{"fips_mode" => "not_enabled"} = body} ->
+        provider = body["provider_version"] || "available"
+
+        %Result{
+          name: "FIPS cryptography",
+          status: :na,
+          detail:
+            "FIPS mode not enabled (build is FIPS-capable, provider #{provider}; " <>
+              "crypto:info_fips() == not_enabled; set WARDMAST_FIPS=1 to enable)",
+          blocks_readiness: false
+        }
+
+      {:ok, %{"fips_mode" => "not_supported"} = body} ->
+        cryptolib = body["cryptolib"] || "OpenSSL"
+
+        %Result{
+          name: "FIPS cryptography",
+          status: :na,
+          detail:
+            "FIPS mode not active (standard non-FIPS build; " <>
+              "crypto:info_fips() == not_supported; #{cryptolib})",
+          blocks_readiness: false
+        }
+
+      {:error, %Client.Error{kind: :http, status: status} = err} when status >= 500 ->
+        server_error_result("FIPS cryptography", err)
+
+      other ->
+        unknown_result("FIPS cryptography", other)
     end
   end
 

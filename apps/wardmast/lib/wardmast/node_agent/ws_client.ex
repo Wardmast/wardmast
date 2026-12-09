@@ -137,12 +137,27 @@ defmodule Wardmast.NodeAgent.WsClient do
   defp proxy_opt(nil), do: []
   defp proxy_opt(proxy), do: [proxy: proxy]
 
+  @doc false
+  @spec build_transport_opts(:http | :https, keyword()) :: keyword()
+  def build_transport_opts(http_scheme, opts) do
+    timeout = Keyword.get(opts, :connect_timeout_ms, @default_connect_timeout_ms)
+
+    base =
+      Keyword.merge([nodelay: true, timeout: timeout], Keyword.get(opts, :transport_opts, []))
+
+    if http_scheme == :https and Keyword.get_lazy(opts, :fips, &Wardmast.Fips.enabled?/0) do
+      Wardmast.Fips.merge_tls_client_options(base)
+    else
+      base
+    end
+  end
+
   defp connect(uri, opts) do
     {scheme, http_scheme} = if uri.scheme == "wss", do: {:wss, :https}, else: {:ws, :http}
     port = uri.port || if(scheme == :wss, do: 443, else: 80)
     path = (uri.path || "/") <> if(uri.query, do: "?" <> uri.query, else: "")
-    timeout = Keyword.get(opts, :connect_timeout_ms, @default_connect_timeout_ms)
     owner = Keyword.fetch!(opts, :owner)
+    transport_opts = build_transport_opts(http_scheme, opts)
 
     with {:ok, conn} <-
            Mint.HTTP.connect(
@@ -151,11 +166,7 @@ defmodule Wardmast.NodeAgent.WsClient do
              port,
              [
                protocols: [:http1],
-               transport_opts:
-                 Keyword.merge(
-                   [nodelay: true, timeout: timeout],
-                   Keyword.get(opts, :transport_opts, [])
-                 )
+               transport_opts: transport_opts
              ] ++ proxy_opt(Keyword.get(opts, :proxy))
            ),
          {:ok, conn, ref} <-

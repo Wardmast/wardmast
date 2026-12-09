@@ -123,6 +123,35 @@ defmodule Wardmast.VaultTest do
     end
   end
 
+  describe "validate_fips_ciphers!/1" do
+    test "accepts AES-256-GCM with 32-byte key and 12-byte IV" do
+      key = :crypto.strong_rand_bytes(32)
+      ciphers = [{:default, {Cloak.Ciphers.AES.GCM, tag: "AES.GCM.V1", key: key, iv_length: 12}}]
+      assert :ok = Vault.validate_fips_ciphers!(ciphers)
+    end
+
+    test "rejects non-GCM Cloak ciphers under FIPS mode" do
+      key = :crypto.strong_rand_bytes(32)
+      ciphers = [{:default, {Cloak.Ciphers.AES.CTR, tag: "AES.CTR.V1", key: key}}]
+
+      assert_raise RuntimeError, ~r/not permitted under FIPS mode/, fn ->
+        Vault.validate_fips_ciphers!(ciphers)
+      end
+    end
+
+    test "rejects non-256-bit keys or non-12-byte IVs under FIPS mode" do
+      ciphers = [
+        {:default,
+         {Cloak.Ciphers.AES.GCM,
+          tag: "AES.GCM.V1", key: :crypto.strong_rand_bytes(16), iv_length: 12}}
+      ]
+
+      assert_raise RuntimeError, ~r/32-byte key and 12-byte IV/, fn ->
+        Vault.validate_fips_ciphers!(ciphers)
+      end
+    end
+  end
+
   describe "old_key/0" do
     test "returns nil when WARDMAST_CLOAK_KEY_OLD is unset (no rotation in progress)" do
       System.delete_env("WARDMAST_CLOAK_KEY_OLD")

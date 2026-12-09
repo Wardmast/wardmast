@@ -41,12 +41,13 @@ defmodule WardmastWeb.Application do
     WardmastWeb.VersionHelper.init_cache()
 
     warn_if_bound_off_loopback()
+    enforce_endpoint_https_fips!()
 
     [
       WardmastWeb.Telemetry,
       # Outbound HTTP pool for the Anthropic proxy (bd-5boun6) — forwards Claude
       # CLI traffic to api.anthropic.com and streams SSE responses back.
-      {Finch, name: WardmastWeb.Finch},
+      {Finch, name: WardmastWeb.Finch, pools: Wardmast.Fips.finch_pools()},
       # Routes Wardmast.MCP session ids → their open GET /mcp SSE streams so
       # server-initiated messages reach the right client (WardmastWeb.MCP.Session).
       {Registry, keys: :unique, name: WardmastWeb.MCP.Session.registry()},
@@ -119,14 +120,41 @@ defmodule WardmastWeb.Application do
     end
   end
 
+  @doc """
+  Restricts `WardmastWeb.Endpoint`'s `:https` listener options to FIPS-approved
+  TLS versions, cipher suites, curves, and signature algorithms when FIPS mode
+  is active. No-op when FIPS is disabled or `:https` is not configured.
+  """
+  @spec apply_fips_https(keyword(), boolean()) :: keyword()
+  def apply_fips_https(endpoint_config, fips? \\ Wardmast.Fips.enabled?())
+      when is_list(endpoint_config) do
+    if fips? and Keyword.keyword?(endpoint_config[:https]) do
+      Keyword.update!(endpoint_config, :https, &Wardmast.Fips.merge_bandit_https_options/1)
+    else
+      endpoint_config
+    end
+  end
+
+  defp enforce_endpoint_https_fips! do
+    cfg = Application.get_env(:wardmast_web, WardmastWeb.Endpoint, [])
+    updated = apply_fips_https(cfg)
+
+    if updated != cfg do
+      Application.put_env(:wardmast_web, WardmastWeb.Endpoint, updated)
+    end
+  end
+
   # Tell Phoenix to update the endpoint configuration
   # whenever the application is updated.
   @impl true
   def config_change(changed, _new, removed) do
     # No Endpoint runs in agent mode, so there is nothing to reconfigure.
-    if Wardmast.NodeAgent.agent?(),
-      do: :ok,
-      else: WardmastWeb.Endpoint.config_change(changed, removed)
+    if Wardmast.NodeAgent.agent?() do
+      :ok
+    else
+      enforce_endpoint_https_fips!()
+      WardmastWeb.Endpoint.config_change(changed, removed)
+    end
 
     :ok
   end
