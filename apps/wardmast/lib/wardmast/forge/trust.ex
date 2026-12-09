@@ -12,6 +12,12 @@ defmodule Wardmast.Forge.Trust do
       `REQUESTS_CA_BUNDLE`, read by `gh`/`glab`/git/curl/node), and
     * a container worker's read-only mounts (`readonly_paths/0`).
 
+  The file must be a COMPLETE bundle: it replaces the default trust store (it
+  does not add to it), except for `NODE_EXTRA_CA_CERTS` which adds. Supply the
+  system roots plus the internal CA (for example a copy of
+  `/etc/ssl/certs/ca-certificates.crt` with the internal CA appended), or calls
+  to public hosts will fail TLS verification.
+
   Unset: the system trust store, exactly as before. A per-config
   `ca_cacertfile` still wins over this installation-wide bundle.
   """

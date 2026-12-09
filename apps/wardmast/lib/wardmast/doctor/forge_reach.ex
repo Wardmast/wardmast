@@ -3,8 +3,8 @@ defmodule Wardmast.Doctor.ForgeReach do
   `arb server doctor`: is each configured self-hosted forge host reachable with
   the configured CA bundle (BND-11)?
 
-  Hosts come from workspace tracker/merger configs whose `base_url` / `host` is
-  set; the public hosts are skipped unless nothing else is configured. The probe
+  Hosts come from workspace GitHub/GitLab tracker and merger configs whose
+  `base_url` / `host` is set; public hosts are always skipped. The probe
   is an unauthenticated `HEAD`/`GET` of the base URL with
   `Wardmast.Forge.Trust.connect_options/0` (a per-config `ca_cacertfile` wins).
   Any HTTP status counts as reachable: the point is TLS + routing.
@@ -60,6 +60,7 @@ defmodule Wardmast.Doctor.ForgeReach do
 
   defp urls_for(%{config: %{} = config}) do
     for section <- ["tracker", "merge"],
+        get_in(config, [section, "strategy"]) in ["github", "gitlab"],
         %{} = raw <- [get_in(config, [section, "config"])],
         url = url_of(raw),
         is_binary(url),

@@ -7,8 +7,7 @@ defmodule Wardmast.GitHub do
   ## Design
 
     * Every public function returns `{:ok, value}` or
-            |> Keyword.merge(trust_opts())
-  `{:error, %Wardmast.GitHub.Error{}}`. The `Error.kind` is a small enum
+      `{:error, %Wardmast.GitHub.Error{}}`. The `Error.kind` is a small enum
       mapped from HTTP status (see `t:Wardmast.GitHub.Error.kind/0`).
 
     * The auth token is read from `GITHUB_TOKEN` by default; callers can
