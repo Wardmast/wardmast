@@ -81,7 +81,7 @@ defmodule Wardmast.Fips do
   defp parse_flag!(val) when val in @falsy, do: false
 
   defp parse_flag!(other) do
-    raise "WARDMAST_FIPS must be \"1\"/\"true\" or \"0\"/\"false\", got: #{inspect(other)}"
+    raise ~s(WARDMAST_FIPS must be "1"/"true" or "0"/"false", got: #{inspect(other)})
   end
 
   @doc "True when OTP `:crypto` is currently running in FIPS mode."
@@ -105,7 +105,7 @@ defmodule Wardmast.Fips do
   Options:
     * `:env` — explicit env map (defaults to OS environment)
     * `:info_fips_fun` — defaults to `&:crypto.info_fips/0`
-    * `:enable_fips_fun` — defaults to `apply(:crypto, :enable_fips_mode, [flag])`
+    * `:enable_fips_fun` — defaults to calling `:crypto.enable_fips_mode/1`
     * `:info_fun` — defaults to `&:crypto.info/0`
   """
   @spec enforce!(keyword()) :: :ok
@@ -161,11 +161,11 @@ defmodule Wardmast.Fips do
     end
   end
 
-  # Indirection avoids compile-time deprecation warnings on OTP 29 when
+  # Function.capture avoids compile-time deprecation warnings on OTP 29 when
   # falling back from runtime.exs; releases pass `-crypto fips_mode true` via
   # rel/env.sh.eex before the crypto NIF loads.
   defp enable_fips_mode(flag) do
-    apply(:crypto, :enable_fips_mode, [flag])
+    Function.capture(:crypto, :enable_fips_mode, 1).(flag)
   end
 
   @doc "Current FIPS mode and OpenSSL provider metadata for `GET /api/server/fips`."

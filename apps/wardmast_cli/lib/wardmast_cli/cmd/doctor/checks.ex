@@ -3399,59 +3399,8 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
 
   defp check_fips_mode do
     case Client.get("/api/server/fips") do
-      {:ok, %{"fips_mode" => "enabled"} = body} ->
-        provider = body["provider_version"] || "unknown"
-        cryptolib = body["cryptolib"] || "OpenSSL"
-
-        %Result{
-          name: "FIPS cryptography",
-          status: :ok,
-          detail:
-            "crypto:info_fips() == enabled (OpenSSL FIPS provider #{provider}; #{cryptolib})",
-          meta: %{
-            fips_mode: "enabled",
-            provider_version: body["provider_version"],
-            cryptolib: body["cryptolib"]
-          },
-          blocks_readiness: false
-        }
-
-      {:ok, %{"fips_mode" => mode, "env_requested" => true} = body} ->
-        %Result{
-          name: "FIPS cryptography",
-          status: :fail,
-          detail:
-            "WARDMAST_FIPS=1 requested, but crypto:info_fips() == #{mode} " <>
-              "(#{body["cryptolib"] || "OpenSSL"})",
-          hint:
-            "Boot the wardmast-<ver>-fips release with OPENSSL_CONF / OPENSSL_MODULES configured, " <>
-              "or unset WARDMAST_FIPS.",
-          blocks_readiness: true
-        }
-
-      {:ok, %{"fips_mode" => "not_enabled"} = body} ->
-        provider = body["provider_version"] || "available"
-
-        %Result{
-          name: "FIPS cryptography",
-          status: :na,
-          detail:
-            "FIPS mode not enabled (build is FIPS-capable, provider #{provider}; " <>
-              "crypto:info_fips() == not_enabled; set WARDMAST_FIPS=1 to enable)",
-          blocks_readiness: false
-        }
-
-      {:ok, %{"fips_mode" => "not_supported"} = body} ->
-        cryptolib = body["cryptolib"] || "OpenSSL"
-
-        %Result{
-          name: "FIPS cryptography",
-          status: :na,
-          detail:
-            "FIPS mode not active (standard non-FIPS build; " <>
-              "crypto:info_fips() == not_supported; #{cryptolib})",
-          blocks_readiness: false
-        }
+      {:ok, body} ->
+        fips_mode_result(body)
 
       {:error, %Client.Error{kind: :http, status: status} = err} when status >= 500 ->
         server_error_result("FIPS cryptography", err)
@@ -3460,6 +3409,69 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
         unknown_result("FIPS cryptography", other)
     end
   end
+
+  defp fips_mode_result(%{"fips_mode" => "enabled"} = body) do
+    provider = fips_field(body, "provider_version", "unknown")
+    cryptolib = fips_field(body, "cryptolib", "OpenSSL")
+
+    %Result{
+      name: "FIPS cryptography",
+      status: :ok,
+      detail: "crypto:info_fips() == enabled (OpenSSL FIPS provider #{provider}; #{cryptolib})",
+      meta: %{
+        fips_mode: "enabled",
+        provider_version: body["provider_version"],
+        cryptolib: body["cryptolib"]
+      },
+      blocks_readiness: false
+    }
+  end
+
+  defp fips_mode_result(%{"fips_mode" => mode, "env_requested" => true} = body) do
+    cryptolib = fips_field(body, "cryptolib", "OpenSSL")
+
+    %Result{
+      name: "FIPS cryptography",
+      status: :fail,
+      detail: "WARDMAST_FIPS=1 requested, but crypto:info_fips() == #{mode} (#{cryptolib})",
+      hint:
+        "Boot the wardmast-<ver>-fips release with OPENSSL_CONF / OPENSSL_MODULES configured, " <>
+          "or unset WARDMAST_FIPS.",
+      blocks_readiness: true
+    }
+  end
+
+  defp fips_mode_result(%{"fips_mode" => "not_enabled"} = body) do
+    provider = fips_field(body, "provider_version", "available")
+
+    %Result{
+      name: "FIPS cryptography",
+      status: :na,
+      detail:
+        "FIPS mode not enabled (build is FIPS-capable, provider #{provider}; " <>
+          "crypto:info_fips() == not_enabled; set WARDMAST_FIPS=1 to enable)",
+      blocks_readiness: false
+    }
+  end
+
+  defp fips_mode_result(%{"fips_mode" => "not_supported"} = body) do
+    cryptolib = fips_field(body, "cryptolib", "OpenSSL")
+
+    %Result{
+      name: "FIPS cryptography",
+      status: :na,
+      detail:
+        "FIPS mode not active (standard non-FIPS build; " <>
+          "crypto:info_fips() == not_supported; #{cryptolib})",
+      blocks_readiness: false
+    }
+  end
+
+  defp fips_mode_result(other) do
+    unknown_result("FIPS cryptography", {:ok, other})
+  end
+
+  defp fips_field(body, key, default), do: body[key] || default
 
   # bd-asawcq: loopback is not an identity — every worker runs on this host as
   # the operator's own user — so `/api` must refuse a caller with no token, on
