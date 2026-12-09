@@ -7,6 +7,8 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGateTest do
 
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Wardmast.Screenshots.Capture.Failure
   alias Wardmast.Worker.ReviewGate.ScreenshotGate
 
@@ -404,6 +406,66 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGateTest do
 
       assert ScreenshotGate.run(job, fn _i, _o -> {:skipped, :no_ui_paths} end) ==
                {:skipped, :no_ui_paths}
+    end
+
+    # bd-bimkot: a crash reached the reviewer and the record as one line, and the journal not at
+    # all, so nobody could see where the capture broke.
+    test "a capture that crashes is logged with the task and where it crashed", %{tmp_dir: tmp} do
+      {:run, job} = ScreenshotGate.plan(state(tmp), workspace(@block))
+
+      log =
+        capture_log(fn ->
+          assert {:error, %Failure{code: :shot_failed}} =
+                   ScreenshotGate.run(job, fn _input, _opts -> raise "no chromium" end)
+        end)
+
+      assert log =~ "ScreenshotGate #{job.input.task_id}: the capture crashed: no chromium"
+      assert log =~ "screenshot_gate_test.exs"
+    end
+
+    test "a capture that exits is logged with the task and the reason", %{tmp_dir: tmp} do
+      {:run, job} = ScreenshotGate.plan(state(tmp), workspace(@block))
+
+      log =
+        capture_log(fn ->
+          assert {:error, %Failure{code: :shot_failed}} =
+                   ScreenshotGate.run(job, fn _input, _opts -> exit(:browser_gone) end)
+        end)
+
+      assert log =~ "ScreenshotGate #{job.input.task_id}: the capture exited: :browser_gone"
+    end
+  end
+
+  # bd-bimkot: the one line the ReviewGate's journal gives every capture outcome.
+  describe "describe_outcome/1" do
+    test "a set says how many pairs it has" do
+      assert ScreenshotGate.describe_outcome({:ok, %{pairs: [%{}, %{}]}}) ==
+               "captured 2 pair(s)"
+    end
+
+    test "a skip says why, in words" do
+      assert ScreenshotGate.describe_outcome({:skipped, :no_ui_paths}) ==
+               "skipped: the change touches none of the repo's ui_paths"
+
+      assert ScreenshotGate.describe_outcome({:skipped, {:plan_skip, "copy only"}}) ==
+               "skipped (plan_skip): copy only"
+
+      assert ScreenshotGate.describe_outcome({:skipped, {:cap_reached, 3}}) ==
+               "skipped (cap_reached): 3"
+    end
+
+    test "a failure names its code, side and message" do
+      failure =
+        Failure.new(
+          :shot_failed,
+          "home: page.goto: net::ERR_EMPTY_RESPONSE (host probe: refused)", role: "after")
+
+      assert ScreenshotGate.describe_outcome({:error, failure}) ==
+               "failed (shot_failed, after): home: page.goto: net::ERR_EMPTY_RESPONSE " <>
+                 "(host probe: refused)"
+
+      assert ScreenshotGate.describe_outcome({:error, Failure.new(:no_checkout, "no worktree")}) ==
+               "failed (no_checkout): no worktree"
     end
   end
 

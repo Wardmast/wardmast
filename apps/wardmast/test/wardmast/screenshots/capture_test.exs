@@ -648,6 +648,28 @@ defmodule Wardmast.Screenshots.CaptureTest do
       refute_received {:shoot, _, _, _, _}
       refute File.exists?(Path.join(dir, "out"))
     end
+
+    # bd-bimkot: this skip writes no capture.json, so the journal is the only place that can say
+    # which diff was compared with which ui_paths (a ui_paths that misses the app's UI is
+    # otherwise indistinguishable from a capture that never ran).
+    test "the journal says which diff missed which ui_paths", %{tmp_dir: dir} do
+      {_repo, base, head} =
+        repo!(Path.join(dir, "docs-only") |> tap(&File.mkdir_p!/1), false)
+        |> tap(&Process.put(:repo, &1))
+
+      Logger.put_module_level(Capture, :info)
+      on_exit(fn -> Logger.delete_module_level(Capture) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :info], fn ->
+          assert {:skipped, :no_ui_paths} = run(dir, Path.join(dir, "nope.json"))
+        end)
+
+      assert log =~
+               "Screenshots.Capture bd-test: no capture: the diff " <>
+                 "#{String.slice(base, 0, 12)}..#{String.slice(head, 0, 12)} touches none of " <>
+                 "ui_paths [\"web/**\"]"
+    end
   end
 
   describe "when this host cannot sandbox the capture (bd-bhrsdv)" do

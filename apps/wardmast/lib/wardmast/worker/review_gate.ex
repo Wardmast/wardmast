@@ -2646,6 +2646,11 @@ defmodule Wardmast.Worker.ReviewGate do
 
     case plan do
       :skip ->
+        Logger.info(
+          "ReviewGate: no UI screenshots for task=#{state.task_id} repo=#{state.repo}: no " <>
+            "screenshots config resolves for this repo (none set, or enabled: false)"
+        )
+
         ci_proceed(%{state | screenshot_context: nil})
 
       # bd-bimkot: the repo has screenshots configured but this run cannot be captured (its config
@@ -2655,9 +2660,16 @@ defmodule Wardmast.Worker.ReviewGate do
         screenshot_unavailable(state, failure)
 
       {:cached, outcome} ->
+        screenshot_log(state, state.head_sha, "already settled for this head: ", outcome)
         screenshot_route(state, outcome, reuse_meta(state))
 
       {:reuse, outcome, meta} ->
+        Logger.info(
+          "ReviewGate: screenshot capture for task=#{state.task_id} at " <>
+            "#{short_sha(state.head_sha)}: reusing the set taken at #{short_sha(meta.from)} " <>
+            "(#{meta.reason})"
+        )
+
         screenshot_record_skip(state, meta)
         screenshot_route(state, outcome, meta)
 
@@ -2674,6 +2686,13 @@ defmodule Wardmast.Worker.ReviewGate do
 
   defp start_screenshot_capture(state, job) do
     head = job.input.head_sha
+
+    Logger.info(
+      "ReviewGate: capturing UI screenshots for task=#{state.task_id} repo=#{state.repo} " <>
+        "at #{short_sha(head)} (base #{short_sha(job.input.base_sha)}, plan " <>
+        "#{Map.get(job.input, :plan_path) || "none"})"
+    )
+
     state = cancel_screenshot_task(state)
     # Also covers a row a previous gate instance left `running` when it died.
     _ = screenshot_db(fn -> Captures.supersede(state.task_id, head) end)
@@ -2849,6 +2868,22 @@ defmodule Wardmast.Worker.ReviewGate do
     screenshot_alert(state, outcome)
     screenshot_route(state, outcome)
   end
+
+  # bd-bimkot: one journal line per capture outcome (a failure at warning), so no capture that
+  # ran, skipped, died or was reused is silent.
+  defp screenshot_log(state, head, prefix, outcome) do
+    line =
+      "ReviewGate: screenshot capture for task=#{state.task_id} at #{short_sha(head)}: " <>
+        prefix <> ScreenshotGate.describe_outcome(outcome)
+
+    case outcome do
+      {:error, _} -> Logger.warning(line)
+      _ -> Logger.info(line)
+    end
+  end
+
+  defp short_sha(sha) when is_binary(sha), do: String.slice(sha, 0, 12)
+  defp short_sha(_sha), do: "(none)"
 
   defp screenshot_finish_record(%{record: %{} = record}, outcome),
     do: screenshot_db(fn -> Captures.finish(record, outcome) end)
@@ -4114,6 +4149,7 @@ defmodule Wardmast.Worker.ReviewGate do
   def handle_info({ref, outcome}, %{screenshot_task: %{ref: ref}} = state)
       when is_reference(ref) do
     Process.demonitor(ref, [:flush])
+    screenshot_log(state, state.screenshot_task.head_sha, "", outcome)
     screenshot_finish_record(state.screenshot_task, outcome)
     screenshot_alert(state, outcome)
     screenshot_route(%{state | screenshot_task: nil}, outcome)
@@ -4121,6 +4157,7 @@ defmodule Wardmast.Worker.ReviewGate do
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{screenshot_task: %{ref: ref}} = state) do
     failure = CaptureFailure.new(:shot_failed, "the capture task died: #{inspect(reason)}")
+    screenshot_log(state, state.screenshot_task.head_sha, "", {:error, failure})
     screenshot_finish_record(state.screenshot_task, {:error, failure})
     screenshot_alert(state, {:error, failure})
     screenshot_route(%{state | screenshot_task: nil}, {:error, failure})

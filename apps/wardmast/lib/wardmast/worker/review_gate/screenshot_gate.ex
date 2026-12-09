@@ -301,14 +301,49 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
     outcome
   rescue
     e ->
+      # bd-bimkot: the reviewer and the record get the message; the journal gets where it broke.
+      Logger.warning(
+        "ScreenshotGate #{Map.get(input, :task_id)}: the capture crashed: " <>
+          "#{Exception.message(e)}\n" <> Exception.format_stacktrace(__STACKTRACE__)
+      )
+
       {:error,
        Failure.new(:shot_failed, "the capture crashed: #{Exception.message(e)}",
          detail: Exception.message(e)
        )}
   catch
     :exit, reason ->
+      Logger.warning(
+        "ScreenshotGate #{Map.get(input, :task_id)}: the capture exited: #{inspect(reason)}"
+      )
+
       {:error, Failure.new(:shot_failed, "the capture exited: #{inspect(reason)}")}
   end
+
+  @doc """
+  One line saying what a capture outcome came to, for the ReviewGate's journal (bd-bimkot): the
+  pair count, a skip's reason, or a failure's code, side and message.
+  """
+  @spec describe_outcome(term()) :: String.t()
+  def describe_outcome({:ok, %{} = result}),
+    do: "captured #{length(Map.get(result, :pairs) || [])} pair(s)"
+
+  def describe_outcome({:skipped, :no_ui_paths}),
+    do: "skipped: the change touches none of the repo's ui_paths"
+
+  def describe_outcome({:skipped, {kind, why}}), do: "skipped (#{kind}): #{text(why)}"
+  def describe_outcome({:skipped, kind}), do: "skipped: #{text(kind)}"
+
+  def describe_outcome({:error, %Failure{} = f}) do
+    tag = [f.code, f.role] |> Enum.reject(&is_nil/1) |> Enum.join(", ")
+    "failed (#{tag}): #{f.message}"
+  end
+
+  def describe_outcome(other), do: "ended with #{inspect(other)}"
+
+  defp text(v) when is_binary(v), do: v
+  defp text(v) when is_atom(v) or is_integer(v), do: to_string(v)
+  defp text(v), do: inspect(v)
 
   # bd-2al7ft: a capture that produced pairs publishes them (`Screenshots.Delivery`: the scan gate,
   # image checks, caps, the PR table and the ticket's attachments). The outcome is the capture's

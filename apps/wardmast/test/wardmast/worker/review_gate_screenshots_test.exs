@@ -497,6 +497,91 @@ defmodule Wardmast.Worker.ReviewGateScreenshotsTest do
     end
   end
 
+  # bd-bimkot: after #1780 the journal had no capture line at all for UI runs, so nobody could
+  # tell a capture that never started from one that skipped or died. Every decision leaves one.
+  describe "the journal (bd-bimkot)" do
+    setup do
+      Logger.put_module_level(ReviewGate, :info)
+      on_exit(fn -> Logger.delete_module_level(ReviewGate) end)
+    end
+
+    test "says a capture started, for which head, and how it ended", ctx do
+      Process.put(:test_pid, self())
+      rig = rig(ctx, new_ws(@screenshots), "feature/shots-log-run")
+
+      capture = fn input, _opts ->
+        send(ctx_pid(), {:captured, input.head_sha, input.base_sha})
+        {:skipped, :no_ui_paths}
+      end
+
+      log =
+        capture_log([level: :info], fn ->
+          gate = start_gate(rig, ctx, screenshot_capture: capture)
+          wait_until(fn -> passes(rig) == 1 end)
+          send(self(), {:gate, gate})
+        end)
+
+      assert_received {:gate, gate}
+      assert_received {:captured, head, base}
+      head = String.slice(head, 0, 12)
+
+      assert log =~
+               "ReviewGate: capturing UI screenshots for task=#{rig.task.id} repo=trib/repo " <>
+                 "at #{head} (base #{String.slice(base, 0, 12)}"
+
+      assert log =~
+               "ReviewGate: screenshot capture for task=#{rig.task.id} at #{head}: skipped: " <>
+                 "the change touches none of the repo's ui_paths"
+
+      stop_gate(gate)
+    end
+
+    test "says why a repo gets no capture at all", ctx do
+      rig = rig(ctx, new_ws(nil), "feature/shots-log-none")
+
+      log =
+        capture_log([level: :info], fn ->
+          gate = start_gate(rig, ctx, [])
+          wait_until(fn -> passes(rig) == 1 end)
+          send(self(), {:gate, gate})
+        end)
+
+      assert_received {:gate, gate}
+
+      assert log =~
+               "ReviewGate: no UI screenshots for task=#{rig.task.id} repo=trib/repo: no " <>
+                 "screenshots config"
+
+      stop_gate(gate)
+    end
+
+    test "says a capture task died, and why", ctx do
+      Process.put(:test_pid, self())
+      rig = rig(ctx, new_ws(@screenshots), "feature/shots-log-died")
+
+      capture = fn _input, _opts ->
+        send(ctx_pid(), {:capture_started, self()})
+        Process.sleep(:infinity)
+      end
+
+      log =
+        capture_log(fn ->
+          gate = start_gate(rig, ctx, screenshot_capture: capture)
+          assert_receive {:capture_started, task}, Wardmast.Test.Timing.scale(15_000)
+          Process.exit(task, :kill)
+          wait_until(fn -> passes(rig) == 1 end)
+          send(self(), {:gate, gate})
+        end)
+
+      assert_received {:gate, gate}
+
+      assert log =~
+               ~r/ReviewGate: screenshot capture for task=#{rig.task.id} at \S+: failed \(shot_failed\): the capture task died: :killed/
+
+      stop_gate(gate)
+    end
+  end
+
   # The capture runs in a task spawned by the gate, so the test pid is stashed
   # in the closure's process dictionary-free way: via a named registration.
   defp ctx_pid, do: Process.get(:test_pid) || :persistent_term.get({__MODULE__, :pid})
