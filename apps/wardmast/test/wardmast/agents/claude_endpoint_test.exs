@@ -60,6 +60,29 @@ defmodule Wardmast.Agents.ClaudeEndpointTest do
   end
 
   describe "Claude.spawn_env/1 and default_argv/2" do
+    setup do
+      tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "arbiter-claude-ep-stub-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(tmp)
+      stub = Path.join(tmp, "claude")
+      File.write!(stub, "#!/bin/sh\nexit 0\n")
+      File.chmod!(stub, 0o755)
+
+      old_path = System.get_env("PATH") || ""
+      System.put_env("PATH", "#{tmp}:#{old_path}")
+
+      on_exit(fn ->
+        System.put_env("PATH", old_path)
+        File.rm_rf!(tmp)
+      end)
+
+      {:ok, claude_stub: stub}
+    end
+
     test "custom_base_url injects ANTHROPIC_BASE_URL, mapped model vars, and resolved credential_ref" do
       System.put_env("EP_CUSTOM_KEY", "custom-api-secret")
 
