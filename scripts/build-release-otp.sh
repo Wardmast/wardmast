@@ -40,20 +40,24 @@ OPENSSL_SHA256="a8f84a39918ec6415ce765d9b429d313ba97b8143169c172e734b9514464f5b2
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/build-release-otp.sh [--prefix DIR] [--src-cache DIR]
+Usage: scripts/build-release-otp.sh [--prefix DIR] [--src-cache DIR] [--fips]
 
   --prefix DIR     Where to install OTP (default: /opt/otp). OpenSSL is
                    installed alongside it under DIR/openssl, for linking only;
-                   nothing in the resulting OTP loads it at runtime.
+                   nothing in the resulting OTP loads it at runtime (except
+                   lib/ossl-modules/fips.so when --fips is enabled).
   --src-cache DIR  Directory to look in for (and save) the downloaded
                    otp_src_*.tar.gz / openssl-*.tar.gz. Checksums are verified
                    either way.
+  --fips           Build OpenSSL 3 with the FIPS 140-3 provider (fips.so,
+                   OpenSSL 3.5.9) and OTP with --enable-fips so FIPS mode can
+                   be switched on at boot via WARDMAST_FIPS=1.
   --print-versions Print "OTP_VERSION=... OPENSSL_VERSION=..." and exit — used
                    as the CI cache key.
 
   --print-config   Print the platform-derived build settings
-                   (OPENSSL_TARGET, DEPLOYMENT_TARGET, SHA256_TOOL), one
-                   KEY=value per line, and exit. ARB_OTP_UNAME_S /
+                   (OPENSSL_TARGET, DEPLOYMENT_TARGET, SHA256_TOOL, FIPS_MODE),
+                   one KEY=value per line, and exit. ARB_OTP_UNAME_S /
                    ARB_OTP_UNAME_M override `uname -s` / `uname -m` (tests).
 
 Needs a C/C++ toolchain, make, perl (with IPC::Cmd), ncurses-devel and curl
@@ -69,6 +73,8 @@ USAGE
 PREFIX="/opt/otp"
 SRC_CACHE=""
 PRINT_CONFIG=0
+PRINT_VERSIONS=0
+FIPS_MODE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -76,9 +82,13 @@ while [ $# -gt 0 ]; do
       usage
       exit 0
       ;;
+    --fips)
+      FIPS_MODE=1
+      shift
+      ;;
     --print-versions)
-      echo "OTP_VERSION=${OTP_VERSION} OPENSSL_VERSION=${OPENSSL_VERSION}"
-      exit 0
+      PRINT_VERSIONS=1
+      shift
       ;;
     --print-config)
       PRINT_CONFIG=1
@@ -99,6 +109,17 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$FIPS_MODE" -eq 1 ]; then
+  # OpenSSL 3.5.9 FIPS Provider (CMVP FIPS 140-3 Certificate #5586).
+  OPENSSL_VERSION="3.5.9"
+  OPENSSL_SHA256="603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
+fi
+
+if [ "$PRINT_VERSIONS" -eq 1 ]; then
+  echo "OTP_VERSION=${OTP_VERSION} OPENSSL_VERSION=${OPENSSL_VERSION}"
+  exit 0
+fi
 
 # Platform. ARB_OTP_UNAME_* exist so tests can exercise both branches anywhere.
 UNAME_S="${ARB_OTP_UNAME_S:-$(uname -s)}"
@@ -133,6 +154,7 @@ if [ "$PRINT_CONFIG" -eq 1 ]; then
   echo "OPENSSL_TARGET=${OPENSSL_TARGET}"
   echo "DEPLOYMENT_TARGET=${DEPLOYMENT_TARGET}"
   echo "SHA256_TOOL=${SHA256_TOOL}"
+  echo "FIPS_MODE=${FIPS_MODE}"
   exit 0
 fi
 
@@ -177,42 +199,92 @@ otp_tarball=$(fetch \
   "https://github.com/erlang/otp/releases/download/OTP-${OTP_VERSION}/otp_src_${OTP_VERSION}.tar.gz" \
   "$OTP_SHA256")
 
-echo "==> OpenSSL ${OPENSSL_VERSION} (static) -> ${SSL_PREFIX}"
+echo "==> OpenSSL ${OPENSSL_VERSION} (static, fips=${FIPS_MODE}) -> ${SSL_PREFIX}"
 tar -xzf "$ssl_tarball" -C "$WORK_DIR"
 (
   cd "$WORK_DIR/openssl-${OPENSSL_VERSION}"
-  # no-shared: only libcrypto.a/libssl.a, so nothing can link it dynamically.
-  # -fPIC:     the archive gets linked into the crypto NIF, a shared object.
-  # no-module: build the legacy provider into libcrypto instead of as a
-  #            loadable .so that would not exist on the target host.
-  # --libdir=lib: OpenSSL 3 defaults to lib64 on x86_64, which OTP's
-  #            configure does not look in.
-  # --openssldir: deliberately NOT the distro's /etc/pki/tls or /usr/lib/ssl.
-  #            This upstream libcrypto would otherwise read the host's
-  #            (distro-patched) openssl.cnf at init; a missing default config
-  #            file is ignored, so point it somewhere hosts don't populate.
-  #            Erlang's ssl verifies peers via public_key:cacerts_get/0, not
-  #            through this directory.
-  ./Configure "$OPENSSL_TARGET" \
-    --prefix="$SSL_PREFIX" \
-    --libdir=lib \
-    --openssldir=/usr/local/ssl \
-    no-shared no-module no-tests no-docs \
-    -fPIC
-  make -j"$JOBS"
-  make install_sw
+  if [ "$FIPS_MODE" -eq 1 ]; then
+    # enable-fips: builds the loadable fips.so provider module and fipsinstall.
+    # no-shared:   still builds static libcrypto.a/libssl.a so the crypto NIF
+    #              has no host libcrypto.so dependency.
+    # --openssldir: self-contained under SSL_PREFIX/ssl for fipsmodule.cnf.
+    ./Configure "$OPENSSL_TARGET" \
+      --prefix="$SSL_PREFIX" \
+      --libdir=lib \
+      --openssldir="$SSL_PREFIX/ssl" \
+      enable-fips no-shared no-tests no-docs \
+      -fPIC
+    make -j"$JOBS"
+    make install_sw
+    make install_fips
+    if [ ! -f "$SSL_PREFIX/ssl/fipsmodule.cnf" ]; then
+      "$SSL_PREFIX/bin/openssl" fipsinstall \
+        -module "$SSL_PREFIX/lib/ossl-modules/fips.so" \
+        -out "$SSL_PREFIX/ssl/fipsmodule.cnf"
+    fi
+    # Flatten fipsmodule.cnf directly into a portable openssl-fips.cnf so the
+    # release directory can be unpacked at any path without .include path issues.
+    {
+      cat <<'CNF'
+config_diagnostics = 1
+openssl_conf = openssl_init
+
+[openssl_init]
+providers = provider_sect
+
+[provider_sect]
+fips = fips_sect
+default = default_sect
+base = base_sect
+
+[default_sect]
+activate = 1
+
+[base_sect]
+activate = 1
+
+CNF
+      cat "$SSL_PREFIX/ssl/fipsmodule.cnf"
+    } > "$SSL_PREFIX/ssl/openssl-fips.cnf"
+  else
+    # no-shared: only libcrypto.a/libssl.a, so nothing can link it dynamically.
+    # -fPIC:     the archive gets linked into the crypto NIF, a shared object.
+    # no-module: build the legacy provider into libcrypto instead of as a
+    #            loadable .so that would not exist on the target host.
+    # --libdir=lib: OpenSSL 3 defaults to lib64 on x86_64, which OTP's
+    #            configure does not look in.
+    # --openssldir: deliberately NOT the distro's /etc/pki/tls or /usr/lib/ssl.
+    #            This upstream libcrypto would otherwise read the host's
+    #            (distro-patched) openssl.cnf at init; a missing default config
+    #            file is ignored, so point it somewhere hosts don't populate.
+    #            Erlang's ssl verifies peers via public_key:cacerts_get/0, not
+    #            through this directory.
+    ./Configure "$OPENSSL_TARGET" \
+      --prefix="$SSL_PREFIX" \
+      --libdir=lib \
+      --openssldir=/usr/local/ssl \
+      no-shared no-module no-tests no-docs \
+      -fPIC
+    make -j"$JOBS"
+    make install_sw
+  fi
 )
 
 echo "==> Erlang/OTP ${OTP_VERSION} -> ${PREFIX}"
 tar -xzf "$otp_tarball" -C "$WORK_DIR"
 (
   cd "$WORK_DIR/otp_src_${OTP_VERSION}"
+  otp_fips_flag=()
+  if [ "$FIPS_MODE" -eq 1 ]; then
+    otp_fips_flag=(--enable-fips)
+  fi
   # --disable-dynamic-ssl-lib: link libcrypto.a into the crypto NIF.
   # --enable-builtin-zlib:     don't make beam.smp NEED the host's libz.so.1.
   ./configure \
     --prefix="$PREFIX" \
     --with-ssl="$SSL_PREFIX" \
     --disable-dynamic-ssl-lib \
+    ${otp_fips_flag[@]+"${otp_fips_flag[@]}"} \
     --enable-builtin-zlib \
     --without-javac \
     --without-wx \
@@ -228,8 +300,29 @@ echo "==> Verifying ${PREFIX}"
   io:format("crypto OK, linked against ~s~n", [Lib]),
   halt().'
 
+if [ "$FIPS_MODE" -eq 1 ]; then
+  OPENSSL_CONF="$SSL_PREFIX/ssl/openssl-fips.cnf" \
+  OPENSSL_MODULES="$SSL_PREFIX/lib/ossl-modules" \
+  "$PREFIX/bin/erl" -crypto fips_mode true -noshell -eval '
+    ok = application:ensure_started(crypto),
+    enabled = crypto:info_fips(),
+    #{fips_provider_available := true, fips_provider_buildinfo := BuildInfo} = crypto:info(),
+    io:format("FIPS OK, provider ~s~n", [BuildInfo]),
+    try crypto:hash(md5, <<"fips-probe">>) of
+      _ -> erlang:error(md5_must_fail_in_fips_mode)
+    catch
+      error:notsup -> ok
+    end,
+    halt().'
+fi
+
 # The same linked-library allowlist check the release tarball goes through.
 case "$UNAME_S" in
   Darwin) bash "$SCRIPT_DIR/check-release-macho-libs.sh" "$PREFIX/lib/erlang" ;;
-  *) bash "$SCRIPT_DIR/check-release-shared-libs.sh" "$PREFIX/lib/erlang" ;;
+  *)
+    bash "$SCRIPT_DIR/check-release-shared-libs.sh" "$PREFIX/lib/erlang"
+    if [ "$FIPS_MODE" -eq 1 ]; then
+      bash "$SCRIPT_DIR/check-release-shared-libs.sh" "$SSL_PREFIX/lib/ossl-modules/fips.so"
+    fi
+    ;;
 esac

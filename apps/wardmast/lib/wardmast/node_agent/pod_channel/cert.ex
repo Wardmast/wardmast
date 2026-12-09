@@ -246,7 +246,8 @@ defmodule Wardmast.NodeAgent.PodChannel.Cert do
     do: ip |> Tuple.to_list() |> Enum.flat_map(fn w -> [div(w, 256), rem(w, 256)] end)
 
   defp pub(ecpk(publicKey: p)), do: p
-  defp keyid(key), do: :crypto.hash(:sha, pub(key))
+  # RFC 7093 §2 Method 1 (leftmost 160 bits of SHA-256) avoids SHA-1 under FIPS.
+  defp keyid(key), do: binary_part(:crypto.hash(:sha256, pub(key)), 0, 20)
 
   # RFC 5280 §4.1.2.5: UTCTime to 2049, GeneralizedTime from 2050.
   defp time(%DateTime{year: year} = dt) when year < 2050,

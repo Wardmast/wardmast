@@ -34,6 +34,20 @@ defmodule WardmastWeb.Api.ServerControllerTest do
     assert resp["loopback"] == false
   end
 
+  test "GET /api/server/fips reports the server's crypto FIPS mode and provider metadata", %{
+    conn: conn
+  } do
+    resp = conn |> get("/api/server/fips") |> json_response(200)
+
+    assert resp["fips_mode"] in ["enabled", "not_enabled", "not_supported"]
+    assert is_boolean(resp["fips_enabled"])
+    assert is_boolean(resp["fips_capable"])
+    assert is_boolean(resp["fips_provider_available"])
+    assert is_boolean(resp["env_requested"])
+    assert Map.has_key?(resp, "provider_version")
+    assert Map.has_key?(resp, "cryptolib")
+  end
+
   # bd-8xy1mf: `arb server doctor` needs the host's own can-jail-agy answer
   # even when no workspace currently resolves `:strict` — this endpoint
   # exposes `Wardmast.Worker.Jail.diagnose/0` for that.

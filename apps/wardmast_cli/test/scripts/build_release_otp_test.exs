@@ -72,6 +72,22 @@ defmodule WardmastCli.Scripts.BuildReleaseOtpTest do
 
   test "--print-versions is unchanged (CI cache key input)" do
     {out, 0} = System.cmd("bash", [@script, "--print-versions"])
-    assert out =~ ~r/^OTP_VERSION=\S+ OPENSSL_VERSION=\S+\n$/
+    assert out =~ ~r/^OTP_VERSION=\S+ OPENSSL_VERSION=3\.5\.8\n$/
+  end
+
+  test "--fips --print-versions uses the FIPS-validated OpenSSL 3.5.9 line" do
+    {out, 0} = System.cmd("bash", [@script, "--fips", "--print-versions"])
+    assert out =~ ~r/^OTP_VERSION=\S+ OPENSSL_VERSION=3\.5\.9\n$/
+  end
+
+  test "--fips --print-config enables FIPS_MODE=1" do
+    {out, 0} =
+      System.cmd("bash", [@script, "--fips", "--print-config"],
+        env: [{"ARB_OTP_UNAME_S", "Linux"}, {"ARB_OTP_UNAME_M", "x86_64"}],
+        stderr_to_stdout: true
+      )
+
+    assert out =~ "FIPS_MODE=1"
+    assert out =~ "OPENSSL_TARGET=linux-x86_64"
   end
 end

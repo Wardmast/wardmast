@@ -1,15 +1,33 @@
 defmodule WardmastWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :wardmast_web
 
+  @standard_session_signing_salt "RokS/WOw"
+  @fips_session_signing_salt "RokS/WOw-fips-16b"
+
   # The session will be stored in the cookie and signed,
   # this means its contents can be read but not tampered with.
   # Set :encryption_salt if you would also like to encrypt it.
+  #
+  # Use an MFA for :signing_salt so FIPS mode (which requires PBKDF2 salts >= 16
+  # bytes under OpenSSL's FIPS provider) selects the 17-byte salt while standard
+  # non-FIPS releases keep the existing 8-byte salt for cookie compatibility.
   @session_options [
     store: :cookie,
     key: "_wardmast_web_key",
-    signing_salt: "RokS/WOw",
+    signing_salt: {__MODULE__, :session_signing_salt, []},
     same_site: "Lax"
   ]
+
+  @doc """
+  Returns the cookie session signing salt for the current crypto mode.
+
+  OpenSSL's FIPS 140-3 provider rejects PBKDF2 salts shorter than 16 bytes
+  (128 bits), so a 17-byte salt is returned when FIPS mode is active.
+  """
+  @spec session_signing_salt(boolean()) :: String.t()
+  def session_signing_salt(fips? \\ Wardmast.Fips.enabled?())
+  def session_signing_salt(true), do: @fips_session_signing_salt
+  def session_signing_salt(false), do: @standard_session_signing_salt
 
   # `:peer_data` lets the dashboard tell a loopback peer from a LAN one
   # server-side, mirroring the `/session` socket below — it needs the same

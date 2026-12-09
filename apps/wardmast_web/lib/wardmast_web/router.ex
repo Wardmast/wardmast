@@ -439,6 +439,7 @@ defmodule WardmastWeb.Router do
     get("/server/migrations", ServerController, :migrations)
     post("/server/update_check", ServerController, :update_check)
     get("/server/bind_address", ServerController, :bind_address)
+    get("/server/fips", ServerController, :fips)
     get("/server/worker_jail_unmask", ServerController, :worker_jail_unmask)
     get("/server/agy_write_jail", ServerController, :agy_write_jail)
     get("/server/agy_models", ServerController, :agy_models)
