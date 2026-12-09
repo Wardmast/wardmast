@@ -270,7 +270,10 @@ defmodule Wardmast.Sessions.UsageIngestTest do
       File.mkdir_p!(project_dir)
 
       Enum.each(files, fn {sid, cost} ->
-        write!(project_dir, sid, [turn(sid, "m-#{sid}", now(), 10, 100), cost_state(sid, cost, start_ms())])
+        write!(project_dir, sid, [
+          turn(sid, "m-#{sid}", now(), 10, 100),
+          cost_state(sid, cost, start_ms())
+        ])
       end)
 
       %{id: Ash.UUID.generate(), config_dir: config_dir, kind: :coordinator, status: :running}

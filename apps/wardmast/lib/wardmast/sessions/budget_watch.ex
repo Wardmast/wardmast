@@ -89,7 +89,12 @@ defmodule Wardmast.Sessions.BudgetWatch do
   """
   def start_link(opts \\ []) do
     {name, opts} = Keyword.pop(opts, :name, __MODULE__)
-    GenServer.start_link(__MODULE__, Keyword.delete(opts, :id), if(name, do: [name: name], else: []))
+
+    GenServer.start_link(
+      __MODULE__,
+      Keyword.delete(opts, :id),
+      if(name, do: [name: name], else: [])
+    )
   end
 
   @doc """
