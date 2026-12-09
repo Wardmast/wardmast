@@ -105,57 +105,67 @@ defmodule Wardmast.DbEncryption do
 
     case configured_key() do
       nil ->
-        if state == :encrypted do
-          raise """
-          Wardmast.Repo: refusing to boot — #{path} is not a plaintext SQLite database \
-          (it looks encrypted) but no database key is configured.
-
-          Set WARDMAST_DB_KEY (or WARDMAST_DB_KEY_REF) to the key it was encrypted with.
-          docs/database-encryption.md
-          """
-        end
-
+        check_no_key!(path, state)
         config
 
       key ->
-        unless cipher_available?() do
-          raise """
-          Wardmast.Repo: refusing to boot — WARDMAST_DB_KEY is set but this build's SQLite \
-          is not SQLCipher, so the key would be silently ignored and the data stored in clear.
-
-          Use a release built against SQLCipher (scripts/build-sqlcipher.sh), or unset \
-          WARDMAST_DB_KEY. docs/database-encryption.md
-          """
-        end
-
-        if state == :plaintext do
-          raise """
-          Wardmast.Repo: refusing to boot — WARDMAST_DB_KEY is set but #{path} is a plaintext \
-          SQLite database. Encrypt it first with the service stopped:
-
-              bin/wardmast eval "Wardmast.Release.DbEncrypt.main(:encrypt)"
-
-          docs/database-encryption.md
-          """
-        end
-
-        if state == :encrypted do
-          case verify(path, key) do
-            :ok ->
-              :ok
-
-            {:error, reason} ->
-              raise """
-              Wardmast.Repo: refusing to boot — WARDMAST_DB_KEY does not decrypt #{path} \
-              (#{inspect(reason)}). Check the key (or its _REF pointer); after a rekey, the new key \
-              is the one to configure. docs/database-encryption.md
-              """
-          end
-        end
-
+        check_key!(path, state, key)
         Keyword.put(config, :key, pragma_key(key))
     end
   end
+
+  defp check_no_key!(path, :encrypted) do
+    raise """
+    Wardmast.Repo: refusing to boot — #{path} is not a plaintext SQLite database \
+    (it looks encrypted) but no database key is configured.
+
+    Set WARDMAST_DB_KEY (or WARDMAST_DB_KEY_REF) to the key it was encrypted with.
+    docs/database-encryption.md
+    """
+  end
+
+  defp check_no_key!(_path, _state), do: :ok
+
+  defp check_key!(path, state, key) do
+    unless cipher_available?() do
+      raise """
+      Wardmast.Repo: refusing to boot — WARDMAST_DB_KEY is set but this build's SQLite \
+      is not SQLCipher, so the key would be silently ignored and the data stored in clear.
+
+      Use a release built against SQLCipher (scripts/build-sqlcipher.sh), or unset \
+      WARDMAST_DB_KEY. docs/database-encryption.md
+      """
+    end
+
+    check_key_matches_file!(path, state, key)
+  end
+
+  defp check_key_matches_file!(path, :plaintext, _key) do
+    raise """
+    Wardmast.Repo: refusing to boot — WARDMAST_DB_KEY is set but #{path} is a plaintext \
+    SQLite database. Encrypt it first with the service stopped:
+
+        bin/wardmast eval "Wardmast.Release.DbEncrypt.main(:encrypt)"
+
+    docs/database-encryption.md
+    """
+  end
+
+  defp check_key_matches_file!(path, :encrypted, key) do
+    case verify(path, key) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        raise """
+        Wardmast.Repo: refusing to boot — WARDMAST_DB_KEY does not decrypt #{path} \
+        (#{inspect(reason)}). Check the key (or its _REF pointer); after a rekey, the new key \
+        is the one to configure. docs/database-encryption.md
+        """
+    end
+  end
+
+  defp check_key_matches_file!(_path, _state, _key), do: :ok
 
   defp usable_path?(path), do: is_binary(path) and path not in ["", ":memory:"]
 
@@ -535,25 +545,21 @@ defmodule Wardmast.DbEncryption do
     dev = Path.join([sys, "dev/block", devno])
 
     case File.read(Path.join(dev, "dm/uuid")) do
-      {:ok, "CRYPT-" <> _} ->
-        true
+      {:ok, "CRYPT-" <> _} -> true
+      _ -> Enum.any?(slave_devnos(dev), &crypt_device?(sys, &1, depth + 1))
+    end
+  end
+
+  # "major:minor" of each device stacked under `dev` (LVM on LUKS, md on LUKS, …).
+  defp slave_devnos(dev) do
+    case File.ls(Path.join(dev, "slaves")) do
+      {:ok, slaves} ->
+        for slave <- slaves,
+            {:ok, devno} <- [File.read(Path.join([dev, "slaves", slave, "dev"]))],
+            do: String.trim(devno)
 
       _ ->
-        dev
-        |> Path.join("slaves")
-        |> File.ls()
-        |> case do
-          {:ok, slaves} ->
-            Enum.any?(slaves, fn slave ->
-              case File.read(Path.join([dev, "slaves", slave, "dev"])) do
-                {:ok, slave_devno} -> crypt_device?(sys, String.trim(slave_devno), depth + 1)
-                _ -> false
-              end
-            end)
-
-          _ ->
-            false
-        end
+        []
     end
   end
 end
