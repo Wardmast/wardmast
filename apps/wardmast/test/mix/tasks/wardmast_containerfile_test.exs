@@ -95,17 +95,33 @@ defmodule Mix.Tasks.Wardmast.ContainerfileTest do
       assert @workflow =~ "helm push"
     end
 
-    test "cosign is only ever run behind the SIGN flag" do
+    # The image/chart signing in `publish-oci` is opt-in (SIGN). The `build` job's
+    # keyless signing of the release tarball/CLI/SBOM (BND-9) is deliberately
+    # unconditional, so it is excluded here and pinned by the next test.
+    test "image cosign is only ever run behind the SIGN flag" do
       {:ok, workflow} = YamlElixir.read_from_string(@workflow)
 
       signing =
-        for {_job, %{"steps" => steps}} <- workflow["jobs"],
+        for {job, %{"steps" => steps}} <- workflow["jobs"],
+            job != "build",
             step <- steps,
             String.contains?("#{step["run"]} #{step["uses"]}", ["cosign sign", "cosign-installer"]),
             do: step
 
       assert length(signing) == 2
       assert Enum.all?(signing, &(&1["if"] == "env.SIGN == 'true'"))
+    end
+
+    test "release assets are signed keyless in the build job, with sign-blob only" do
+      {:ok, workflow} = YamlElixir.read_from_string(@workflow)
+
+      runs =
+        for step <- workflow["jobs"]["build"]["steps"],
+            String.contains?(step["run"] || "", "cosign sign"),
+            do: step["run"]
+
+      assert runs != []
+      assert Enum.all?(runs, &String.contains?(&1, "cosign sign-blob"))
     end
   end
 end
