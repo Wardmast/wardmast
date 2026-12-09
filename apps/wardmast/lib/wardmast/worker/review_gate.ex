@@ -2866,7 +2866,7 @@ defmodule Wardmast.Worker.ReviewGate do
       end)
 
     screenshot_alert(state, outcome)
-    screenshot_route(state, outcome)
+    state |> screenshot_notice(outcome) |> screenshot_route(outcome)
   end
 
   # bd-bimkot: one journal line per capture outcome (a failure at warning), so no capture that
@@ -2899,6 +2899,26 @@ defmodule Wardmast.Worker.ReviewGate do
       {_, {:ok, failure}} -> ScreenshotAlert.raise_failure(state, failure)
       {{:ok, _result}, :none} -> ScreenshotAlert.clear(state)
       _ -> :ok
+    end
+  end
+
+  # bd-bimkot: a review that goes ahead without the screenshots it was owed says why on the
+  # ticket itself (a `:system` entry on its thread, as the CI fallback does), not only in the
+  # reviewer's brief and the coordinator's alert. Like the alert, only a fresh outcome does.
+  defp screenshot_notice(state, outcome) do
+    case ScreenshotGate.infrastructure_failure(outcome) do
+      {:ok, failure} ->
+        record_thread(
+          state,
+          :system,
+          "Round #{state.round}: no UI screenshots (#{failure.code})",
+          "UI screenshots could not be captured for this round: #{failure.message}. The " <>
+            "review went ahead without them: this is a capture-infrastructure failure, not " <>
+            "the worker's doing."
+        )
+
+      :none ->
+        state
     end
   end
 
@@ -4152,6 +4172,7 @@ defmodule Wardmast.Worker.ReviewGate do
     screenshot_log(state, state.screenshot_task.head_sha, "", outcome)
     screenshot_finish_record(state.screenshot_task, outcome)
     screenshot_alert(state, outcome)
+    state = screenshot_notice(state, outcome)
     screenshot_route(%{state | screenshot_task: nil}, outcome)
   end
 
@@ -4160,6 +4181,7 @@ defmodule Wardmast.Worker.ReviewGate do
     screenshot_log(state, state.screenshot_task.head_sha, "", {:error, failure})
     screenshot_finish_record(state.screenshot_task, {:error, failure})
     screenshot_alert(state, {:error, failure})
+    state = screenshot_notice(state, {:error, failure})
     screenshot_route(%{state | screenshot_task: nil}, {:error, failure})
   end
 

@@ -236,6 +236,34 @@ defmodule Wardmast.Worker.ReviewGateScreenshotsTest do
       stop_gate(gate)
     end
 
+    # bd-bimkot: the reason reached the reviewer, the record and the coordinator, never the ticket:
+    # the ticket of a review that went ahead without screenshots now says why, on its thread.
+    test "says on the ticket's thread why the review has no screenshots", ctx do
+      failure =
+        Failure.new(
+          :shot_failed,
+          "home: page.goto: net::ERR_EMPTY_RESPONSE at http://127.0.0.1:30001/ (at the head); " <>
+            "host probe GET / via the relay: connection refused",
+          role: "after"
+        )
+
+      rig = rig(ctx, new_ws(@screenshots), "feature/shots-thread")
+      gate = start_gate(rig, ctx, screenshot_capture: fn _i, _o -> {:error, failure} end)
+
+      wait_until(fn -> passes(rig) == 1 end)
+
+      assert [note] =
+               rig.task.id
+               |> Wardmast.Messages.Message.thread(workspace_id: rig.ws.id)
+               |> Enum.filter(&(&1.subject =~ "UI screenshots"))
+
+      assert note.subject == "Round 1: no UI screenshots (shot_failed)"
+      assert note.body =~ "ERR_EMPTY_RESPONSE"
+      assert note.body =~ "host probe GET / via the relay: connection refused"
+      assert note.body =~ "at the head"
+      stop_gate(gate)
+    end
+
     test "a second ticket of the repo failing the same way refreshes the one alert", ctx do
       failure = Failure.new(:deps_failed, "fetching the Mix deps for the capture failed: x")
       capture = fn _i, _o -> {:error, failure} end
@@ -490,6 +518,14 @@ defmodule Wardmast.Worker.ReviewGateScreenshotsTest do
 
       assert [alert] = Alerts.active(kind: :screenshot_capture_failed)
       assert alert.detail =~ "does not validate"
+
+      assert [note] =
+               rig.task.id
+               |> Wardmast.Messages.Message.thread(workspace_id: rig.ws.id)
+               |> Enum.filter(&(&1.subject =~ "UI screenshots"))
+
+      assert note.subject == "Round 1: no UI screenshots (config_invalid)"
+      assert note.body =~ "start_cmd is required"
 
       # Not parked: the worker did nothing wrong, and the review goes on without the pairs.
       assert Ash.get!(Issue, rig.task.id).attention_cause == nil
