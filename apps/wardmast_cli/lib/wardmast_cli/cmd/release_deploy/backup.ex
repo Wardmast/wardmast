@@ -294,7 +294,8 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Backup do
 
   defp snapshot_problem do
     if encryption_configured?(),
-      do: "not an encrypted snapshot (database encryption is configured, so a plain SQLite file is refused)",
+      do:
+        "not an encrypted snapshot (database encryption is configured, so a plain SQLite file is refused)",
       else: "not an SQLite file"
   end
 

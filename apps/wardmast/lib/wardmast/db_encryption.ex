@@ -315,7 +315,8 @@ defmodule Wardmast.DbEncryption do
   Open the database at `path` for a raw connection, applying `key` first when
   given. Returns `{:ok, conn}`; the caller closes it.
   """
-  @spec open(String.t(), :readonly | :readwrite | [atom()], key()) :: {:ok, term()} | {:error, term()}
+  @spec open(String.t(), :readonly | :readwrite | [atom()], key()) ::
+          {:ok, term()} | {:error, term()}
   def open(path, mode, key) do
     case Sqlite3.open(path, mode: mode) do
       {:ok, conn} ->

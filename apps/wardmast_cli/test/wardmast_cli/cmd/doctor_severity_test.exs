@@ -102,7 +102,12 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
           "env_requested" => false
         }, 200}},
       {{"get", "/api/server/db_encryption"},
-       {%{"mode" => "volume", "volume_attested" => true, "volume" => "unknown", "database" => "/x/arbiter.sqlite3"}, 200}},
+       {%{
+          "mode" => "volume",
+          "volume_attested" => true,
+          "volume" => "unknown",
+          "database" => "/x/arbiter.sqlite3"
+        }, 200}},
       {{"get", "/api/server/dashboard_auth"},
        {%{"impl" => "password", "mode" => "login", "trust_loopback" => false}, 200}},
       {{"get", "/"}, {%{}, 302}},

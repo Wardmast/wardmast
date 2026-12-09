@@ -11,7 +11,8 @@ defmodule Wardmast.DbEncryptionTest do
   @moduletag :tmp_dir
 
   setup do
-    for name <- ~w(WARDMAST_DB_KEY WARDMAST_DB_KEY_REF WARDMAST_DB_KEY_OLD WARDMAST_DB_KEY_OLD_REF) do
+    for name <-
+          ~w(WARDMAST_DB_KEY WARDMAST_DB_KEY_REF WARDMAST_DB_KEY_OLD WARDMAST_DB_KEY_OLD_REF) do
       old = System.get_env(name)
       System.delete_env(name)
 
@@ -128,7 +129,10 @@ defmodule Wardmast.DbEncryptionTest do
     @tag :sqlcipher
     test "with a key that does not decrypt the database it refuses to boot", %{tmp_dir: dir} do
       path = Path.join(dir, "enc.sqlite3")
-      {:ok, _} = DbEncryption.encrypt(seeded_plain_db(Path.join(dir, "p.sqlite3")), path, @raw_key)
+
+      {:ok, _} =
+        DbEncryption.encrypt(seeded_plain_db(Path.join(dir, "p.sqlite3")), path, @raw_key)
+
       System.put_env("WARDMAST_DB_KEY", @other_key)
 
       assert_raise RuntimeError, ~r/does not decrypt/, fn ->
@@ -251,6 +255,7 @@ defmodule Wardmast.DbEncryptionTest do
       File.write!(enc, "x")
 
       assert {:error, {:dest_exists, ^enc}} = DbEncryption.encrypt(plain, enc, @raw_key)
+
       assert {:error, {:source_missing, _}} =
                DbEncryption.encrypt(Path.join(dir, "nope"), Path.join(dir, "o"), @raw_key)
 

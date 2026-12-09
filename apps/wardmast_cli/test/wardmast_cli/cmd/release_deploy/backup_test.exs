@@ -172,7 +172,11 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.BackupTest do
     @encrypted :crypto.strong_rand_bytes(4096)
 
     setup %{home: home} do
-      File.write!(Path.join(home, "wardmast.env"), "WARDMAST_DB_KEY_REF=file:/run/secrets/dbkey\n")
+      File.write!(
+        Path.join(home, "wardmast.env"),
+        "WARDMAST_DB_KEY_REF=file:/run/secrets/dbkey\n"
+      )
+
       System.delete_env("WARDMAST_DB_KEY")
       System.delete_env("WARDMAST_DB_KEY_REF")
       :ok

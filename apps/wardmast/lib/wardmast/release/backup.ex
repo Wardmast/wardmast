@@ -103,10 +103,17 @@ defmodule Wardmast.Release.Backup do
 
   defp check_source(src, key) do
     cond do
-      not File.regular?(src) -> {:error, {:source_missing, src}}
-      key == nil and DbEncryption.file_state(src) == :encrypted -> {:error, {:source_encrypted_no_key, src}}
-      key != nil and DbEncryption.file_state(src) == :plaintext -> {:error, {:source_not_encrypted, src}}
-      true -> :ok
+      not File.regular?(src) ->
+        {:error, {:source_missing, src}}
+
+      key == nil and DbEncryption.file_state(src) == :encrypted ->
+        {:error, {:source_encrypted_no_key, src}}
+
+      key != nil and DbEncryption.file_state(src) == :plaintext ->
+        {:error, {:source_not_encrypted, src}}
+
+      true ->
+        :ok
     end
   end
 

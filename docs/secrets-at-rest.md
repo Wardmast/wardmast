@@ -122,3 +122,9 @@ enough to verify a redeploy did not change a value, not to recover it.
   shadowed by its pointer, or when a pointer has an unrecognised scheme.
 * Old copies of the env file (backups, snapshots, logs from older versions)
   are outside what Wardmast manages; rotate the secrets they hold.
+
+## The database itself
+
+The Cloak vault above encrypts secret *fields*. To encrypt the whole SQLite
+database file (tickets, audit, config) with a key from the same pointer sources
+(`WARDMAST_DB_KEY_REF`), see `docs/database-encryption.md`.

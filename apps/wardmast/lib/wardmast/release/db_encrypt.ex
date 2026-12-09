@@ -33,7 +33,9 @@ defmodule Wardmast.Release.DbEncrypt do
 
   alias Wardmast.DbEncryption
 
-  @type result :: {:ok, %{database: String.t(), backup: String.t(), bytes: non_neg_integer()}} | {:error, term()}
+  @type result ::
+          {:ok, %{database: String.t(), backup: String.t(), bytes: non_neg_integer()}}
+          | {:error, term()}
 
   @doc "Encrypt the plaintext database under `WARDMAST_DB_KEY`."
   @spec encrypt(keyword()) :: result()

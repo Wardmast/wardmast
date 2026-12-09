@@ -54,7 +54,8 @@ defmodule WardmastCli.Cmd.Doctor.DbEncryptionTest do
   end
 
   test "the default (plain SQLite, no volume evidence) is a warning with the fix named" do
-    result = DbEncryption.result(%{"mode" => "none", "key_configured" => false, "database" => @db})
+    result =
+      DbEncryption.result(%{"mode" => "none", "key_configured" => false, "database" => @db})
 
     assert result.status == :warn
     assert result.detail =~ "plain SQLite"

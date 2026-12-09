@@ -89,7 +89,8 @@ defmodule WardmastCli.Cmd.Doctor.DbEncryption do
     %Result{
       name: @name,
       status: :warn,
-      detail: "could not check: the server answered in a shape this CLI does not read: #{inspect(other)}",
+      detail:
+        "could not check: the server answered in a shape this CLI does not read: #{inspect(other)}",
       hint: "Re-run `ward server doctor`; if it persists, check `ward server version`.",
       blocks_readiness: false
     }

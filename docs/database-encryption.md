@@ -83,6 +83,8 @@ real files.
 
 Offline, with the service **stopped**, using a SQLCipher build:
 
+(`bin/wardmast eval` needs the service's environment: `set -a; . ~/.wardmast/wardmast.env; set +a` first.)
+
 1. Take a backup the usual way (`arb server deploy` does; or copy the database
    with the service stopped) and set `WARDMAST_DB_KEY_REF` in the env file.
 2. `bin/wardmast eval "Wardmast.Release.DbEncrypt.main(:encrypt)"`
@@ -101,7 +103,7 @@ the swap changes nothing.
 
 **Reverting** (reversible from the backup): stop the service, unset the key and
 rename `<db>.plaintext-<utc>.bak` back to `<db>` — or, to keep data written
-since, `WARDMAST_DB_KEY… bin/wardmast eval "Wardmast.Release.DbEncrypt.main(:decrypt)"`,
+since, with the key still set, `bin/wardmast eval "Wardmast.Release.DbEncrypt.main(:decrypt)"`,
 which writes a plaintext database (original kept as `<db>.encrypted-<utc>.bak`),
 then unset the key.
 
