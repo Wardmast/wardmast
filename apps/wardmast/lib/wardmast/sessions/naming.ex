@@ -6,7 +6,7 @@ defmodule Wardmast.Sessions.Naming do
   Everything about a live session is **derivable from its id**:
 
       id           = "0197…"
-      scope unit   = "arb-session-0197….scope"
+      scope unit   = "wardmast-session-0197….scope"  (legacy: "arb-session-…")
       tmux socket  = "$XDG_RUNTIME_DIR/arbiter/session-0197….sock"
       tmux session = "coord"
 
@@ -15,7 +15,7 @@ defmodule Wardmast.Sessions.Naming do
   unit name and socket path from the row rather than remembering a pid, a
   port, or a file descriptor. It is also what lets the adoption sweep run the
   mapping *backwards* — `session_id_from_unit/1` turns a unit name that
-  `systemctl --user list-units 'arb-session-*'` printed back into the id to
+  `systemctl --user list-units 'wardmast-session-*'` printed back into the id to
   look up.
 
   The `.scope` suffix is carried in `scope_unit/1` because that is how
@@ -28,7 +28,7 @@ defmodule Wardmast.Sessions.Naming do
   There is no systemd, so no scope: `Wardmast.Sessions.Runner.Darwin` stands a
   **pidfile** (`session-<id>.pid`, beside the socket) in for the scope unit.
   The unit *name* is kept as the session's stable handle — the row, the
-  adoption sweep and `arb session list` all still speak `arb-session-<id>.scope`
+  adoption sweep and `arb session list` all still speak `wardmast-session-<id>.scope` (old `arb-session-*` still accepted)
   — and the Darwin runner answers `systemctl`-shaped questions about it from
   the pidfile + tmux.
 

@@ -19,7 +19,7 @@ defmodule Wardmast.Sessions.Runner.Darwin do
 
   ## How each verb maps
 
-    * `systemd-run --user --scope … --unit=arb-session-<id> tmux …` — the scope
+    * `systemd-run --user --scope … --unit=wardmast-session-<id> tmux …` — the scope
       flags are dropped and `tmux … new-session -d …` runs directly. The tmux
       **server** daemonizes itself (`setsid`, new session and process group), so
       it is not in the server's process group: neither launchd's group kill nor
@@ -28,7 +28,7 @@ defmodule Wardmast.Sessions.Runner.Darwin do
       `wardmast.service`. After a successful start the tmux server's pid
       (`display-message -p` of tmux's `pid` format) and the socket path are written to the
       session's pidfile (`Wardmast.Sessions.Naming.pid_path/1`).
-    * `systemctl --user list-units arb-session-*` — one `systemctl`-shaped line
+    * `systemctl --user list-units wardmast-session-*` — one `systemctl`-shaped line
       per pidfile whose pid is alive **and is still a tmux** (`ps -o comm=`;
       a recycled pid is not a session). A pidfile whose process is gone is
       stale and removed. If `ps` itself cannot be run the answer is a *failure*,

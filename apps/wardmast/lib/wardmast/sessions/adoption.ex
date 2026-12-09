@@ -16,7 +16,7 @@ defmodule Wardmast.Sessions.Adoption do
   ## The three rules
 
   1. **Re-adopt what is still live.** A row whose scope unit is listed by
-     `systemctl --user list-units 'arb-session-*'`, *or* whose tmux socket
+     `systemctl --user list-units 'wardmast-session-*' (and the legacy 'arb-session-*')`, *or* whose tmux socket
      still answers `has-session`, goes back to `:running`. Either signal is
      enough: the spike measured a scope staying `active` with tmux serving
      indefinitely after arbiter was stopped outright, so the conservative rule
@@ -27,7 +27,7 @@ defmodule Wardmast.Sessions.Adoption do
      did it. §4.6 asks for the reason specifically: a row that silently flips
      to ended is indistinguishable from an operator kill.
 
-  3. **Never kill an unknown live scope.** A live `arb-session-*` scope with no
+  3. **Never kill an unknown live scope.** A live `wardmast-session-*` (or legacy `arb-session-*`) scope with no
      matching non-ended row is *reported*, never stopped. The RFC's eventual
      reaping policy (§4.6) does kill era-orphans, but phase 1 deliberately does
      not: the first thing a wrong unit-name match would destroy is a session the

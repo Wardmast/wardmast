@@ -8,7 +8,7 @@ defmodule Wardmast.Sessions do
   **Wardmast holds no long-lived handle to the PTY.** Not a `Port`, not a pid,
   not a file descriptor, not a linked process. A session is launched as
 
-      systemd-run --user --scope --unit=arb-session-<id> --collect \\
+      systemd-run --user --scope --unit=wardmast-session-<id> --collect \\
         tmux -S $XDG_RUNTIME_DIR/arbiter/session-<id>.sock \\
              new-session -d -s coord -x <cols> -y <rows> -e … "<agent command>"
 

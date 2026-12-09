@@ -537,11 +537,13 @@ defmodule Wardmast.Screenshots.Capture.Sandbox.Bwrap do
         Paths.worktree_root(),
         Paths.output_log_root(),
         Paths.sessions_root(),
+        Paths.legacy_sessions_root(),
         Paths.accounts_root(),
         Paths.preview_root(),
         Paths.memory_root(),
         Wardmast.Env.data_home()
-      ],
+      ]
+      |> Enum.reject(&is_nil/1),
       &Path.expand/1
     )
   end

@@ -31,7 +31,7 @@ defmodule Wardmast.MCP.OperatorProof do
        there and only check 2 applies.
     4. **Not inside an Wardmast session's scope.** Interactive sessions
        (coordinator, refine, login) are launched by
-       `systemd-run --user --scope --unit=arb-session-<id>` running a tmux
+       `systemd-run --user --scope --unit=wardmast-session-<id>` running a tmux
        server that daemonizes. Their processes therefore descend from
        `systemd --user`, not the server, and sit in a sibling cgroup of
        `wardmast.service`, so checks 2 and 3 both miss them. A peer whose

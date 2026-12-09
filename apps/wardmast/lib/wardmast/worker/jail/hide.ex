@@ -190,7 +190,8 @@ defmodule Wardmast.Worker.Jail.Hide do
     [
       opt(opts, :data_dir, &data_dir/0),
       opt(opts, :accounts_root, &Paths.accounts_root/0),
-      opt(opts, :sessions_root, &Paths.sessions_root/0)
+      opt(opts, :sessions_root, &Paths.sessions_root/0),
+      opt(opts, :legacy_sessions_root, &Paths.legacy_sessions_root/0)
     ]
   end
 
