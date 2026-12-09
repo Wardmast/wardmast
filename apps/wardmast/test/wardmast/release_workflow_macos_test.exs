@@ -82,7 +82,13 @@ defmodule Wardmast.ReleaseWorkflowMacosTest do
     job = jobs["build-macos-intel"]
     assert job["runs-on"] == "macos-15-intel"
     assert job["needs"] == "build"
-    assert job["permissions"] == %{"contents" => "write"}
+    # BND-9: keyless cosign signing + attestations need OIDC and attestations.
+    assert job["permissions"] == %{
+             "contents" => "write",
+             "id-token" => "write",
+             "attestations" => "write"
+           }
+
     assert job["env"]["MACOSX_DEPLOYMENT_TARGET"] =~ ~r/^\d+\.\d+$/
     assert job["env"]["RUSTLER_PRECOMPILED_FORCE_BUILD_ALL"] == "1"
 
