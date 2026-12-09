@@ -66,6 +66,9 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Signature do
     end
   end
 
+  # `bin` comes from `System.find_executable/1`, and `System.cmd/3` execs it
+  # directly (no shell), so the args cannot be reinterpreted as syntax.
+  # sobelow_skip ["CI.System"]
   defp run_cosign(args) do
     case Process.get(:bd9_cosign) do
       fun when is_function(fun, 1) ->
