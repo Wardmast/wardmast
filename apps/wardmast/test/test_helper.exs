@@ -55,6 +55,12 @@ System.delete_env("WARDMAST_MEMORY_ROOT")
 # with the operator's ChatGPT login (it spends a few tokens, and the login's
 # refresh token may rotate, which `AuthSync` then writes back). Opt-in on top of
 # `:podman`: see `test/wardmast/worker/container_spawn_codex_podman_test.exs`.
+# BND-8: `:sqlcipher` tests need a NIF built against SQLCipher
+# (scripts/build-sqlcipher.sh, scripts/test-sqlcipher.sh); `:no_sqlcipher` tests
+# pin the default plain-SQLite behaviour. Exactly one of the two runs.
+sqlcipher_exclude =
+  if Wardmast.DbEncryption.cipher_available?(), do: [:no_sqlcipher], else: [:sqlcipher]
+
 # bd-3ymdvi: `:tmux` tests run a real tmux server on a scratch socket in the
 # test's own `tmp_dir` — no systemd, no session row, torn down by exact socket
 # path. They are cheap and they are the only proof that phase 4's tmux argv is
@@ -125,7 +131,7 @@ ExUnit.start(
         :spike_rw,
         :k8s
       ] ++
-        tmux_exclude ++ qwen_exclude ++ linux_exclude
+        tmux_exclude ++ qwen_exclude ++ linux_exclude ++ sqlcipher_exclude
   ] ++
     host_tuning.ex_unit_opts.(System.get_env(), :os.type()) ++ max_cases_opts
 )
