@@ -466,14 +466,15 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
 
       sent = wire(spec)
       cfg = Enum.find(sent["mounts"], &(&1["kind"] == "config_dir"))
+      envs = Map.merge(sent["env"], sent["secrets"])
       assert Map.has_key?(cfg["files"], "forge-ca-bundle.pem")
       assert Base.decode64!(cfg["files"]["forge-ca-configured.pem"]) == pem
-      assert sent["env"]["GIT_SSL_CAINFO"] == Path.join(cfg["path"], "forge-ca-bundle.pem")
+      assert envs["GIT_SSL_CAINFO"] == Path.join(cfg["path"], "forge-ca-bundle.pem")
 
-      assert sent["env"]["NODE_EXTRA_CA_CERTS"] ==
+      assert envs["NODE_EXTRA_CA_CERTS"] ==
                Path.join(cfg["path"], "forge-ca-configured.pem")
 
-      refute Jason.encode!(sent["env"]) =~ dir
+      refute Jason.encode!(envs) =~ dir
     end
 
     test "a machine node that pulls gets the ref, its CLI set and the pull credential, no CLI file",
