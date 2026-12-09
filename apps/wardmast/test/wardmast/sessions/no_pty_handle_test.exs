@@ -117,7 +117,14 @@ defmodule Wardmast.Sessions.NoPtyHandleTest do
   # `Wardmast.Sessions.Memory.mount/2` only reads stored verdicts. It spawns no
   # PTY and holds no handle. Its tests verify against real fixture
   # repositories, which a stubbed runner would replace.
+  #
+  # The first-run readiness probe (bd-c18nyt) is exempt on the same terms:
+  # `Wardmast.Sessions.Readiness` runs one literal `loginctl show-user` read to
+  # report linger status on the /sessions panel. It goes through
+  # `ReleaseEnv.cmd/3`, spawns no PTY, holds no handle and returns before the
+  # function does.
   @non_runner_spawn_sites %{
+    "apps/wardmast/lib/wardmast/sessions/readiness.ex" => ~s|ReleaseEnv.cmd(exe, ["show-user",|,
     "apps/wardmast/lib/wardmast/sessions/repo_checkout.ex" => ~s|System.cmd("git",|,
     "apps/wardmast/lib/wardmast/sessions/memory/staleness.ex" => ~s|System.cmd("git",|
   }
