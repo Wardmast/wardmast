@@ -139,6 +139,20 @@ defmodule Wardmast.DbEncryption do
           """
         end
 
+        if state == :encrypted do
+          case verify(path, key) do
+            :ok ->
+              :ok
+
+            {:error, reason} ->
+              raise """
+              Wardmast.Repo: refusing to boot — WARDMAST_DB_KEY does not decrypt #{path} \
+              (#{inspect(reason)}). Check the key (or its _REF pointer); after a rekey, the new key \
+              is the one to configure. docs/database-encryption.md
+              """
+          end
+        end
+
         Keyword.put(config, :key, pragma_key(key))
     end
   end

@@ -126,6 +126,20 @@ defmodule Wardmast.DbEncryptionTest do
     end
 
     @tag :sqlcipher
+    test "with a key that does not decrypt the database it refuses to boot", %{tmp_dir: dir} do
+      path = Path.join(dir, "enc.sqlite3")
+      {:ok, _} = DbEncryption.encrypt(seeded_plain_db(Path.join(dir, "p.sqlite3")), path, @raw_key)
+      System.put_env("WARDMAST_DB_KEY", @other_key)
+
+      assert_raise RuntimeError, ~r/does not decrypt/, fn ->
+        DbEncryption.prepare_config!(database: path)
+      end
+
+      System.put_env("WARDMAST_DB_KEY", @raw_key)
+      assert DbEncryption.prepare_config!(database: path)[:key]
+    end
+
+    @tag :sqlcipher
     test "with a key and SQLCipher it sets the exqlite :key option", %{tmp_dir: dir} do
       System.put_env("WARDMAST_DB_KEY", @raw_key)
 
