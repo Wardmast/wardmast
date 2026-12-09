@@ -23,7 +23,24 @@ defmodule Wardmast.Umbrella.MixProject do
       aliases: aliases(),
       listeners: [Phoenix.CodeReloader],
       releases: releases(),
-      dialyzer: dialyzer()
+      dialyzer: dialyzer(),
+      hex: hex()
+    ]
+  end
+
+  # Dated 2026-12-09: advisories acknowledged as not affecting Wardmast where no
+  # upstream fixed release exists yet. Remove each entry once a patched release
+  # lands or the dependency is replaced.
+  defp hex do
+    [
+      ignore_advisories: [
+        # cloak 1.1.4 (latest release; no patched version available as of 2026-12-09):
+        # EEF-CVE-2026-95105 (HIGH) — Cloak.Ciphers.AES.CTR and
+        # Cloak.Ciphers.Deprecated.AES.CTR lack ciphertext authentication.
+        # Wardmast.Vault configures Cloak.Ciphers.AES.GCM exclusively and never
+        # registers an AES.CTR cipher.
+        "EEF-CVE-2026-95105"
+      ]
     ]
   end
 
@@ -207,19 +224,12 @@ defmodule Wardmast.Umbrella.MixProject do
       # sibling codebases (app, my-app) run. Ordered cheapest-first so a
       # formatting slip fails in seconds rather than after dialyzer's PLT work.
       # `format --check-formatted` (not `format`) deliberately: audit reports,
-      # it never rewrites.
-      #
-      # `hex.audit` is deliberately NOT in this list. It currently exits 1 on
-      # five pre-existing advisories in the Ash tree (ash_phoenix
-      # EEF-CVE-2026-82724/82726/82725/82727, ash_cloak EEF-CVE-2026-81322,
-      # ash_sqlite EEF-CVE-2026-77846). Clearing those means upgrading Ash,
-      # which is its own piece of work — wiring it in here would make this
-      # alias, and therefore CI, red on arrival for reasons unrelated to
-      # static analysis. Run `mix hex.audit` by hand until that upgrade lands,
-      # then add it back to this list.
+      # it never rewrites. `hex.audit` runs before tasks that load the app so
+      # `:hex` does not need to be in `:extra_applications`.
       audit: [
         "deps.unlock --check-unused",
         "format --check-formatted",
+        "hex.audit",
         "compile --warnings-as-errors",
         "credo --strict",
         # Sobelow refuses to scan an umbrella root ("each application should

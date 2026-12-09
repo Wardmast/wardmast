@@ -121,10 +121,11 @@ defmodule Wardmast.AuditToolingTest do
   end
 
   describe "mix audit alias" do
-    test "runs format, compile-as-errors, credo --strict, sobelow and dialyzer" do
+    test "runs format, hex.audit, compile-as-errors, credo --strict, sobelow and dialyzer" do
       alias_body = audit_alias_body()
 
       assert alias_body =~ "format --check-formatted"
+      assert alias_body =~ "hex.audit"
       assert alias_body =~ "compile --warnings-as-errors"
       assert alias_body =~ "credo"
       assert alias_body =~ "--strict"

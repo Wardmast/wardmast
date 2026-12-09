@@ -33,7 +33,7 @@ defmodule Wardmast.Vault.Rotation do
   ## Safety
 
   Only counts and row ids ever reach `Mix.shell()` or a return value —
-  decrypted plaintext lives strictly inside `rotate_row!/5` and is
+  decrypted plaintext lives strictly inside `rotate_row!/6` and is
   immediately re-encrypted, never logged or written to disk unencrypted.
 
   ## Concurrent writes
@@ -104,7 +104,7 @@ defmodule Wardmast.Vault.Rotation do
       table
       |> select_rows(column)
       |> Enum.reduce({0, 0, 0}, fn {id, raw}, {rotated, current, skipped} ->
-        case rotate_row!(resource, table, column, id, raw) do
+        case rotate_row!(resource, table, column, attr, id, raw) do
           :rotated -> {rotated + 1, current, skipped}
           :already_current -> {rotated, current + 1, skipped}
           :changed_under_us -> {rotated, current, skipped + 1}
@@ -132,7 +132,7 @@ defmodule Wardmast.Vault.Rotation do
     %{table: table, column: column, retired: retired_count}
   end
 
-  defp rotate_row!(resource, table, column, id, raw) do
+  defp rotate_row!(resource, table, column, attr, id, raw) do
     if tag_of(raw) == Vault.current_tag() do
       :already_current
     else
@@ -140,9 +140,9 @@ defmodule Wardmast.Vault.Rotation do
         raw
         |> Base.decode64!()
         |> Vault.decrypt!()
-        |> Ash.Helpers.non_executable_binary_to_term()
+        |> Ash.Helpers.non_executable_binary_to_term([:safe])
 
-      update_row!(table, column, id, raw, AshCloak.do_encrypt(resource, plaintext))
+      update_row!(table, column, id, raw, AshCloak.do_encrypt(resource, attr, plaintext))
     end
   end
 
@@ -175,13 +175,13 @@ defmodule Wardmast.Vault.Rotation do
   `:rotated` on success, `:changed_under_us` when the row moved in between —
   in which case it is left untouched rather than clobbered with a
   re-encryption of the stale value. Public for direct testing; used
-  internally by `rotate_row!/5`.
+  internally by `rotate_row!/6`.
   """
   @spec update_row!(String.t(), String.t(), term(), binary(), binary()) ::
           :rotated | :changed_under_us
   # `table` and `column` are interpolated as identifiers (SQLite takes no
   # parameter in an identifier position) but are not input: both come from
-  # `@columns` via `rotate_row!/5`, the same compile-time triples list as
+  # `@columns` via `rotate_row!/6`, the same compile-time triples list as
   # `select_rows/2` above. Direct test calls pass the same table/column
   # pairs. Every actual value (`new_value`, `id`, `old_value`) is bound.
   # sobelow_skip ["SQL.Query"]

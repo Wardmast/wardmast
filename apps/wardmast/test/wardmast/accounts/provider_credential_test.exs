@@ -143,4 +143,52 @@ defmodule Wardmast.Accounts.ProviderCredentialTest do
       end
     end
   end
+
+  describe "sensitive plaintext redaction (EEF-CVE-2026-81322)" do
+    test "marks the generated :secret create argument sensitive and redacts it on validation errors",
+         %{account: account} do
+      arg =
+        ProviderCredential
+        |> Ash.Resource.Info.action(:create)
+        |> Map.fetch!(:arguments)
+        |> Enum.find(&(&1.name == :secret))
+
+      assert arg.sensitive?
+
+      changeset =
+        Ash.Changeset.for_create(ProviderCredential, :create, %{
+          provider_account_id: account.id,
+          kind: :oauth_token,
+          env_var: "",
+          fingerprint: "fp-leak-check",
+          secret: "sk-sentinel-plaintext-never-leak"
+        })
+
+      refute inspect(changeset) =~ "sk-sentinel-plaintext-never-leak"
+
+      assert {:error, err} = Ash.create(changeset)
+      refute inspect(err) =~ "sk-sentinel-plaintext-never-leak"
+    end
+
+    test "marks ProviderAccountMigrationBackup :worker_env create argument sensitive" do
+      arg =
+        Wardmast.Accounts.ProviderAccountMigrationBackup
+        |> Ash.Resource.Info.action(:create)
+        |> Map.fetch!(:arguments)
+        |> Enum.find(&(&1.name == :worker_env))
+
+      assert arg.sensitive?
+
+      changeset =
+        Ash.Changeset.for_create(Wardmast.Accounts.ProviderAccountMigrationBackup, :create, %{
+          migration_id: "",
+          worker_env: %{"SECRET_TOKEN" => "backup-sentinel-plaintext"}
+        })
+
+      refute inspect(changeset) =~ "backup-sentinel-plaintext"
+
+      assert {:error, err} = Ash.create(changeset)
+      refute inspect(err) =~ "backup-sentinel-plaintext"
+    end
+  end
 end
