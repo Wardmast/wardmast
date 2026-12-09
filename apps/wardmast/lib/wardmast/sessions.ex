@@ -71,6 +71,7 @@ defmodule Wardmast.Sessions do
   alias Wardmast.Sessions.BridgeVerification
   alias Wardmast.Sessions.CoordinatorDefaults
   alias Wardmast.Sessions.Guards
+  alias Wardmast.Sessions.LaunchGate
   alias Wardmast.Sessions.Naming
   alias Wardmast.Sessions.Provider
   alias Wardmast.Sessions.Provisioning
@@ -165,7 +166,11 @@ defmodule Wardmast.Sessions do
       `Wardmast.Sessions.CoordinatorDefaults`' premium-tier model at normal
       effort (bd-7ppo1r); such a launch is also refused with
       `{:error, {:coordinator_cap_reached, details}}` while the workspace
-      already has `max_per_workspace` running coordinators.
+      already has `max_per_workspace` running coordinators. It also passes
+      `Wardmast.Sessions.LaunchGate` first (bd-cq6kua, HC T10): with the
+      account near its quota limit it is refused with
+      `{:error, {:quota_near_limit, details}}` under the `:refuse` policy, or
+      launched carrying `launch_warning` under `:warn` (the default).
     * `:can_dispatch` — default `false` (§10.1).
     * `:remote_control` — recorded; phase 8 acts on it.
     * `:resume_from` — the ended `Wardmast.Sessions.Session` this launch relaunches
@@ -203,7 +208,8 @@ defmodule Wardmast.Sessions do
   def launch(opts \\ []) do
     opts = CoordinatorDefaults.apply_defaults(opts)
 
-    with {:ok, opts} <- plan_auth(opts),
+    with {:ok, opts} <- LaunchGate.check(opts),
+         {:ok, opts} <- plan_auth(opts),
          {:ok, _socket_dir} <- Naming.ensure_socket_dir(),
          {:ok, session} <- create_capped_row(opts),
          {:ok, session, opts} <- prepare_resume(session, opts),
@@ -933,7 +939,8 @@ defmodule Wardmast.Sessions do
       remote_control: Keyword.get(opts, :remote_control, false),
       can_dispatch: Keyword.get(opts, :can_dispatch, false),
       kind: Keyword.get(opts, :kind, :coordinator),
-      login_account: Keyword.get(opts, :login_account)
+      login_account: Keyword.get(opts, :login_account),
+      launch_warning: Keyword.get(opts, :launch_warning)
     })
   end
 
