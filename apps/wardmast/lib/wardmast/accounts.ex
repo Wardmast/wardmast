@@ -46,7 +46,7 @@ defmodule Wardmast.Accounts do
     WorkspaceProviderAccount
   }
 
-  alias Wardmast.Accounts.Fields
+  alias Wardmast.Accounts.{Endpoint, Fields}
   alias Wardmast.Quota.GrantFile
   alias Wardmast.Tasks.{Issue, Workspace}
   alias Wardmast.Usage.Event
@@ -163,7 +163,8 @@ defmodule Wardmast.Accounts do
   """
   @spec create_account(map()) :: {:ok, ProviderAccount.t()} | {:error, term()}
   def create_account(attrs) when is_map(attrs) do
-    with {:ok, changes} <- Fields.cast(attrs, :create) do
+    with {:ok, changes} <- Fields.cast(attrs, :create),
+         :ok <- Endpoint.validate_provider_support(changes[:provider], changes[:endpoint_config]) do
       Ash.create(ProviderAccount, changes)
     end
   end
@@ -230,7 +231,8 @@ defmodule Wardmast.Accounts do
   def edit_account(account_ref, attrs) when is_map(attrs) do
     with {:ok, changes} <- Fields.cast(attrs, :update),
          :ok <- require_changes(changes),
-         {:ok, account} <- get_account(account_ref) do
+         {:ok, account} <- get_account(account_ref),
+         {:ok, changes} <- apply_endpoint_patch(account, changes) do
       changes =
         case changes do
           %{quota_config: patch} ->
@@ -243,6 +245,15 @@ defmodule Wardmast.Accounts do
       Ash.update(account, changes)
     end
   end
+
+  defp apply_endpoint_patch(account, %{endpoint_config: patch} = changes) do
+    with {:ok, merged} <- Endpoint.merge_config(account, patch),
+         :ok <- Endpoint.validate_provider_support(account.provider, merged) do
+      {:ok, %{changes | endpoint_config: merged}}
+    end
+  end
+
+  defp apply_endpoint_patch(_account, changes), do: {:ok, changes}
 
   defp require_changes(changes) when map_size(changes) == 0,
     do:

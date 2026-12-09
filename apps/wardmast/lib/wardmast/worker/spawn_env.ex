@@ -65,6 +65,7 @@ defmodule Wardmast.Worker.SpawnEnv do
       dev server cannot touch the live database or port.
   """
 
+  alias Wardmast.Accounts.Endpoint
   alias Wardmast.Agents.CredentialStore
   alias Wardmast.Agents.Gemini.ConfigDir, as: GeminiConfigDir
   alias Wardmast.Worker.ReleaseEnv
@@ -101,7 +102,8 @@ defmodule Wardmast.Worker.SpawnEnv do
   # worker may hold it. `Wardmast.Accounts.Census.credential_keys/0` covers the
   # account-managed subset; the Gemini adapter's API-key names are not in it.
   @own_credentials %{
-    "claude" => ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY),
+    "claude" =>
+      ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY AWS_BEARER_TOKEN_BEDROCK),
     "codex" => ~w(OPENAI_API_KEY CODEX_API_KEY),
     "gemini" => ~w(GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GENAI_API_KEY ANTIGRAVITY_API_KEY)
   }
@@ -206,10 +208,20 @@ defmodule Wardmast.Worker.SpawnEnv do
   def drop_foreign_credentials(pairs, provider) do
     provider = normalize_provider(provider)
 
+    custom_claude_vars =
+      if provider == "claude", do: [], else: Endpoint.configured_credential_env_vars()
+
     Enum.reject(pairs, fn {name, _} ->
-      owner = credential_owner(name)
+      owner = credential_owner(name, custom_claude_vars)
       owner != nil and owner != provider
     end)
+  end
+
+  defp credential_owner(name, custom_claude_vars) do
+    case credential_owner(name) do
+      nil -> if(name in custom_claude_vars, do: "claude", else: nil)
+      owner -> owner
+    end
   end
 
   defp unset_pairs(provider, os) do
