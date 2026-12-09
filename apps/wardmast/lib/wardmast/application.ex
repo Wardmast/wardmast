@@ -32,6 +32,8 @@ defmodule Wardmast.Application do
     end
   end
 
+  # Note: `Req.new/2` merges options with `Keyword.merge/2`, so any call site
+  # passing its own `plugins:` replaces this global list and skips FIPS TLS.
   defp configure_req_fips! do
     existing = Req.default_options()
     plugins = Keyword.get(existing, :plugins, [])

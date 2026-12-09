@@ -47,17 +47,23 @@ At boot:
 ## TLS Restrictions Under FIPS Mode
 
 When `Wardmast.Fips.enabled?/0` is true:
-- **Phoenix Endpoint (`WardmastWeb.Endpoint`)** `:https` (if configured), **Pod Channel listeners** (`Wardmast.NodeAgent.PodChannel.Tls` on `:9443` and `:9444`), **outbound `Req` / `Finch` HTTP** (`Wardmast.Fips.ReqPlugin`, `WardmastWeb.Finch`), and **Node Agent WebSocket** (`Wardmast.NodeAgent.WsClient`) restrict TLS to:
+- **Phoenix Endpoint (`WardmastWeb.Endpoint`)** `:https` (if configured), **Pod Channel listeners** (`Wardmast.NodeAgent.PodChannel.Tls` on `:9443` and `:9444`), **outbound `Req` / `Finch` HTTP** (`Wardmast.Fips.ReqPlugin` on the server/agent, `WardmastCli.FipsReqPlugin` on the `ward`/`arb` CLI escript, and `WardmastWeb.Finch`), and **Node Agent WebSocket** (`Wardmast.NodeAgent.WsClient`) restrict TLS to:
   - Protocols: TLS 1.3 and TLS 1.2 (or TLS 1.2-only when `WARDMAST_BRIDGE_TLS12_ONLY=true`)
   - Ciphers: AES-256-GCM and AES-128-GCM with ECDHE/DHE-RSA (`TLS_AES_256_GCM_SHA384`, `TLS_AES_128_GCM_SHA256`, `ECDHE-{ECDSA,RSA}-AES{256,128}-GCM-SHA{384,256}`, `DHE-RSA-AES{256,128}-GCM-SHA{384,256}`) — `chacha20_poly1305`, `dhe_dss`, static `ecdh_*`, CBC, 3DES, and RC4 are excluded
   - Curves / Groups: NIST P-384, P-256, P-521 (`:secp384r1`, `:secp256r1`, `:secp521r1`) — `x25519`, `x448`, and `brainpool*` are excluded
   - Signature algorithms: NIST ECDSA, RSA-PSS, RSA-PKCS1 with SHA-256/384/512
+  - **`Req` `plugins:` caveat**: `Req.default_options/1` registers the FIPS TLS plugin globally, and `Req.new/2` merges options via `Keyword.merge/2`. Any `Req` call site that passes its own `plugins:` option replaces the global list and skips FIPS TLS unless it explicitly includes `Wardmast.Fips.ReqPlugin` (or `WardmastCli.FipsReqPlugin`).
 
 ## Cryptographic Primitive Audit
 
-- **At-rest encryption (`Wardmast.Vault` / `Cloak` / `AshCloak`)**: Uses `Cloak.Ciphers.AES.GCM` (`:aes_256_gcm`, 32-byte keys from `WARDMAST_CLOAK_KEY` / `WARDMAST_CLOAK_KEY_REF`, 12-byte random IV via `:crypto.strong_rand_bytes/1`). `Wardmast.Vault.init/1` enforces AES-256-GCM with 32-byte key and 12-byte IV when FIPS mode is active.
-- **Session / MCP tokens (`Plug.Crypto`, `Wardmast.MCP`)**: Uses HMAC-SHA256 (`Plug.Crypto.MessageVerifier`) and PBKDF2-HMAC-SHA256 (`Plug.Crypto.KeyGenerator`). `encryption_salt` (which uses ChaCha20-Poly1305 in `Plug.Crypto.MessageEncryptor`) is not used.
-- **X.509 Pod Channel certs (`Wardmast.NodeAgent.PodChannel.Cert`)**: Uses ECDSA P-256 (`:secp256r1`) with SHA-256 signatures and RFC 7093 Method 1 truncated SHA-256 (`binary_part(:crypto.hash(:sha256, pub), 0, 20)`) for SubjectKeyIdentifier / AuthorityKeyIdentifier (replacing SHA-1).
-- **Artifact / integrity verification**: `Wardmast.Worker.CliFetcher.Integrity` accepts SHA-256/384/512 only (explicitly rejects SHA-1); release/binary verification uses SHA-256 and Ed25519 (`WardmastCli.Cmd.ReleaseDeploy.AppUpdate`).
-- **GitHub App JWT (`Wardmast.Worker.GitCredential`)**: RS256 (`:public_key.sign(..., :sha256, key)`).
-- **Non-security hashes / fingerprints / IDs**: All direct `:crypto.hash/2` calls across `apps/` use `:sha256` (content hashes, cache keys, UI labels, secret fingerprints, token digests); all random tokens/nonces/IDs use `:crypto.strong_rand_bytes/1`. Note: Bandit's WebSocket handshake (`Bandit.WebSocket.Handshake`) uses SHA-1 as mandated by RFC 6455 `Sec-WebSocket-Accept`, which is non-security protocol framing permitted by OpenSSL 3's FIPS provider.
+| Call Site | Primitive | Disposition Under FIPS |
+|---|---|---|
+| `Wardmast.Vault` (`Cloak` / `AshCloak`) | `Cloak.Ciphers.AES.GCM` (`:aes_256_gcm`, 32-byte key, 12-byte random IV) | **Approved** — `Wardmast.Vault.init/1` enforces `:aes_256_gcm` + 32-byte key + 12-byte IV when FIPS is active. |
+| `WardmastWeb.Endpoint` (`Plug.Session` cookie) | `Plug.Crypto.MessageVerifier` (HMAC-SHA256) + `Plug.Crypto.KeyGenerator` (PBKDF2-HMAC-SHA256) | **Approved (FIPS-gated salt length)** — OpenSSL FIPS PBKDF2 requires salts >= 16 bytes (128 bits). `WardmastWeb.Endpoint.session_signing_salt/1` returns a 17-byte salt (`"RokS/WOw-fips-16b"`) under FIPS and keeps the 8-byte `"RokS/WOw"` salt when FIPS is inactive. `encryption_salt` (ChaCha20-Poly1305) is unused. |
+| `WardmastWeb.Endpoint` (`Phoenix.LiveView` tokens & flash) | `Phoenix.Token` / `Plug.Crypto` (HMAC-SHA256 + PBKDF2-HMAC-SHA256) | **Approved (FIPS-gated salt length)** — `Phoenix.LiveView.Utils.salt!/1` requires a binary `:signing_salt`, so `config/runtime.exs` and `WardmastWeb.Application.apply_fips_live_view/2` upgrade the 8-byte `"0ekr3cZr"` salt to `"0ekr3cZr-fips-16b"` (17 bytes, making `"flash:" <> salt` 23 bytes) when FIPS is active. |
+| `Wardmast.MCP` scope tokens | `Plug.Crypto.sign/4` + `Plug.Crypto.verify/4` (HMAC-SHA256 + PBKDF2-HMAC-SHA256) | **Approved** — Uses 20-byte salt `"arbiter.mcp.scope.v1"` (>= 16 bytes). |
+| `Wardmast.NodeAgent.PodChannel.Cert` | ECDSA P-256 (`:secp256r1`) + SHA-256 signatures; RFC 7093 Method 1 truncated SHA-256 (`binary_part(:crypto.hash(:sha256, pub), 0, 20)`) for SKI/AKI | **Approved** — Replaced legacy SHA-1 key-id derivation. |
+| `Wardmast.Worker.CliFetcher.Integrity` | `:sha256` / `:sha384` / `:sha512` | **Approved** — Rejects SHA-1 manifests. |
+| `WardmastCli.Cmd.ReleaseDeploy.AppUpdate` | SHA-256 digest + Ed25519 signature verification | **Approved** (OpenSSL 3.5+ FIPS Ed25519 / SHA-256). |
+| `Wardmast.Worker.GitCredential` (GitHub App JWT) | RS256 (`:public_key.sign(..., :sha256, key)`) | **Approved**. |
+| Non-security hashes / fingerprints / IDs | `:crypto.hash(:sha256, ...)` and `:crypto.strong_rand_bytes/1` | **Approved / Non-security** — All direct `:crypto.hash/2` calls in `apps/` use `:sha256`. `Bandit.WebSocket.Handshake` uses SHA-1 solely for RFC 6455 `Sec-WebSocket-Accept` protocol framing (permitted by OpenSSL 3 FIPS). |

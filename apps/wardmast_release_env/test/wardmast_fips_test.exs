@@ -208,5 +208,36 @@ defmodule Wardmast.FipsTest do
       assert transport[:versions] == [:"tlsv1.3", :"tlsv1.2"]
       refute Enum.any?(transport[:ciphers], &(&1.cipher == :chacha20_poly1305))
     end
+
+    test "req_fips_connect_options updates HTTPS requests without plug stub when fips is enabled" do
+      uri = URI.parse("https://api.github.com/user")
+
+      assert {:update, connect_opts} =
+               Fips.req_fips_connect_options(
+                 uri,
+                 %{connect_options: [timeout: 5_000]},
+                 %{fips_enabled_override: true}
+               )
+
+      assert connect_opts[:timeout] == 5_000
+      assert connect_opts[:transport_opts][:versions] == [:"tlsv1.3", :"tlsv1.2"]
+
+      assert :unchanged ==
+               Fips.req_fips_connect_options(
+                 URI.parse("http://127.0.0.1:4848/api/version"),
+                 %{},
+                 %{fips_enabled_override: true}
+               )
+
+      assert :unchanged ==
+               Fips.req_fips_connect_options(
+                 uri,
+                 %{plug: {Req.Test, :stub}},
+                 %{fips_enabled_override: true}
+               )
+
+      assert :unchanged ==
+               Fips.req_fips_connect_options(uri, %{}, %{fips_enabled_override: false})
+    end
   end
 end

@@ -8,6 +8,11 @@ defmodule Wardmast.Fips.ReqPlugin do
   so every `Req` request across the server and node agent honors FIPS TLS
   without per-call-site changes. Plain `http://` requests and `Req.Test`
   stubbed requests are left untouched.
+
+  **Caveat:** `Req.new/2` merges options with `Keyword.merge/2`, so any call
+  site that passes its own `plugins:` option replaces the global `:plugins`
+  list from `Req.default_options/1` and silently skips FIPS TLS unless it
+  explicitly includes `Wardmast.Fips.ReqPlugin`.
   """
 
   alias Wardmast.Fips
@@ -20,23 +25,10 @@ defmodule Wardmast.Fips.ReqPlugin do
 
   @doc false
   @spec enforce_tls(Req.Request.t()) :: Req.Request.t()
-  def enforce_tls(%Req.Request{url: %URI{scheme: "https"}, options: opts, private: priv} = req) do
-    fips? =
-      case Map.fetch(priv, :fips_enabled_override) do
-        {:ok, v} -> v
-        :error -> Fips.enabled?()
-      end
-
-    if opts[:plug] == nil and fips? do
-      connect_opts = Map.get(opts, :connect_options, [])
-      transport_opts = Keyword.get(connect_opts, :transport_opts, [])
-      merged_transport = Fips.merge_tls_client_options(transport_opts)
-      merged_connect = Keyword.put(connect_opts, :transport_opts, merged_transport)
-      Req.Request.put_option(req, :connect_options, merged_connect)
-    else
-      req
+  def enforce_tls(%Req.Request{url: url, options: opts, private: priv} = req) do
+    case Fips.req_fips_connect_options(url, opts, priv) do
+      {:update, merged_connect} -> Req.Request.put_option(req, :connect_options, merged_connect)
+      :unchanged -> req
     end
   end
-
-  def enforce_tls(req), do: req
 end

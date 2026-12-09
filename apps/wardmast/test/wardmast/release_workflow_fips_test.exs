@@ -48,8 +48,13 @@ defmodule Wardmast.ReleaseWorkflowFipsTest do
     assert text =~ "scripts/check-release-no-symlinks.sh"
     assert text =~ "scripts/check-release-glibc.sh --baseline 2.28"
     assert text =~ "scripts/check-release-shared-libs.sh"
+    assert text =~ "python3"
     assert text =~ "WARDMAST_FIPS=1"
     assert text =~ "crypto:info_fips() == enabled"
+    assert text =~ "/login?token=smoke"
+    assert text =~ "set-cookie: _wardmast_web_key="
+    assert text =~ "WardmastWeb.Endpoint.session_signing_salt()"
+    assert text =~ "Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)"
 
     publish = Enum.find(job["steps"], &(to_string(&1["uses"]) =~ "action-gh-release"))
     assert publish["with"]["files"] =~ "${{ env.TARBALL }}.sha256"

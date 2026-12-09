@@ -2,6 +2,10 @@ import Config
 
 Wardmast.Fips.enforce_from_env!()
 
+if Wardmast.Fips.enabled?() do
+  config :wardmast_web, WardmastWeb.Endpoint, live_view: [signing_salt: "0ekr3cZr-fips-16b"]
+end
+
 config :wardmast_web, WardmastWeb.Endpoint, http: [port: Wardmast.Env.server_port()]
 
 # Max concurrent `/api` requests before the server answers 503 + Retry-After

@@ -51,4 +51,27 @@ defmodule WardmastWeb.ApplicationTest do
       assert WardmastWeb.Application.apply_fips_https(https_cfg, false) == https_cfg
     end
   end
+
+  describe "FIPS PBKDF2 signing salts" do
+    test "session_signing_salt returns >= 16 bytes when FIPS is active and keeps standard salt otherwise" do
+      fips_salt = WardmastWeb.Endpoint.session_signing_salt(true)
+      assert is_binary(fips_salt)
+      assert byte_size(fips_salt) >= 16
+
+      assert WardmastWeb.Endpoint.session_signing_salt(false) == "RokS/WOw"
+    end
+
+    test "apply_fips_live_view upgrades short salts to >= 16 bytes when FIPS is active" do
+      cfg = [http: [port: 4848], live_view: [signing_salt: "0ekr3cZr"]]
+      assert WardmastWeb.Application.apply_fips_live_view(cfg, false) == cfg
+
+      updated = WardmastWeb.Application.apply_fips_live_view(cfg, true)
+      salt = updated[:live_view][:signing_salt]
+      assert is_binary(salt)
+      assert byte_size(salt) >= 16
+
+      custom = [live_view: [signing_salt: "custom-16-byte-salt"]]
+      assert WardmastWeb.Application.apply_fips_live_view(custom, true) == custom
+    end
+  end
 end

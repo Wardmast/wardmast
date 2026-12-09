@@ -42,6 +42,8 @@ defmodule Wardmast.Fips.ReqPluginTest do
     assert updated_req.options[:connect_options] == nil
   end
 
+  @root Path.expand("../../../..", __DIR__)
+
   test "is a no-op when fips is disabled" do
     req =
       Req.new(url: "https://api.github.com/user", plugins: [ReqPlugin])
@@ -49,6 +51,22 @@ defmodule Wardmast.Fips.ReqPluginTest do
 
     {updated_req, _} = run_request_steps_only(req)
     assert updated_req.options[:connect_options] == nil
+  end
+
+  test "no production Req call site overrides global plugins: without a FIPS plugin" do
+    lib_files =
+      Path.wildcard(Path.join(@root, "apps/{wardmast,wardmast_web,wardmast_cli}/lib/**/*.ex"))
+
+    offenders =
+      for file <- lib_files,
+          source = File.read!(file),
+          source =~ ~r/\bplugins:\s*\[/,
+          not (source =~ "Fips.ReqPlugin" or source =~ "FipsReqPlugin") do
+        Path.relative_to(file, @root)
+      end
+
+    assert offenders == [],
+           "Passing `plugins:` to Req replaces Req.default_options(:plugins) and skips FIPS TLS: #{inspect(offenders)}"
   end
 
   defp run_request_steps_only(req) do

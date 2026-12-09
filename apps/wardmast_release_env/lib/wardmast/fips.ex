@@ -315,6 +315,34 @@ defmodule Wardmast.Fips do
     Keyword.put(https_opts, :thousand_island_options, updated_ti)
   end
 
+  @doc """
+  Computes FIPS-restricted `:connect_options` for a `Req` request when the URL
+  is HTTPS, no `:plug` test stub is set, and FIPS mode is active. Returns
+  `{:update, merged_connect_options}` or `:unchanged`.
+  """
+  @spec req_fips_connect_options(URI.t() | term(), map(), map()) ::
+          {:update, keyword()} | :unchanged
+  def req_fips_connect_options(%URI{scheme: "https"}, opts, priv)
+      when is_map(opts) and is_map(priv) do
+    fips? =
+      case Map.fetch(priv, :fips_enabled_override) do
+        {:ok, v} -> v
+        :error -> enabled?()
+      end
+
+    if opts[:plug] == nil and fips? do
+      connect_opts = Map.get(opts, :connect_options, [])
+      transport_opts = Keyword.get(connect_opts, :transport_opts, [])
+
+      {:update,
+       Keyword.put(connect_opts, :transport_opts, merge_tls_client_options(transport_opts))}
+    else
+      :unchanged
+    end
+  end
+
+  def req_fips_connect_options(_url, _opts, _priv), do: :unchanged
+
   @doc "Finch `:pools` configuration enforcing FIPS TLS when FIPS mode is active."
   @spec finch_pools(keyword()) :: map()
   def finch_pools(opts \\ []) do

@@ -315,6 +315,7 @@ jobs:
             gzip \
             skopeo \
             which \
+            python3 \
             glibc-langpack-en
 
           dnf module enable -y nodejs:22
@@ -458,7 +459,8 @@ jobs:
           export WARDMAST_CLOAK_KEY="$(/opt/otp-fips/openssl/bin/openssl rand -base64 32)"
           export SECRET_KEY_BASE="$(/opt/otp-fips/openssl/bin/openssl rand -hex 32)"
 
-          # Direct eval proves crypto:info_fips() == enabled and non-approved MD5 is refused.
+          # Direct eval proves crypto:info_fips() == enabled, non-approved MD5 is refused,
+          # and session/LiveView PBKDF2 salts satisfy the >= 16-byte FIPS lower bound.
           "$SMOKE_ROOT/bin/wardmast" eval '
             :enabled = :crypto.info_fips()
             %{fips_provider_available: true} = :crypto.info()
@@ -468,6 +470,15 @@ jobs:
             rescue
               ErlangError -> :ok
             end
+            session_salt = WardmastWeb.Endpoint.session_signing_salt()
+            true = byte_size(session_salt) >= 16
+            lv_salt = Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)
+            true = byte_size(lv_salt) >= 16
+            secret = String.duplicate("s", 64)
+            signed = Plug.Crypto.sign(secret, session_salt, %{ok: true})
+            {:ok, %{ok: true}} = Plug.Crypto.verify(secret, session_salt, signed)
+            lv_signed = Plug.Crypto.sign(secret, lv_salt, %{ok: true})
+            {:ok, %{ok: true}} = Plug.Crypto.verify(secret, lv_salt, lv_signed)
             IO.puts("eval check OK: crypto:info_fips() == enabled")
           '
 
@@ -484,6 +495,22 @@ jobs:
             sleep 1
           done
           if [ "$ready" -ne 1 ]; then
+            cat "$SMOKE_DATA/server.log" >&2
+            exit 1
+          fi
+
+          # Browser route that sets and verifies the signed session cookie via Plug.Session + PBKDF2.
+          login_status="$(curl -sS -D "$SMOKE_DATA/login.headers" -c "$SMOKE_DATA/cookies.txt" -o /dev/null -w "%{http_code}" "http://127.0.0.1:${WARDMAST_PORT}/login?token=smoke")"
+          if [ "$login_status" -ge 500 ]; then
+            echo "error: GET /login?token=smoke returned HTTP $login_status" >&2
+            cat "$SMOKE_DATA/server.log" >&2
+            exit 1
+          fi
+          grep -qi "^set-cookie: _wardmast_web_key=" "$SMOKE_DATA/login.headers"
+
+          cookie_status="$(curl -sS -b "$SMOKE_DATA/cookies.txt" -o /dev/null -w "%{http_code}" "http://127.0.0.1:${WARDMAST_PORT}/login?token=smoke")"
+          if [ "$cookie_status" -ge 500 ]; then
+            echo "error: session cookie round-trip returned HTTP $cookie_status" >&2
             cat "$SMOKE_DATA/server.log" >&2
             exit 1
           fi
