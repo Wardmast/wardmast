@@ -258,6 +258,93 @@ defmodule Wardmast.Sessions.UsageIngestTest do
     end
   end
 
+  # bd-cq6kua (HC T10): the sweep is the soft-budget watch's input for a session
+  # nobody is attached to — every pass reports each hosted coordinator
+  # session's spend today on `Sessions.spend_topic/0`.
+  describe "soft-budget spend reports" do
+    @budget [daily_budget_usd: 20.0]
+
+    defp hosted_session(files) do
+      config_dir = tmp_dir!("budget-session")
+      project_dir = Path.join(config_dir, "projects/-srv-sessions-x-workspace")
+      File.mkdir_p!(project_dir)
+
+      Enum.each(files, fn {sid, cost} ->
+        write!(project_dir, sid, [turn(sid, "m-#{sid}", now(), 10, 100), cost_state(sid, cost, start_ms())])
+      end)
+
+      %{id: Ash.UUID.generate(), config_dir: config_dir, kind: :coordinator, status: :running}
+    end
+
+    defp unique_sid, do: "sess-#{System.unique_integer([:positive])}"
+
+    test "reports a hosted coordinator session's spend today, across its rolled-over files" do
+      session = hosted_session([{unique_sid(), 3.0}, {unique_sid(), 4.5}])
+      id = session.id
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Wardmast.Sessions.spend_topic())
+
+      assert {:ok, _report} =
+               UsageIngest.ingest(dirs: [], sessions: [session], soft_budget: @budget)
+
+      assert_receive {:session_spend, ^id, spent}
+      assert_in_delta spent, 7.5, 0.0000001
+    end
+
+    test "reports on every pass, new rows or not" do
+      session = hosted_session([{unique_sid(), 3.0}])
+      id = session.id
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Wardmast.Sessions.spend_topic())
+
+      assert {:ok, %{rows_written: 1}} =
+               UsageIngest.ingest(dirs: [], sessions: [session], soft_budget: @budget)
+
+      assert {:ok, %{rows_written: 0}} =
+               UsageIngest.ingest(dirs: [], sessions: [session], soft_budget: @budget)
+
+      assert_receive {:session_spend, ^id, _first}
+      assert_receive {:session_spend, ^id, _second}
+    end
+
+    test "the application's budget config is what decides whether to report" do
+      previous = Application.fetch_env(:wardmast, :sessions_soft_budget)
+      Application.put_env(:wardmast, :sessions_soft_budget, daily_budget_usd: 10.0)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:wardmast, :sessions_soft_budget, value)
+          :error -> Application.delete_env(:wardmast, :sessions_soft_budget)
+        end
+      end)
+
+      session = hosted_session([{unique_sid(), 3.0}])
+      id = session.id
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Wardmast.Sessions.spend_topic())
+
+      assert {:ok, _report} = UsageIngest.ingest(dirs: [], sessions: [session])
+      assert_receive {:session_spend, ^id, _spent}
+    end
+
+    test "reports nothing when no budget is configured" do
+      session = hosted_session([{unique_sid(), 3.0}])
+      id = session.id
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Wardmast.Sessions.spend_topic())
+
+      assert {:ok, _report} = UsageIngest.ingest(dirs: [], sessions: [session])
+      refute_receive {:session_spend, ^id, _spent}, 50
+    end
+
+    test "reports nothing for a session the budget does not govern, or one that has ended" do
+      pair = %{hosted_session([{unique_sid(), 3.0}]) | kind: :pair} |> Map.put(:issue_id, "par-2")
+      ended = %{hosted_session([{unique_sid(), 3.0}]) | status: :ended}
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Wardmast.Sessions.spend_topic())
+
+      assert {:ok, _report} =
+               UsageIngest.ingest(dirs: [], sessions: [pair, ended], soft_budget: @budget)
+
+      refute_receive {:session_spend, _id, _spent}, 50
+    end
+  end
+
   describe "privacy" do
     # AC4. The ingest is allowed to read `usage`, `cost-state` and identifying
     # metadata and nothing else. Nothing token-like or human-authored may reach
