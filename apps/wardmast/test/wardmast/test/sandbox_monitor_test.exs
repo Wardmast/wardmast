@@ -84,6 +84,17 @@ defmodule Wardmast.Test.SandboxMonitorTest do
       # end-of-suite report as if it were real.
       SandboxMonitor.forget(incident)
     end
+
+    test "keeps DBConnection.Connection at :info so client-exited disconnects are not dropped" do
+      assert {DBConnection.Connection, level} =
+               List.keyfind(
+                 :logger.get_module_level(DBConnection.Connection),
+                 DBConnection.Connection,
+                 0
+               )
+
+      assert Logger.compare_levels(level, :info) in [:lt, :eq]
+    end
   end
 
   defp marker(label), do: "sandbox-monitor-#{label}-probe-#{System.unique_integer([:positive])}"

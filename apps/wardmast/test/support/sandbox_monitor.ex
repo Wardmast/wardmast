@@ -73,6 +73,13 @@ defmodule Wardmast.Test.SandboxMonitor do
         filter_default: :log,
         filters: []
       })
+
+      # db_connection >= 2.10.3 downgraded `DBConnection.Ownership.Proxy`'s
+      # `"client #PID<...> exited"` disconnect from `:error` to `:info`. Keep
+      # `DBConnection.Connection` at `:info` so `:logger`'s primary `:warning`
+      # level (config/test.exs) does not drop those disconnects before
+      # `SandboxMonitor` and `ExUnit.CaptureLog` observe them.
+      Logger.put_module_level(DBConnection.Connection, :info)
     end
 
     # Once per app suite: each app reports (and clears) its own incidents.

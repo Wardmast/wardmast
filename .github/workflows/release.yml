@@ -14,6 +14,12 @@ on:
         type: boolean
         default: false
 
+# Single Rust toolchain pin for every job that builds mdex_native from source.
+# Must be >= mdex_native_nif's rust-version (guarded by
+# apps/wardmast/test/wardmast/release_rust_pin_test.exs).
+env:
+  RUST_VERSION: "1.95.0"
+
 jobs:
   build:
     name: Build OTP Release
@@ -119,7 +125,6 @@ jobs:
         # here rather than downloaded. Keep RUST_VERSION at or above the
         # `rust-version` in deps/mdex_native/native/mdex_native_nif/Cargo.toml.
         run: |
-          RUST_VERSION="1.91.0"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path
           echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
@@ -274,6 +279,291 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # FIPS-capable Linux x86_64 release (BND-7): builds Erlang/OTP 29 against
+  # OpenSSL 3.5.9 with the FIPS 140-3 provider (`fips.so`) and packages
+  # `wardmast-<tag>-fips.tar.gz` plus the `-fips` controller container inputs.
+  # Standard `build` and `publish-oci` jobs remain untouched.
+  build-fips:
+    name: Build FIPS OTP Release
+    needs: build
+    runs-on: ubuntu-latest
+    container:
+      image: redhat/ubi8
+
+    permissions:
+      contents: write
+
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      ELIXIR_ERL_OPTIONS: "+fnu"
+      MIX_ENV: prod
+      ARB_BUILD_RELEASE_REPO: ${{ github.repository }}
+      RUSTLER_PRECOMPILED_FORCE_BUILD_ALL: "1"
+      WARDMAST_FIPS_BUILD: "1"
+
+    steps:
+      - name: Install system dependencies
+        run: |
+          dnf install -y \
+            git \
+            curl \
+            make \
+            gcc \
+            gcc-c++ \
+            binutils \
+            perl \
+            perl-IPC-Cmd \
+            ncurses-devel \
+            unzip \
+            tar \
+            gzip \
+            skopeo \
+            which \
+            python3 \
+            glibc-langpack-en
+
+          dnf module enable -y nodejs:22
+          dnf install -y nodejs npm
+          node --version
+
+      - uses: actions/checkout@v4
+
+      - name: Restore FIPS Erlang/OTP build cache
+        id: otp-fips-cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/otp-fips
+          key: otp-fips-openssl-ubi8-${{ hashFiles('scripts/build-release-otp.sh') }}
+
+      - name: Build Erlang/OTP 29 with static OpenSSL + FIPS provider
+        if: steps.otp-fips-cache.outputs.cache-hit != 'true'
+        run: |
+          bash scripts/build-release-otp.sh --fips --prefix /opt/otp-fips
+
+      - name: Put FIPS Erlang/OTP on PATH
+        run: |
+          echo "/opt/otp-fips/bin" >> "$GITHUB_PATH"
+          OPENSSL_CONF=/opt/otp-fips/openssl/ssl/openssl-fips.cnf \
+          OPENSSL_MODULES=/opt/otp-fips/openssl/lib/ossl-modules \
+          /opt/otp-fips/bin/erl -crypto fips_mode true -noshell -eval \
+            'ok = application:ensure_started(crypto), enabled = crypto:info_fips(), io:format("~p~n", [crypto:info()]), halt().'
+
+      - name: Install Elixir 1.20
+        run: |
+          ELIXIR_VERSION="1.20.4"
+          OTP_MAJOR="29"
+          curl -fsSL "https://repo.hex.pm/builds/elixir/v${ELIXIR_VERSION}-otp-${OTP_MAJOR}.zip" -o /tmp/elixir.zip
+          mkdir -p /opt/elixir
+          unzip -q /tmp/elixir.zip -d /opt/elixir
+          echo "/opt/elixir/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          "${HOME}/.cargo/bin/cargo" --version
+          "${HOME}/.cargo/bin/rustc" --version
+
+      - name: Bootstrap Hex and Rebar
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+
+      - name: Determine tag name
+        id: tag
+        run: |
+          TAG="${{ needs.build.outputs.tag }}"
+          echo "name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Get production dependencies
+        run: |
+          MIX_ENV=prod mix deps.get --only prod
+
+      - name: Install asset build tools
+        run: |
+          MIX_ENV=prod mix cmd --app wardmast_web mix assets.setup
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.name }}
+
+      - name: Compile (prod)
+        run: |
+          MIX_ENV=prod mix compile
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.name }}
+
+      - name: Build and digest web assets
+        run: |
+          MIX_ENV=prod mix cmd --app wardmast_web mix assets.deploy
+
+      - name: Build FIPS OTP release
+        run: |
+          MIX_ENV=prod mix release wardmast
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.name }}
+          WARDMAST_FIPS_OPENSSL_DIR: /opt/otp-fips/openssl
+
+      - name: Verify the release vendors playwright-core (bd-71t1wd)
+        run: |
+          scripts/check-release-capture.sh _build/prod/rel/wardmast "${RELEASE_VERSION}"
+
+      - name: Build ward escript and smoke-test on FIPS ERTS
+        run: |
+          (cd apps/wardmast_cli && MIX_ENV=prod mix escript.build)
+          cp apps/wardmast_cli/ward _build/prod/rel/wardmast/bin/ward.escript
+          scripts/check-release-ward.sh _build/prod/rel/wardmast apps/wardmast_cli/ward
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.name }}
+
+      - name: Package and checksum FIPS release
+        run: |
+          TAG="${{ steps.tag.outputs.name }}"
+          TARBALL="wardmast-${TAG}-fips.tar.gz"
+          tar -czf "${TARBALL}" -C _build/prod/rel/wardmast .
+          sha256sum "${TARBALL}" > "${TARBALL}.sha256"
+          echo "TARBALL=${TARBALL}" >> "$GITHUB_ENV"
+
+      - name: Check the FIPS tarball contains no symlinks
+        run: |
+          bash scripts/check-release-no-symlinks.sh "${TARBALL}"
+
+      - name: Check FIPS binaries against the ubi8 glibc baseline
+        run: |
+          bash scripts/check-release-glibc.sh --baseline 2.28 "${TARBALL}"
+
+      - name: Check FIPS binaries only link allowlisted system libraries
+        run: |
+          bash scripts/check-release-shared-libs.sh "${TARBALL}"
+
+      - name: Smoke-boot FIPS release with WARDMAST_FIPS=1 and verify doctor check
+        run: |
+          SMOKE_ROOT="$(mktemp -d)"
+          SMOKE_DATA="$(mktemp -d)"
+          SERVER_PID=""
+          cleanup() {
+            if [ -n "$SERVER_PID" ]; then
+              kill "$SERVER_PID" 2>/dev/null || true
+              wait "$SERVER_PID" 2>/dev/null || true
+            fi
+            rm -rf "$SMOKE_ROOT" "$SMOKE_DATA"
+          }
+          trap cleanup EXIT
+
+          tar -xzf "${TARBALL}" -C "$SMOKE_ROOT"
+          test -f "$SMOKE_ROOT/openssl/openssl.cnf"
+          test -f "$SMOKE_ROOT/openssl/ossl-modules/fips.so"
+
+          export WARDMAST_FIPS=1
+          export WARDMAST_DATA_HOME="$SMOKE_DATA"
+          export WARDMAST_PORT=4949
+          export RELEASE_DISTRIBUTION=none
+          export RELEASE_NODE=wardmast_fips_smoke
+          export WARDMAST_CLOAK_KEY="$(/opt/otp-fips/openssl/bin/openssl rand -base64 32)"
+          export SECRET_KEY_BASE="$(/opt/otp-fips/openssl/bin/openssl rand -hex 32)"
+
+          # Direct eval proves crypto:info_fips() == enabled, non-approved MD5 is refused,
+          # and session/LiveView PBKDF2 salts satisfy the >= 16-byte FIPS lower bound.
+          "$SMOKE_ROOT/bin/wardmast" eval '
+            :enabled = :crypto.info_fips()
+            %{fips_provider_available: true} = :crypto.info()
+            try do
+              :crypto.hash(:md5, "probe")
+              raise "expected MD5 to fail under FIPS"
+            rescue
+              ErlangError -> :ok
+            end
+            session_salt = WardmastWeb.Endpoint.session_signing_salt()
+            true = byte_size(session_salt) >= 16
+            lv_salt = Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)
+            true = byte_size(lv_salt) >= 16
+            secret = String.duplicate("s", 64)
+            signed = Plug.Crypto.sign(secret, session_salt, %{ok: true})
+            {:ok, %{ok: true}} = Plug.Crypto.verify(secret, session_salt, signed)
+            lv_signed = Plug.Crypto.sign(secret, lv_salt, %{ok: true})
+            {:ok, %{ok: true}} = Plug.Crypto.verify(secret, lv_salt, lv_signed)
+            IO.puts("eval check OK: crypto:info_fips() == enabled")
+          '
+
+          # Boot server and check GET /api/server/fips via `bin/ward server doctor --json`.
+          "$SMOKE_ROOT/bin/wardmast" start >"$SMOKE_DATA/server.log" 2>&1 &
+          SERVER_PID=$!
+
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:${WARDMAST_PORT}/api/version" >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            cat "$SMOKE_DATA/server.log" >&2
+            exit 1
+          fi
+
+          # Browser route that sets and verifies the signed session cookie via Plug.Session + PBKDF2.
+          login_status="$(curl -sS -D "$SMOKE_DATA/login.headers" -c "$SMOKE_DATA/cookies.txt" -o /dev/null -w "%{http_code}" "http://127.0.0.1:${WARDMAST_PORT}/login?token=smoke")"
+          if [ "$login_status" -ge 500 ]; then
+            echo "error: GET /login?token=smoke returned HTTP $login_status" >&2
+            cat "$SMOKE_DATA/server.log" >&2
+            exit 1
+          fi
+          grep -qi "^set-cookie: _wardmast_web_key=" "$SMOKE_DATA/login.headers"
+
+          cookie_status="$(curl -sS -b "$SMOKE_DATA/cookies.txt" -o /dev/null -w "%{http_code}" "http://127.0.0.1:${WARDMAST_PORT}/login?token=smoke")"
+          if [ "$cookie_status" -ge 500 ]; then
+            echo "error: session cookie round-trip returned HTTP $cookie_status" >&2
+            cat "$SMOKE_DATA/server.log" >&2
+            exit 1
+          fi
+
+          "$SMOKE_ROOT/bin/ward" server doctor --json >"$SMOKE_DATA/doctor.json" || true
+          python3 - "$SMOKE_DATA/doctor.json" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          fips = [c for c in doc["checks"] if c["id"] == "fips_mode"]
+          assert len(fips) == 1, f"missing fips_mode check: {doc}"
+          c = fips[0]
+          assert c["status"] == "ok", f"fips_mode not ok: {c}"
+          assert "crypto:info_fips() == enabled" in c["detail"], f"unexpected detail: {c}"
+          print("doctor fips_mode OK:", c["detail"])
+          PY
+
+          # Negative check: booting with WARDMAST_FIPS=1 without bundled FIPS provider fails fast.
+          rm -rf "$SMOKE_ROOT/openssl"
+          if "$SMOKE_ROOT/bin/wardmast" eval ':ok' >"$SMOKE_DATA/neg.out" 2>&1; then
+            echo "error: expected WARDMAST_FIPS=1 without openssl provider to fail" >&2
+            exit 1
+          fi
+          grep -q "WARDMAST_FIPS=1 requested" "$SMOKE_DATA/neg.out"
+
+      - name: Render the FIPS container build inputs
+        run: |
+          mkdir -p dist-fips
+          (cd apps/wardmast \
+            && mix wardmast.containerfile controller --pin --out "${GITHUB_WORKSPACE}/dist-fips/Containerfile.controller")
+          tar -czf dist-fips/release.tar.gz -C _build/prod/rel wardmast
+
+      - name: Upload the FIPS container build inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-inputs-fips
+          path: dist-fips/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Publish FIPS tarball to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          files: |
+            ${{ env.TARBALL }}
+            ${{ env.TARBALL }}.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   # macOS arm64 release (bd-6uq02m, epic "Arbiter on macOS"): the same OTP
   # release as `build`, compiled natively on Apple Silicon and published as
   # arbiter-<tag>-darwin-arm64.tar.gz (+ .sha256) onto the GitHub Release the
@@ -355,7 +645,6 @@ jobs:
         # deps/mdex_native/native/mdex_native_nif/Cargo.toml). The runner image
         # carries rustup; install it only if a future image drops it.
         run: |
-          RUST_VERSION="1.91.0"
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
@@ -515,9 +804,6 @@ jobs:
     permissions:
       contents: write
 
-    env:
-      RUST_VERSION: "1.91.0"
-
     steps:
       - uses: actions/checkout@v4
 
@@ -657,9 +943,6 @@ jobs:
 
     permissions:
       contents: write
-
-    env:
-      RUST_VERSION: "1.91.0"
 
     steps:
       - uses: actions/checkout@v4
@@ -827,7 +1110,6 @@ jobs:
         # deps/mdex_native/native/mdex_native_nif/Cargo.toml). The runner image
         # carries rustup; install it only if a future image drops it.
         run: |
-          RUST_VERSION="1.91.0"
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
@@ -1109,6 +1391,77 @@ jobs:
             echo
             echo "First release only: check the three packages are public (Package settings, Change visibility)."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-oci-fips:
+    name: Publish FIPS controller image to GHCR
+    needs: [build, build-fips]
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      SIGN: ${{ inputs.sign == true || vars.RELEASE_COSIGN == 'true' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the FIPS container build inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: container-inputs-fips
+          path: dist-fips/
+
+      - name: Work out names and versions
+        run: |
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          VERSION="${TAG#v}"
+          {
+            echo "CONTROLLER=ghcr.io/${OWNER}/wardmast-controller"
+            echo "VERSION=${VERSION}"
+            echo "BASE_IMAGE=$(grep -m1 '^FROM ' dist-fips/Containerfile.controller | cut -d' ' -f2)"
+          } >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the FIPS controller image
+        id: controller-fips
+        uses: docker/build-push-action@v6
+        with:
+          context: dist-fips
+          file: dist-fips/Containerfile.controller
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: |
+            ${{ env.CONTROLLER }}:${{ env.VERSION }}-fips
+            ${{ env.CONTROLLER }}:${{ env.TAG }}-fips
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSION }}-fips
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=FSL-1.1-ALv2
+            org.opencontainers.image.description=Wardmast controller (FIPS-capable release)
+            arbiter.base-image=${{ env.BASE_IMAGE }}
+
+      - name: Install cosign
+        if: env.SIGN == 'true'
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign the FIPS controller image (cosign, keyless)
+        if: env.SIGN == 'true'
+        run: |
+          cosign sign --yes "${CONTROLLER}@${{ steps.controller-fips.outputs.digest }}"
 
   # Signed update manifest for the desktop app's in-app updater (bd-4sx1tl, PKG 14,
   # docs/self-update.md "Feed format and signing"). Fetches the server tarballs the

@@ -276,6 +276,8 @@ defmodule WardmastCli.Main do
     # Start :req's transitive applications. The escript bundles them but does
     # not auto-start. Without this, Req.get crashes with :finch not started.
     {:ok, _} = Application.ensure_all_started(:req)
+    Wardmast.Fips.enforce_from_env!()
+    configure_req_fips!()
 
     {allow_fanout?, argv} = take_allow_fanout(argv)
     if argv != [], do: WardmastCli.FanOut.enforce!(allow_fanout?)
@@ -283,6 +285,20 @@ defmodule WardmastCli.Main do
     # Backstop: install any `arb` shim a command staged because `arb` was the
     # running escript, so no `install_links/1` caller can forget to.
     _ = WardmastCli.Cmd.SelfUpdate.flush_pending_shim()
+    :ok
+  end
+
+  # Note: `Req.new/2` merges options with `Keyword.merge/2`, so any call site
+  # passing its own `plugins:` replaces this global list and skips FIPS TLS.
+  @doc false
+  def configure_req_fips! do
+    existing = Req.default_options()
+    plugins = Keyword.get(existing, :plugins, [])
+
+    unless WardmastCli.FipsReqPlugin in plugins do
+      Req.default_options(Keyword.put(existing, :plugins, plugins ++ [WardmastCli.FipsReqPlugin]))
+    end
+
     :ok
   end
 

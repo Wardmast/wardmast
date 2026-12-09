@@ -57,6 +57,7 @@ defmodule Wardmast.Vault do
 
   use Cloak.Vault, otp_app: :wardmast
 
+  alias Wardmast.Fips
   alias Wardmast.SecretRefs.External
 
   @impl GenServer
@@ -68,7 +69,33 @@ defmodule Wardmast.Vault do
         {:default, {Cloak.Ciphers.AES.GCM, tag: tag_for(generation), key: key!(), iv_length: 12}}
       ] ++ retired_cipher(generation)
 
+    if Fips.enabled?() do
+      validate_fips_ciphers!(ciphers)
+    end
+
     {:ok, Keyword.put(config, :ciphers, ciphers)}
+  end
+
+  @doc """
+  Verifies that every configured Cloak cipher is FIPS-approved
+  (`Cloak.Ciphers.AES.GCM` with a 32-byte key and 12-byte IV).
+  """
+  @spec validate_fips_ciphers!(keyword()) :: :ok
+  def validate_fips_ciphers!(ciphers) when is_list(ciphers) do
+    Enum.each(ciphers, fn
+      {_label, {Cloak.Ciphers.AES.GCM, opts}} ->
+        key = Keyword.get(opts, :key)
+        iv_len = Keyword.get(opts, :iv_length)
+
+        unless is_binary(key) and byte_size(key) == 32 and iv_len == 12 do
+          raise "FIPS mode requires AES-256-GCM with a 32-byte key and 12-byte IV"
+        end
+
+      {label, {mod, _opts}} ->
+        raise "Cipher #{inspect(mod)} for #{inspect(label)} is not permitted under FIPS mode"
+    end)
+
+    :ok
   end
 
   @doc "Tag stamped on ciphertext written by the current (`:default`) cipher."

@@ -107,9 +107,11 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
       {"worker_tmp", :sandboxes, nil, :always, plain(&check_worker_tmp/0)},
       {"worker_memory", :sandboxes, nil, :always, plain(&check_worker_memory/0)},
       {"worker_repo_trust", :sandboxes, nil, :always, plain(&check_worker_repo_trust/0)},
+      {"forge_reach", :sandboxes, nil, :always, plain(&check_forge_reach/0)},
       {"spawn", :sandboxes, nil, :always, plain(fn -> check_spawn(opts[:spawn] || :auto) end)},
       {"worker_jail_unmask", :sandboxes, nil, :always, plain(&check_worker_jail_unmask/0)},
       {"bind_address", :security, nil, :always, plain(&check_bind_address/0)},
+      {"fips_mode", :security, nil, :always, plain(&check_fips_mode/0)},
       {"anonymous_api", :security, nil, :always, plain(&check_anonymous_api/0)},
       {"dashboard_auth", :security, nil, :always, plain(&check_dashboard_auth/0)},
       {"erlang_distribution", :security, nil, :always, plain(&Distribution.check/0)},
@@ -1662,6 +1664,52 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
 
       other ->
         unknown_result("worker repo trust", other)
+    end
+  end
+
+  # BND-11: configured self-hosted forge hosts reachable with the forge CA bundle.
+  defp check_forge_reach do
+    case Client.get("/api/server/forge_reach") do
+      {:ok, %{"ca_present" => false, "ca_bundle" => ca}} ->
+        %Result{
+          name: "forge reachability",
+          status: :fail,
+          detail: "WARDMAST_FORGE_CA_BUNDLE points at #{ca}, which is not a readable file",
+          hint: "Fix the path or mount the PEM bundle on the server host."
+        }
+
+      {:ok, %{"hosts" => []}} ->
+        %Result{
+          name: "forge reachability",
+          status: :ok,
+          detail: "no self-hosted forge configured"
+        }
+
+      {:ok, %{"hosts" => hosts} = body} ->
+        bad = Enum.reject(hosts, & &1["reachable"])
+        ca = body["ca_bundle"] || "system trust store"
+
+        if bad == [] do
+          %Result{
+            name: "forge reachability",
+            status: :ok,
+            detail: "#{length(hosts)} forge host(s) reachable (CA: #{ca})"
+          }
+        else
+          %Result{
+            name: "forge reachability",
+            status: :fail,
+            detail: Enum.map_join(bad, "; ", &"#{&1["url"]}: #{&1["detail"]}") <> " (CA: #{ca})",
+            hint:
+              "Check the host is routable from the server and that WARDMAST_FORGE_CA_BUNDLE (or the config ca_cacertfile) holds the issuing CA."
+          }
+        end
+
+      {:error, %Client.Error{kind: :http, status: status} = err} when status != 404 ->
+        server_error_result("forge reachability", err)
+
+      other ->
+        unknown_result("forge reachability", other)
     end
   end
 
@@ -3395,6 +3443,82 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
         unknown_result("bind address is loopback", other)
     end
   end
+
+  defp check_fips_mode do
+    case Client.get("/api/server/fips") do
+      {:ok, body} ->
+        fips_mode_result(body)
+
+      {:error, %Client.Error{kind: :http, status: status} = err} when status >= 500 ->
+        server_error_result("FIPS cryptography", err)
+
+      other ->
+        unknown_result("FIPS cryptography", other)
+    end
+  end
+
+  defp fips_mode_result(%{"fips_mode" => "enabled"} = body) do
+    provider = fips_field(body, "provider_version", "unknown")
+    cryptolib = fips_field(body, "cryptolib", "OpenSSL")
+
+    %Result{
+      name: "FIPS cryptography",
+      status: :ok,
+      detail: "crypto:info_fips() == enabled (OpenSSL FIPS provider #{provider}; #{cryptolib})",
+      meta: %{
+        fips_mode: "enabled",
+        provider_version: body["provider_version"],
+        cryptolib: body["cryptolib"]
+      },
+      blocks_readiness: false
+    }
+  end
+
+  defp fips_mode_result(%{"fips_mode" => mode, "env_requested" => true} = body) do
+    cryptolib = fips_field(body, "cryptolib", "OpenSSL")
+
+    %Result{
+      name: "FIPS cryptography",
+      status: :fail,
+      detail: "WARDMAST_FIPS=1 requested, but crypto:info_fips() == #{mode} (#{cryptolib})",
+      hint:
+        "Boot the wardmast-<ver>-fips release with OPENSSL_CONF / OPENSSL_MODULES configured, " <>
+          "or unset WARDMAST_FIPS.",
+      blocks_readiness: true
+    }
+  end
+
+  defp fips_mode_result(%{"fips_mode" => "not_enabled"} = body) do
+    provider = fips_field(body, "provider_version", "available")
+
+    %Result{
+      name: "FIPS cryptography",
+      status: :na,
+      detail:
+        "FIPS mode not enabled (build is FIPS-capable, provider #{provider}; " <>
+          "crypto:info_fips() == not_enabled; set WARDMAST_FIPS=1 to enable)",
+      blocks_readiness: false
+    }
+  end
+
+  defp fips_mode_result(%{"fips_mode" => "not_supported"} = body) do
+    cryptolib = fips_field(body, "cryptolib", "OpenSSL")
+
+    %Result{
+      name: "FIPS cryptography",
+      status: :na,
+      detail:
+        "FIPS mode not active (standard non-FIPS build; " <>
+          "crypto:info_fips() == not_supported; #{cryptolib})",
+      blocks_readiness: false
+    }
+  end
+
+  defp fips_mode_result(other) do
+    unknown_result("FIPS cryptography", {:ok, other})
+  end
+
+  defp fips_field(body, key, default), do: body[key] || default
 
   # bd-asawcq: loopback is not an identity — every worker runs on this host as
   # the operator's own user — so `/api` must refuse a caller with no token, on

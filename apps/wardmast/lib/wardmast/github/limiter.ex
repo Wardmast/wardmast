@@ -293,6 +293,19 @@ defmodule Wardmast.GitHub.Limiter do
     gate(token, fun, server)
   end
 
+  @doc """
+  Record the API base URL `token` talks to (a GHE `.../api/v3`), so the limiter's
+  own `GET /user` resolver and `/rate_limit` poll target that host instead of
+  public api.github.com. A cast, ordered before this process's next call.
+  """
+  @spec put_base_url(String.t(), String.t() | nil, GenServer.server()) :: :ok
+  def put_base_url(token, base, server \\ default_server())
+
+  def put_base_url(token, base, server) when is_binary(token) and is_binary(base),
+    do: GenServer.cast(server, {:base_url, token, String.trim_trailing(base, "/")})
+
+  def put_base_url(_token, _base, _server), do: :ok
+
   @doc "Pin `token` to `pool_id` (a cast, so it is ordered before this process's next call)."
   @spec pin_pool(String.t(), pool_id(), GenServer.server()) :: :ok
   def pin_pool(token, pool_id, server \\ default_server()) when is_binary(token) do
@@ -417,12 +430,13 @@ defmodule Wardmast.GitHub.Limiter do
       clock_fun: Keyword.get(opts, :clock_fun, &DateTime.utc_now/0),
       # Resolves a token to `{:ok, account_login} | :error`. Injectable so the
       # pool-sharing logic is testable without live `GET /user` traffic.
-      resolver_fun: Keyword.get(opts, :resolver_fun, &get_user_login/1),
+      resolver_fun: Keyword.get(opts, :resolver_fun, &get_user_login/2),
       probe?: probe?,
       poll_interval_ms: Keyword.get(opts, :poll_interval_ms, @default_poll_interval_ms),
       report_interval_ms: Keyword.get(opts, :report_interval_ms, @default_report_interval_ms),
       pools: %{},
       token_pools: %{},
+      bases: %{},
       resolving: MapSet.new()
     }
 
@@ -467,6 +481,10 @@ defmodule Wardmast.GitHub.Limiter do
       |> remember_token(token)
 
     {:noreply, put_pool(state, pool_id, pool)}
+  end
+
+  def handle_cast({:base_url, token, base}, state) do
+    {:noreply, Map.update!(state, :bases, &Map.put(&1, :erlang.phash2(token), base))}
   end
 
   def handle_cast({:pin_pool, token, pool_id}, state) do
@@ -521,7 +539,7 @@ defmodule Wardmast.GitHub.Limiter do
   @impl true
   def handle_info(:poll, state) do
     for {_pool_id, pool} <- state.pools, is_binary(pool.token) do
-      poll_rate_limit(pool.token, self())
+      poll_rate_limit(pool.token, base_for(state, pool.token), self())
     end
 
     Process.send_after(self(), :poll, state.poll_interval_ms)
@@ -665,21 +683,28 @@ defmodule Wardmast.GitHub.Limiter do
     else
       server = self()
       resolver = state.resolver_fun
-      Task.start(fn -> resolve_owner(key, token, resolver, server) end)
+      base = base_for(state, token)
+      Task.start(fn -> resolve_owner(key, token, base, resolver, server) end)
       Map.update!(state, :resolving, &MapSet.put(&1, key))
     end
   end
 
-  defp resolve_owner(key, token, resolver, server) do
-    case resolver.(token) do
+  defp base_for(state, token),
+    do: Map.get(state.bases, :erlang.phash2(token), default_base())
+
+  defp default_base,
+    do: Application.get_env(:wardmast, :github_base_url, "https://api.github.com")
+
+  defp resolve_owner(key, token, base, resolver, server) do
+    result = if is_function(resolver, 2), do: resolver.(token, base), else: resolver.(token)
+
+    case result do
       {:ok, login} -> GenServer.cast(server, {:resolved, key, {:account, login}, token})
       _ -> GenServer.cast(server, {:resolve_failed, key})
     end
   end
 
-  defp get_user_login(token) do
-    base = Application.get_env(:wardmast, :github_base_url, "https://api.github.com")
-
+  defp get_user_login(token, base) do
     opts =
       [
         method: :get,
@@ -688,6 +713,7 @@ defmodule Wardmast.GitHub.Limiter do
         receive_timeout: 15_000,
         retry: false
       ]
+      |> Keyword.merge(Wardmast.Forge.Trust.req_options())
       |> Keyword.merge(stub_opts())
 
     case Req.request(opts) do
@@ -703,10 +729,8 @@ defmodule Wardmast.GitHub.Limiter do
 
   # ---- Exempt /rate_limit poll --------------------------------------------
 
-  defp poll_rate_limit(token, server) do
+  defp poll_rate_limit(token, base, server) do
     Task.start(fn ->
-      base = Application.get_env(:wardmast, :github_base_url, "https://api.github.com")
-
       opts =
         [
           method: :get,
@@ -715,6 +739,7 @@ defmodule Wardmast.GitHub.Limiter do
           receive_timeout: 15_000,
           retry: false
         ]
+        |> Keyword.merge(Wardmast.Forge.Trust.req_options())
         |> Keyword.merge(stub_opts())
 
       case Req.request(opts) do

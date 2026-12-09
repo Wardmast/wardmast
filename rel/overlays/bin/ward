@@ -39,6 +39,19 @@ fi
 
 PATH="$ERTS/bin:$PATH"
 export PATH
+case "${WARDMAST_FIPS:-}" in
+  1|true|TRUE|True)
+    if [ -f "$ROOT/openssl/openssl.cnf" ] && [ -f "$ROOT/openssl/ossl-modules/fips.so" ]; then
+      OPENSSL_CONF="$ROOT/openssl/openssl.cnf"
+      OPENSSL_MODULES="$ROOT/openssl/ossl-modules"
+      export OPENSSL_CONF OPENSSL_MODULES
+      ERL_FLAGS="${ERL_FLAGS:+$ERL_FLAGS }-crypto fips_mode true "
+    else
+      echo "error: WARDMAST_FIPS=${WARDMAST_FIPS} requested, but this release does not bundle the OpenSSL FIPS provider ($ROOT/openssl/openssl.cnf missing)." >&2
+      exit 1
+    fi
+    ;;
+esac
 ERL_FLAGS="${ERL_FLAGS:+$ERL_FLAGS }-boot_var RELEASE_LIB $ROOT/lib"
 export ERL_FLAGS
 exec "$ERTS/bin/escript" "$ESCRIPT" "$@"

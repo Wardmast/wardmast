@@ -119,6 +119,7 @@ defmodule Wardmast.Tasks.Workspace do
 
       argument :secrets, :map do
         allow_nil? true
+        sensitive? true
 
         description """
         Write-only map of secret key → token string, merge-patched into the
@@ -130,6 +131,7 @@ defmodule Wardmast.Tasks.Workspace do
 
       argument :worker_env, :map do
         allow_nil? true
+        sensitive? true
 
         description """
         Write-only merge-patch of user-defined worker env vars, keyed by env var
@@ -161,6 +163,7 @@ defmodule Wardmast.Tasks.Workspace do
 
       argument :secrets, :map do
         allow_nil? true
+        sensitive? true
 
         description """
         Write-only map of secret key → token string, merge-patched into the
@@ -171,6 +174,7 @@ defmodule Wardmast.Tasks.Workspace do
 
       argument :worker_env, :map do
         allow_nil? true
+        sensitive? true
 
         description """
         Write-only merge-patch of user-defined worker env vars (see the
@@ -286,6 +290,7 @@ defmodule Wardmast.Tasks.Workspace do
     # set through the create/update `secrets` argument, never serialised.
     attribute :secrets, :map do
       public? false
+      sensitive? true
       allow_nil? true
       default %{}
 
@@ -302,6 +307,7 @@ defmodule Wardmast.Tasks.Workspace do
     # encrypted regardless.
     attribute :worker_env, :map do
       public? false
+      sensitive? true
       allow_nil? true
       default %{}
 

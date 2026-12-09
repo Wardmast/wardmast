@@ -11,6 +11,11 @@ defmodule Wardmast.Skills.Seeds do
     * `verification-before-completion` — `:always_on`
     * `systematic-debugging`          — `:situational` (advertised, not forced)
 
+  `seed!/0` also registers the six bundled **coordinator** skills
+  (`Wardmast.Sessions.CoordinatorSkills`, `priv/coordinator_skills/*.md`) with
+  the same insert-if-absent rule. They are not wired into any workspace's
+  worker skill config — they are for coordinator sessions only.
+
   ## Idempotency
 
   `seed!/0` is insert-if-absent **by name**. A skill that already exists (for
@@ -43,6 +48,7 @@ defmodule Wardmast.Skills.Seeds do
   require Ash.Query
   require Logger
 
+  alias Wardmast.Sessions.CoordinatorSkills
   alias Wardmast.Skills
   alias Wardmast.Tasks.Workspace
 
@@ -86,18 +92,36 @@ defmodule Wardmast.Skills.Seeds do
   """
   @spec seed!() :: :ok
   def seed! do
-    Enum.each(@seed_skills, &seed_skill/1)
+    Enum.each(@seed_skills, &seed_skill(&1, "seed_skills"))
+    Enum.each(coordinator_skills(), &seed_skill(&1, "coordinator_skills"))
     seed_default_workspace_config()
     :ok
   end
 
-  defp seed_skill(%{name: name} = attrs) do
+  # The bundled coordinator skills (HC T6, bd-2dzzn9) are registered alongside
+  # the worker seeds but deliberately NOT named in `seed_names/0`: that list is
+  # what gets wired into the default workspace's worker skill config, and a
+  # coordinator runbook is no business of a dispatched worker. Provisioning
+  # (`Wardmast.Sessions.CoordinatorSkills`) selects them by name instead.
+  defp coordinator_skills do
+    for name <- CoordinatorSkills.names() do
+      %{
+        name: name,
+        file: name <> ".md",
+        description: CoordinatorSkills.description(name),
+        activation_mode: :situational,
+        code_only: false
+      }
+    end
+  end
+
+  defp seed_skill(%{name: name} = attrs, dir) do
     case Skills.get_skill_by_name(name) do
       {:ok, _existing} ->
         Logger.info("Wardmast.Skills.Seeds: skill #{inspect(name)} already exists — skipping")
 
       {:error, :not_found} ->
-        body = File.read!(body_path(attrs.file))
+        body = File.read!(body_path(dir, attrs.file))
 
         case Skills.create_skill(%{
                name: name,
@@ -117,8 +141,8 @@ defmodule Wardmast.Skills.Seeds do
     end
   end
 
-  defp body_path(file) do
-    Path.join([Application.app_dir(:wardmast, "priv"), "seed_skills", file])
+  defp body_path(dir, file) do
+    Path.join([Application.app_dir(:wardmast, "priv"), dir, file])
   end
 
   defp seed_default_workspace_config do
