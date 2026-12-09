@@ -253,6 +253,9 @@ defmodule WardmastWeb.Api.ServerController do
 
   def worker_trust(conn, _params), do: json(conn, Wardmast.Doctor.WorkerTrust.report())
 
+  # BND-11: is each configured self-hosted forge reachable with the forge CA bundle?
+  def forge_reach(conn, _params), do: json(conn, Wardmast.Doctor.ForgeReach.report())
+
   def tmux(conn, _params), do: json(conn, LoginRunner.tmux_diagnosis())
 
   # bd-7pnat1: which providers / sandbox backends this install uses, so

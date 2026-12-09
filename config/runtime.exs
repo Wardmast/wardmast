@@ -54,6 +54,12 @@ agent? =
 # home being `Wardmast.Env.data_home/0`: the one resolver the server and `arb` share.
 # Until T7 (DB-copy cutover) completes, set DATABASE_PATH to point at the
 # live database so the server never boots against an empty file.
+# BND-11: PEM CA bundle for a self-hosted forge (GitHub Enterprise / self-managed
+# GitLab); see `Wardmast.Forge.Trust`.
+if ca = System.get_env("WARDMAST_FORGE_CA_BUNDLE") do
+  config :wardmast, forge_ca_bundle: ca
+end
+
 if config_env() != :test and not agent? do
   database_path =
     System.get_env("DATABASE_PATH") ||

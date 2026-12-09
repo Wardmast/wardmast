@@ -370,7 +370,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
          cli_set: set.set8,
          harness_version: cli_version(set, provider),
          podman: Keyword.get(opts, :podman),
-         mounts: with_research_mount(mounts, research_dir),
+         mounts: with_forge_ca_mount(with_research_mount(mounts, research_dir)),
          home: home,
          config_dir: config_dir,
          writable_paths: Enum.uniq([tmp_dir | Map.get(policy.sandbox, :writable_paths, [])]),
@@ -378,7 +378,8 @@ defmodule Wardmast.Worker.ContainerSpawn do
          prompt_paths: prompt_paths(Keyword.get(opts, :argv)),
          network: network,
          env:
-           container_env(spec, Keyword.get(opts, :git_material)) ++
+           Wardmast.Forge.Trust.worker_env() ++
+             container_env(spec, Keyword.get(opts, :git_material)) ++
              GitCredential.container_env(Keyword.get(opts, :git_material)) ++
              if(services, do: services.env, else: []) ++
              research_env(research_dir) ++ agy_env(agy_key),
@@ -408,6 +409,15 @@ defmodule Wardmast.Worker.ContainerSpawn do
 
       _ ->
         {:ok, nil}
+    end
+  end
+
+  # BND-11: the forge CA bundle, read-only at the same path, so the env of
+  # `Wardmast.Forge.Trust.worker_env/0` resolves inside the container.
+  defp with_forge_ca_mount(mounts) do
+    case Wardmast.Forge.Trust.readonly_paths() do
+      [] -> mounts
+      paths -> Keyword.update(mounts, :readonly_paths, paths, &Enum.uniq(&1 ++ paths))
     end
   end
 

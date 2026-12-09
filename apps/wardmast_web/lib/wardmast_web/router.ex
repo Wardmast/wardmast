@@ -460,6 +460,7 @@ defmodule WardmastWeb.Router do
     get("/server/podman_sandbox", ServerController, :podman_sandbox)
     get("/server/worker_memory", ServerController, :worker_memory)
     get("/server/worker_trust", ServerController, :worker_trust)
+    get("/server/forge_reach", ServerController, :forge_reach)
     get("/server/dashboard_auth", ServerController, :dashboard_auth)
 
     # Dashboard login (bd-3gycsz): backs `arb dashboard login`.

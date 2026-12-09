@@ -184,6 +184,18 @@ defmodule Wardmast.Mergers.Github.Config do
     end
   end
 
+  "The web root of the active forge (Enterprise host when `base_url` is set; github.com only for the public API)."
+  @spec active_web_base() :: String.t()
+  def active_web_base do
+    raw =
+      Process.get(@pdict_key) || Application.get_env(:wardmast, :github_merger_default_config) ||
+        %{}
+
+    Wardmast.Forge.Trust.web_base(%{
+      base_url: stringy(Map.get(raw, "base_url")) || @default_base_url
+    })
+  end
+
   # ---- Internals ----------------------------------------------------------
 
   defp optional_string(map, key) do

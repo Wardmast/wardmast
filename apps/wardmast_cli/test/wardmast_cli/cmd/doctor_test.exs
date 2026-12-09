@@ -209,6 +209,7 @@ defmodule WardmastCli.Cmd.DoctorTest do
     "/api/server/private_clone_records",
     "/api/server/provider_accounts",
     "/api/server/tmux",
+    "/api/server/forge_reach",
     "/api/server/worker_jail_unmask",
     "/api/server/worker_memory",
     "/api/server/worker_trust",

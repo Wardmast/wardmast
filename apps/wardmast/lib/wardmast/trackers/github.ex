@@ -150,8 +150,8 @@ defmodule Wardmast.Trackers.GitHub do
   @impl true
   def link_for(ref) when is_binary(ref) do
     case Config.active_repo_slug() do
-      slug when is_binary(slug) -> "https://github.com/#{slug}/issues/#{ref}"
-      nil -> "https://github.com/owner/repo/issues/#{ref}"
+      slug when is_binary(slug) -> "#{Config.active_web_base()}/#{slug}/issues/#{ref}"
+      nil -> "#{Config.active_web_base()}/owner/repo/issues/#{ref}"
     end
   end
 

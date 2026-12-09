@@ -1019,6 +1019,13 @@ defmodule Wardmast.Worker.GitCredential do
     Keyword.get_lazy(opts, :req_options, fn ->
       Application.get_env(:wardmast, :git_credential_req_options, [])
     end)
+    |> then(fn req ->
+      # BND-11: the installation forge CA bundle, unless the caller named its own.
+      case Wardmast.Forge.Trust.connect_options() do
+        [] -> req
+        co -> Keyword.put_new(req, :connect_options, co)
+      end
+    end)
   end
 
   # ---- revoking ----------------------------------------------------------------------

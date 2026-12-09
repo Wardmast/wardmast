@@ -7,7 +7,8 @@ defmodule Wardmast.GitHub do
   ## Design
 
     * Every public function returns `{:ok, value}` or
-      `{:error, %Wardmast.GitHub.Error{}}`. The `Error.kind` is a small enum
+            |> Keyword.merge(trust_opts())
+  `{:error, %Wardmast.GitHub.Error{}}`. The `Error.kind` is a small enum
       mapped from HTTP status (see `t:Wardmast.GitHub.Error.kind/0`).
 
     * The auth token is read from `GITHUB_TOKEN` by default; callers can
@@ -339,6 +340,7 @@ defmodule Wardmast.GitHub do
         receive_timeout: 15_000,
         retry: false
       ]
+      |> Keyword.merge(trust_opts())
       |> Keyword.merge(stub_opts(opts))
 
     case Limiter.gate(token, fn -> Req.request(full_opts) end) do
@@ -430,6 +432,13 @@ defmodule Wardmast.GitHub do
         raise ArgumentError,
               "Wardmast.GitHub: no token supplied (set GITHUB_TOKEN or GITHUB_TOKEN_REF " <>
                 "or pass opts[:token])"
+    end
+  end
+
+  defp trust_opts do
+    case Wardmast.Forge.Trust.connect_options() do
+      [] -> []
+      co -> [connect_options: co]
     end
   end
 

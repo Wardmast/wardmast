@@ -107,6 +107,7 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
       {"worker_tmp", :sandboxes, nil, :always, plain(&check_worker_tmp/0)},
       {"worker_memory", :sandboxes, nil, :always, plain(&check_worker_memory/0)},
       {"worker_repo_trust", :sandboxes, nil, :always, plain(&check_worker_repo_trust/0)},
+      {"forge_reach", :sandboxes, nil, :always, plain(&check_forge_reach/0)},
       {"spawn", :sandboxes, nil, :always, plain(fn -> check_spawn(opts[:spawn] || :auto) end)},
       {"worker_jail_unmask", :sandboxes, nil, :always, plain(&check_worker_jail_unmask/0)},
       {"bind_address", :security, nil, :always, plain(&check_bind_address/0)},
@@ -1662,6 +1663,52 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
 
       other ->
         unknown_result("worker repo trust", other)
+    end
+  end
+
+  # BND-11: configured self-hosted forge hosts reachable with the forge CA bundle.
+  defp check_forge_reach do
+    case Client.get("/api/server/forge_reach") do
+      {:ok, %{"ca_present" => false, "ca_bundle" => ca}} ->
+        %Result{
+          name: "forge reachability",
+          status: :fail,
+          detail: "WARDMAST_FORGE_CA_BUNDLE points at #{ca}, which is not a readable file",
+          hint: "Fix the path or mount the PEM bundle on the server host."
+        }
+
+      {:ok, %{"hosts" => []}} ->
+        %Result{
+          name: "forge reachability",
+          status: :ok,
+          detail: "no self-hosted forge configured"
+        }
+
+      {:ok, %{"hosts" => hosts} = body} ->
+        bad = Enum.reject(hosts, & &1["reachable"])
+        ca = body["ca_bundle"] || "system trust store"
+
+        if bad == [] do
+          %Result{
+            name: "forge reachability",
+            status: :ok,
+            detail: "#{length(hosts)} forge host(s) reachable (CA: #{ca})"
+          }
+        else
+          %Result{
+            name: "forge reachability",
+            status: :fail,
+            detail: Enum.map_join(bad, "; ", &"#{&1["url"]}: #{&1["detail"]}") <> " (CA: #{ca})",
+            hint:
+              "Check the host is routable from the server and that WARDMAST_FORGE_CA_BUNDLE (or the config ca_cacertfile) holds the issuing CA."
+          }
+        end
+
+      {:error, %Client.Error{kind: :http, status: status} = err} when status != 404 ->
+        server_error_result("forge reachability", err)
+
+      other ->
+        unknown_result("forge reachability", other)
     end
   end
 

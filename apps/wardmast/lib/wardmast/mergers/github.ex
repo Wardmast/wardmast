@@ -1443,13 +1443,7 @@ defmodule Wardmast.Mergers.Github do
 
   # The web host serving `blob/<sha>/…`: github.com for the public API host,
   # otherwise the Enterprise Server root with its `/api/v3` suffix removed.
-  defp web_base(%{base_url: url}) do
-    if url |> URI.parse() |> Map.get(:host) == "api.github.com" do
-      "https://github.com"
-    else
-      url |> String.trim_trailing("/") |> String.replace_suffix("/api/v3", "")
-    end
-  end
+  defp web_base(cfg), do: Wardmast.Forge.Trust.web_base(cfg)
 
   @impl true
   def add_comment(mr_ref, body) when is_binary(mr_ref) and is_binary(body) do
@@ -1622,12 +1616,12 @@ defmodule Wardmast.Mergers.Github do
     else
       case parse_mr_ref(mr_ref) do
         {:embedded, owner, repo, number} ->
-          "https://github.com/#{owner}/#{repo}/pull/#{number}"
+          "#{Config.active_web_base()}/#{owner}/#{repo}/pull/#{number}"
 
         {:bare, number} ->
           case Config.active_repo_slug() do
-            slug when is_binary(slug) -> "https://github.com/#{slug}/pull/#{number}"
-            nil -> "https://github.com/owner/repo/pull/#{number}"
+            slug when is_binary(slug) -> "#{Config.active_web_base()}/#{slug}/pull/#{number}"
+            nil -> "#{Config.active_web_base()}/owner/repo/pull/#{number}"
           end
 
         :invalid ->

@@ -78,6 +78,7 @@ defmodule Wardmast.Providers.Github do
       errors: error_spec(error_module),
       stub: {:github_http_stub, Keyword.fetch!(opts, :stub_name)},
       gate: gate_fun(cfg),
+      connect_options: Wardmast.Forge.Trust.connect_options(),
       retry: retry_opts(Keyword.get(opts, :retry))
     )
   end
