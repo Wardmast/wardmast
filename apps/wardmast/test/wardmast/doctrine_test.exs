@@ -15,29 +15,8 @@ defmodule Wardmast.DoctrineTest do
 
   @priv_dir Path.expand("../../priv/doctrine", __DIR__)
 
-  # Lowercased; matched case-insensitively against the *rendered* output and
-  # against the raw template source.
-  @denylist [
-    # installation / workspace / host names
-    "mesaana",
-    "admiral",
-    "vstim",
-    "emricare",
-    "tonic",
-    "oryx",
-    # personal names and handles
-    "ryan",
-    "born",
-    # persona text the operator never wants in generated docs
-    "darth",
-    "sith",
-    # host-specific paths — the doctrine must not assume a home directory
-    "/home/",
-    "/users/",
-    "~/dev/",
-    "localhost",
-    "127.0.0.1"
-  ]
+  # Shared with the bundled-skills test: `Wardmast.Test.LeakDenylist`.
+  @denylist Wardmast.Test.LeakDenylist.all()
 
   defp assign_matrix do
     for can_dispatch <- [true, false],
