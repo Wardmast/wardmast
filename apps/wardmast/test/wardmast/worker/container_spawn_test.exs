@@ -458,7 +458,11 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
       assert {:ok, request} = ContainerSpawn.prepare_remote(plan_opts(ctx, node: pull_node()))
 
       assert {:ok, spec} =
-               ContainerSpawn.remote_spec(request, port_args(ctx, request), "run-ca")
+               ContainerSpawn.remote_spec(
+                 request,
+                 port_args(ctx, request, Wardmast.Forge.Trust.worker_env()),
+                 "run-ca"
+               )
 
       sent = wire(spec)
       cfg = Enum.find(sent["mounts"], &(&1["kind"] == "config_dir"))
