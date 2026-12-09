@@ -34,6 +34,23 @@ defmodule WardmastWeb.Api.ServerControllerTest do
     assert resp["loopback"] == false
   end
 
+  test "GET /api/server/db_encryption reports SC-28 posture without ever returning a key", %{
+    conn: conn
+  } do
+    System.put_env("WARDMAST_DB_KEY_REF", "file:/nonexistent/dbkey")
+    on_exit(fn -> System.delete_env("WARDMAST_DB_KEY_REF") end)
+
+    resp = conn |> get("/api/server/db_encryption") |> json_response(200)
+
+    assert resp["mode"] in ["sqlcipher", "volume", "none"]
+    assert is_boolean(resp["encrypted_at_rest"])
+    assert is_boolean(resp["cipher_available"])
+    assert resp["key_configured"] == true
+    assert resp["key_source"] == "ref"
+    assert resp["file"] in ["missing", "empty", "plaintext", "encrypted"]
+    refute Jason.encode!(resp) =~ "nonexistent"
+  end
+
   test "GET /api/server/fips reports the server's crypto FIPS mode and provider metadata", %{
     conn: conn
   } do

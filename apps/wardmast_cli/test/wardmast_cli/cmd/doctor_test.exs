@@ -200,6 +200,7 @@ defmodule WardmastCli.Cmd.DoctorTest do
     "/api/server/claude_credentials",
     "/api/server/cli_versions",
     "/api/server/dashboard_auth",
+    "/api/server/db_encryption",
     "/api/server/egress_jail",
     "/api/server/fips",
     "/api/server/grok_auth",
