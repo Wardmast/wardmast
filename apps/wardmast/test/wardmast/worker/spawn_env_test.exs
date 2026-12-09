@@ -63,7 +63,13 @@ defmodule Wardmast.Worker.SpawnEnvTest do
       env = "codex" |> then(&SpawnEnv.port_env([], &1)) |> child_env()
 
       refute Enum.any?(Map.keys(env), &String.starts_with?(&1, "ARBITER_"))
-      refute Enum.any?(Map.keys(env), &String.starts_with?(&1, "WARDMAST_"))
+      # WARDMAST_HOST / WARDMAST_WORKSPACE are deliberately allowlisted (the worker's
+      # own coordinator address) and are present when this suite runs inside a worker.
+      refute Enum.any?(
+               Map.keys(env) -- ~w(WARDMAST_HOST WARDMAST_WORKSPACE),
+               &String.starts_with?(&1, "WARDMAST_")
+             )
+
       refute Enum.any?(Map.keys(env), &String.starts_with?(&1, "RELEASE_"))
     end
 
