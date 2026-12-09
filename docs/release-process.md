@@ -39,10 +39,10 @@ its `.sigstore.json`, then:
     cosign verify-blob \
       --bundle arbiter-<tag>-linux.tar.gz.sigstore.json \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-      --certificate-identity-regexp '^https://github\.com/<owner>/<repo>/\.github/workflows/release\.yml@refs/.+$' \
+      --certificate-identity-regexp '^https://github\.com/<owner>/<repo>/\.github/workflows/release\.yml@refs/(tags/v.+|heads/main)$' \
       arbiter-<tag>-linux.tar.gz
 
-The same command verifies `ward`, the `.sha256` files and the SBOM; swap the
+The same command verifies `ward`, `arb`, the `.sha256` files, the migration manifest, the SBOM and the darwin tarball and its `.sha256`; swap the
 bundle and file names. Verify the SLSA provenance with:
 
     gh attestation verify arbiter-<tag>-linux.tar.gz --repo <owner>/<repo>
@@ -60,7 +60,7 @@ runs the `cosign verify-blob` command above, pinned to the release workflow of
 the repo the release came from. It refuses (exit non-zero, nothing unpacked or
 swapped) if `cosign` is not on `PATH`, the release has no bundle, or the
 signature does not verify. It applies to the GitHub-release source only
-(not `--local` or `--app-update`, which has its own signed manifest).
+(combining it with `--local` or `--app-update` is refused, not ignored).
 
 ## Manual fallback
 

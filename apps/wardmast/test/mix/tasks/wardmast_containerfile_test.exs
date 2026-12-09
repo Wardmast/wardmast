@@ -96,14 +96,14 @@ defmodule Mix.Tasks.Wardmast.ContainerfileTest do
     end
 
     # The image/chart signing in `publish-oci` is opt-in (SIGN). The `build` job's
-    # keyless signing of the release tarball/CLI/SBOM (BND-9) is deliberately
+    # and macOS jobs' keyless signing of the release assets (BND-9) is deliberately
     # unconditional, so it is excluded here and pinned by the next test.
     test "image cosign is only ever run behind the SIGN flag" do
       {:ok, workflow} = YamlElixir.read_from_string(@workflow)
 
       signing =
         for {job, %{"steps" => steps}} <- workflow["jobs"],
-            job != "build",
+            job not in ["build", "build-macos", "build-macos-intel"],
             step <- steps,
             String.contains?("#{step["run"]} #{step["uses"]}", ["cosign sign", "cosign-installer"]),
             do: step
@@ -122,6 +122,21 @@ defmodule Mix.Tasks.Wardmast.ContainerfileTest do
 
       assert runs != []
       assert Enum.all?(runs, &String.contains?(&1, "cosign sign-blob"))
+    end
+
+    test "darwin tarballs are signed keyless with sign-blob and published with their bundles" do
+      {:ok, workflow} = YamlElixir.read_from_string(@workflow)
+
+      for job <- ["build-macos", "build-macos-intel"] do
+        steps = workflow["jobs"][job]["steps"]
+        runs = for s <- steps, String.contains?(s["run"] || "", "cosign sign"), do: s["run"]
+        assert runs != [], job
+        assert Enum.all?(runs, &String.contains?(&1, "cosign sign-blob"))
+        assert workflow["jobs"][job]["permissions"]["id-token"] == "write"
+
+        publish = Enum.find(steps, &(&1["name"] == "Publish to GitHub Release"))
+        assert publish["with"]["files"] =~ ".sigstore.json"
+      end
     end
   end
 end

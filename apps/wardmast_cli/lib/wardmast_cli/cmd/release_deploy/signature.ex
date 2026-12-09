@@ -25,7 +25,8 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Signature do
   @spec identity_regexp(String.t()) :: String.t()
   def identity_regexp(repo) do
     "^https://github\\.com/" <>
-      String.replace(repo, ".", "\\.") <> "/\\.github/workflows/release\\.yml@refs/.+$"
+      String.replace(repo, ".", "\\.") <>
+      "/\\.github/workflows/release\\.yml@refs/(tags/v.+|heads/main)$"
   end
 
   @doc "Verify `bytes` against `bundle`; dies (refusing the deploy) unless it verifies."

@@ -257,6 +257,13 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
       Output.die("--app-update and --local are mutually exclusive")
     end
 
+    if opts[:verify_signature] && (opts[:local] || opts[:app_update]) do
+      Output.die(
+        "--verify-signature applies only to the GitHub release source",
+        "Drop --local/--app-update, or verify the artifact yourself (docs/release-process.md)."
+      )
+    end
+
     if opts[:local] && opts[:version] do
       Output.die(
         "--version and --local are mutually exclusive",

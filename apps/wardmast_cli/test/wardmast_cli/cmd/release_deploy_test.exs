@@ -319,6 +319,18 @@ defmodule WardmastCli.Cmd.ReleaseDeployTest do
       ])
     end
 
+    test "is refused with --local and --app-update instead of silently ignored" do
+      stub_cmds()
+
+      for extra <- [["--local", "/some/path"], ["--app-update"]] do
+        {_out, err, code} =
+          capture(fn -> ReleaseDeploy.run(["--verify-signature" | extra]) end)
+
+        assert code == 1
+        assert err =~ "--verify-signature applies only to the GitHub release source"
+      end
+    end
+
     test "refuses an artifact whose signature does not verify; nothing is swapped",
          %{home: home} do
       tarball = release_tarball(@vsn)
