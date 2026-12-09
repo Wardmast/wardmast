@@ -88,7 +88,7 @@ defmodule Wardmast.Skills.SeedsTest do
       assert :ok = Seeds.seed!()
 
       assert Skills.list_skills() |> Enum.map(& &1.name) |> Enum.sort() ==
-               Enum.sort(Seeds.seed_names())
+               Enum.sort(Seeds.seed_names() ++ Wardmast.Sessions.CoordinatorSkills.names())
     end
   end
 end
