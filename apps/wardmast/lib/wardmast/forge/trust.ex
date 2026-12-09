@@ -113,6 +113,32 @@ defmodule Wardmast.Forge.Trust do
     end
   end
 
+  @doc """
+  The bundles a remote/cluster node needs, which cannot see this host's paths:
+  `files` (config_dir-relative name => PEM text) and `paths` (primary path =>
+  in-container path under `dir`) so the worker env can be rewritten to match.
+  """
+  @spec remote_bundle(String.t()) :: %{files: map(), paths: map()}
+  def remote_bundle(dir) when is_binary(dir) do
+    [{ca_bundle(), "forge-ca-configured.pem"}, {effective_bundle(), "forge-ca-bundle.pem"}]
+    |> Enum.reduce(%{files: %{}, paths: %{}}, fn
+      {nil, _}, acc ->
+        acc
+
+      {path, name}, acc ->
+        case File.read(path) do
+          {:ok, pem} ->
+            %{
+              files: Map.put(acc.files, name, pem),
+              paths: Map.put(acc.paths, path, Path.join(dir, name))
+            }
+
+          _ ->
+            acc
+        end
+    end)
+  end
+
   @doc "`connect_options/0` as top-level Req options."
   @spec req_options() :: keyword()
   def req_options do

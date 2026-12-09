@@ -304,6 +304,16 @@ defmodule Wardmast.Worker.GitCredential do
 
   defp parse_entry(entry) do
     gitlab? = entry["kind"] in ["gitlab_project_token", "gitlab_bot_token"]
+    host = entry["host"] || if(gitlab?, do: "gitlab.com", else: "github.com")
+
+    # A self-hosted GitHub (GHE) host with no explicit api_url must target its own
+    # REST API (`https://<host>/api/v3`), never public api.github.com.
+    api_url =
+      case entry["api_url"] do
+        url when is_binary(url) and url != "" -> url
+        _ when not gitlab? and host not in ["github.com", "", nil] -> "https://#{host}/api/v3"
+        other -> other
+      end
 
     %{
       kind: String.to_existing_atom(entry["kind"]),
@@ -313,10 +323,10 @@ defmodule Wardmast.Worker.GitCredential do
       parent_token_secret: entry["parent_token_secret"],
       app_id: stringify_id(entry["app_id"]),
       installation_id: stringify_id(entry["installation_id"]),
-      host: entry["host"] || if(gitlab?, do: "gitlab.com", else: "github.com"),
+      host: host,
       username: entry["username"] || if(gitlab?, do: "oauth2", else: "x-access-token"),
       remote: entry["remote"],
-      api_url: entry["api_url"],
+      api_url: api_url,
       ca_cacertfile: entry["ca_cacertfile"],
       expires_in_days: entry["expires_in_days"] || @gitlab_default_days,
       secret: entry["secret"],

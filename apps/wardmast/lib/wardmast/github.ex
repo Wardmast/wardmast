@@ -322,6 +322,7 @@ defmodule Wardmast.GitHub do
     # Gate through the shared priority-aware budget (bd-3p5vqc): a background
     # call may be withheld here (returning a %Limiter.Paused{} error) so it can
     # never starve foreground work; the ambient priority is process-scoped.
+    Limiter.put_base_url(token, base)
     Limiter.gate(token, fn -> Req.request(full_opts) end)
   end
 
@@ -341,6 +342,8 @@ defmodule Wardmast.GitHub do
       ]
       |> Keyword.merge(trust_opts())
       |> Keyword.merge(stub_opts(opts))
+
+    Limiter.put_base_url(token, base)
 
     case Limiter.gate(token, fn -> Req.request(full_opts) end) do
       {:ok, %Req.Response{status: status, body: body, headers: headers}}

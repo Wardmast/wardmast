@@ -93,4 +93,18 @@ defmodule Wardmast.Forge.TrustTest do
     assert Trust.web_base(cfg) == "https://ghe.corp"
     assert Trust.web_base(%{base_url: "https://api.github.com"}) == "https://github.com"
   end
+
+  test "remote_bundle ships both PEMs and maps primary paths into the config dir", %{ca: ca} do
+    Application.put_env(:wardmast, :forge_ca_bundle, ca)
+    eff = Trust.effective_bundle()
+
+    assert %{files: files, paths: paths} = Trust.remote_bundle("/cfg")
+    assert files["forge-ca-configured.pem"] == @pem
+    assert is_binary(files["forge-ca-bundle.pem"])
+    assert paths[ca] == "/cfg/forge-ca-configured.pem"
+    assert paths[eff] == "/cfg/forge-ca-bundle.pem"
+
+    Application.delete_env(:wardmast, :forge_ca_bundle)
+    assert Trust.remote_bundle("/cfg") == %{files: %{}, paths: %{}}
+  end
 end

@@ -1904,7 +1904,9 @@ defmodule Wardmast.Worker.ContainerSpawn do
                    "kind" => "config_dir",
                    "path" => request.config_dir,
                    "files" =>
-                     Map.new(request.config_files, fn {k, v} -> {k, Base.encode64(v)} end)
+                     request.config_files
+                     |> Map.merge(Wardmast.Forge.Trust.remote_bundle(request.config_dir).files)
+                     |> Map.new(fn {k, v} -> {k, Base.encode64(v)} end)
                  },
                  request
                ),
@@ -2319,6 +2321,14 @@ defmodule Wardmast.Worker.ContainerSpawn do
     |> Map.get(:env, [])
     |> Enum.reject(fn {name, _} -> name == "PATH" end)
     |> merge_env_pairs(request.env)
+    |> remap_trust_paths(request)
+  end
+
+  # The node has no copy of the primary's CA files at their paths: they ship as
+  # config_dir files (see `remote_spec/3`) and the env names those instead.
+  defp remap_trust_paths(pairs, request) do
+    %{paths: paths} = Wardmast.Forge.Trust.remote_bundle(request.config_dir)
+    Enum.map(pairs, fn {name, value} -> {name, Map.get(paths, value, value)} end)
   end
 
   defp merge_env_pairs(port_env, request_env) do

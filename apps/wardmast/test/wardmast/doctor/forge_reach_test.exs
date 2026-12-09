@@ -28,7 +28,36 @@ defmodule Wardmast.Doctor.ForgeReachTest do
     assert %{ca_present: false, ca_bundle: "/nonexistent/ca.pem"} = ForgeReach.report([], [])
   end
 
-  test "configured_urls skips the public hosts" do
-    assert ForgeReach.configured_urls() == []
+  test "configured_targets keeps self-hosted roots and per-config CA, skips public hosts" do
+    ws = fn name, cfg ->
+      {:ok, _} = Ash.create(Wardmast.Tasks.Workspace, %{name: name, prefix: name, config: cfg})
+    end
+
+    ws.("fr1", %{
+      "tracker" => %{
+        "strategy" => "github",
+        "config" => %{"base_url" => "https://api.github.com"}
+      },
+      "merge" => %{
+        "strategy" => "github",
+        "config" => %{"base_url" => "https://ghe.corp/api/v3"}
+      }
+    })
+
+    ws.("fr2", %{
+      "tracker" => %{
+        "strategy" => "gitlab",
+        "config" => %{"host" => "gl.corp", "ca_cacertfile" => "/etc/gl-ca.pem"}
+      }
+    })
+
+    ws.("fr3", %{
+      "tracker" => %{"strategy" => "gitlab", "config" => %{"host" => "gitlab.com"}}
+    })
+
+    targets = ForgeReach.configured_targets()
+    assert {"https://ghe.corp", nil} in targets
+    assert {"https://gl.corp", "/etc/gl-ca.pem"} in targets
+    refute Enum.any?(targets, fn {u, _} -> u =~ "github.com" or u =~ "gitlab.com" end)
   end
 end

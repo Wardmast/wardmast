@@ -87,9 +87,17 @@ defmodule Wardmast.Providers.Github do
   # installation, bd-43sydg) is gated in that pool; any other token resolves its
   # owning account.
   defp gate_fun(%{pool: pool} = cfg) when not is_nil(pool),
-    do: fn fun -> Limiter.gate_in_pool(cfg.token, pool, fun) end
+    do: fn fun ->
+      Limiter.put_base_url(cfg.token, cfg.base_url)
+      Limiter.gate_in_pool(cfg.token, pool, fun)
+    end
 
-  defp gate_fun(cfg), do: fn fun -> Limiter.gate(cfg.token, fun) end
+  defp gate_fun(cfg) do
+    fn fun ->
+      Limiter.put_base_url(cfg.token, cfg.base_url)
+      Limiter.gate(cfg.token, fun)
+    end
+  end
 
   @doc """
   `Wardmast.Http.Client.paginate/4`'s `:next_page` for GitHub: walks the RFC
