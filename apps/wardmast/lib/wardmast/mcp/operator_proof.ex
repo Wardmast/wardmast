@@ -343,9 +343,7 @@ defmodule Wardmast.MCP.OperatorProof do
   defp check_session_scope(nil), do: :ok
 
   defp check_session_scope(peer_cgroup) do
-    prefix = Naming.unit_prefix()
-
-    if peer_cgroup |> String.split("/") |> Enum.any?(&String.starts_with?(&1, prefix)),
+    if peer_cgroup |> String.split("/") |> Enum.any?(&Naming.session_unit?/1),
       do: {:error, :in_session_scope},
       else: :ok
   end

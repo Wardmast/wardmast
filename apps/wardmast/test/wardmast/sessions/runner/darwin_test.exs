@@ -161,12 +161,12 @@ defmodule Wardmast.Sessions.Runner.DarwinTest do
       assert {out, 0} =
                Darwin.run(
                  "systemctl",
-                 ["--user", "list-units", Naming.unit_glob(), "--no-legend", "--plain"],
+                 ["--user", "list-units", Naming.unit_globs() |> hd(), "--no-legend", "--plain"],
                  stderr_to_stdout: true
                )
 
       assert [unit, "loaded", "active", "running" | _] = String.split(out)
-      assert unit == "arb-session-#{@id}.scope"
+      assert unit == "wardmast-session-#{@id}.scope"
     end
 
     test "omits and removes a pidfile whose pid is dead", %{dir: dir} do

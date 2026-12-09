@@ -179,7 +179,14 @@ defmodule Wardmast.MCP.OperatorProofTest do
       # When the suite itself runs inside an Wardmast session, the session
       # check (rightly) refuses it instead.
       outside = ppid_of(String.to_integer(System.pid()))
-      in_session? = "/proc/#{outside}/cgroup" |> File.read!() |> String.contains?("arb-session-")
+
+      in_session? =
+        "/proc/#{outside}/cgroup"
+        |> File.read!()
+        |> then(
+          &(String.contains?(&1, "wardmast-session-") or String.contains?(&1, "arb-session-"))
+        )
+
       expected = if in_session?, do: {:error, :in_session_scope}, else: :ok
 
       assert OperatorProof.authorize(%{pid: outside, uid: own_uid(), gid: 0}, server_cgroup: nil) ==

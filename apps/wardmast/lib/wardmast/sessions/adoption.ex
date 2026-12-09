@@ -146,7 +146,7 @@ defmodule Wardmast.Sessions.Adoption do
   defp live_units(runner) do
     case runner.run(
            "systemctl",
-           ["--user", "list-units", Naming.unit_glob(), "--no-legend", "--plain"],
+           ["--user", "list-units"] ++ Naming.unit_globs() ++ ["--no-legend", "--plain"],
            stderr_to_stdout: true
          ) do
       {output, 0} ->
@@ -203,7 +203,7 @@ defmodule Wardmast.Sessions.Adoption do
   # -- reconciliation ---------------------------------------------------------
 
   defp reconcile(units, sockets, context, now, launch_grace_ms, opts) do
-    unit_set = MapSet.new(units)
+    unit_set = MapSet.new(units, &Naming.session_id_from_unit/1)
     socket_set = MapSet.new(sockets)
 
     {adopted, ended} =
@@ -287,7 +287,9 @@ defmodule Wardmast.Sessions.Adoption do
   defp mid_launch?(_session, _now, _launch_grace_ms), do: false
 
   defp live?(session, unit_set, socket_set) do
-    MapSet.member?(unit_set, session.scope_unit) or
+    # By session id, not unit name: a row started under the pre-rename
+    # `arb-session-` prefix and one under `wardmast-session-` both match (bd-20ax42).
+    MapSet.member?(unit_set, session.id) or
       MapSet.member?(socket_set, session.tmux_socket)
   end
 

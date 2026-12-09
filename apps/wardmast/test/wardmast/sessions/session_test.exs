@@ -51,7 +51,7 @@ defmodule Wardmast.Sessions.SessionTest do
 
       # Process handles — derived from the id, never passed in, so the scope
       # unit and socket path can always be recomputed from a row.
-      assert session.scope_unit == "arb-session-#{session.id}.scope"
+      assert session.scope_unit == "wardmast-session-#{session.id}.scope"
       assert session.tmux_socket =~ "session-#{session.id}.sock"
 
       # Provisioning + auth.

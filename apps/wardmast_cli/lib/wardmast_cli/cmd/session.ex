@@ -3,14 +3,14 @@ defmodule WardmastCli.Cmd.Session do
   Coordinator-session fallback path (RFC §4.7,
   `docs/browser-hosted-coordinator-sessions.md`, bd-3qkbch phase 10):
 
-      arb session list                       list live arb-session-* scopes
+      arb session list                       list live wardmast-session-* (and legacy arb-session-*) scopes
       arb session attach <id> [--read-only]  attach tmux directly (-r for read-only)
 
   Deliberately reads systemd and tmux **directly**, never through the Phoenix
   API — the point of this command is to work when `wardmast.service` (and
   therefore `arb`'s usual HTTP path) is down entirely. It duplicates the tiny
   bit of naming convention `Wardmast.Sessions.Naming` owns server-side
-  (`arb-session-<id>.scope`, `session-<id>.sock`, tmux session `coord`)
+  (`wardmast-session-<id>.scope`, `session-<id>.sock`, tmux session `coord`)
   because this escript has no dependency on the `:wardmast` app and must not
   gain one for this — the RFC's own words: "`arb` is an escript that talks to
   the Phoenix API, so it may itself be unavailable in precisely the scenario
@@ -28,7 +28,9 @@ defmodule WardmastCli.Cmd.Session do
   alias Wardmast.Worker.ReleaseEnv
   alias WardmastCli.{ArgParser, Output, SessionSockets, Supervisor}
 
-  @unit_prefix "arb-session-"
+  @unit_prefix "wardmast-session-"
+  # Pre-rename prefix: sessions started before the rename still list (bd-20ax42).
+  @unit_prefixes [@unit_prefix, "arb-session-"]
   @socket_prefix "session-"
   @tmux_session "coord"
 
@@ -61,9 +63,9 @@ defmodule WardmastCli.Cmd.Session do
   # ---- list -----------------------------------------------------------------
 
   defp list(_args, mode) do
-    case Supervisor.impl().list_scopes(@unit_prefix) do
+    case list_all_scopes() do
       {:ok, output} ->
-        rows = parse_units(output)
+        rows = output |> parse_units() |> Enum.uniq_by(&elem(&1, 0))
         if mode == :json, do: emit_json(rows), else: print_list(rows)
 
       {:error, title, detail} ->
@@ -103,12 +105,27 @@ defmodule WardmastCli.Cmd.Session do
     end)
   end
 
+  defp list_all_scopes do
+    Enum.reduce_while(@unit_prefixes, {:ok, ""}, fn prefix, {:ok, acc} ->
+      case Supervisor.impl().list_scopes(prefix) do
+        {:ok, output} -> {:cont, {:ok, acc <> output}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
   defp session_id_from_unit(unit) do
-    with @unit_prefix <> rest <- String.trim(unit),
-         id when id != "" <- String.trim_trailing(rest, ".scope") do
-      id
-    else
-      _ -> nil
+    unit = String.trim(unit)
+
+    case Enum.find(@unit_prefixes, &String.starts_with?(unit, &1)) do
+      nil ->
+        nil
+
+      prefix ->
+        case unit |> String.replace_prefix(prefix, "") |> String.trim_trailing(".scope") do
+          "" -> nil
+          id -> id
+        end
     end
   end
 
