@@ -52,6 +52,8 @@ defmodule WardmastWeb.Application do
       {Registry, keys: :unique, name: WardmastWeb.MCP.Session.registry()},
       # One-time dashboard login tokens (bd-3gycsz).
       WardmastWeb.DashboardAuth.LoginTokens,
+      # Failed-authentication lockout counters (bd-699lmv).
+      WardmastWeb.AuthLockout,
       # Slot table for the `/api` concurrency limit (bd-66anxj).
       WardmastWeb.Plugs.ApiConcurrencyLimit.Counter,
       # Start a worker by calling: WardmastWeb.Worker.start_link(arg)
