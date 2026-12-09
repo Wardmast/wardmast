@@ -718,6 +718,15 @@ defmodule Wardmast.Sessions do
   def touch_turn(%Session{} = session), do: Ash.update(session, %{}, action: :touch_turn)
 
   @doc """
+  Stamp that the soft-budget stop note was typed into the session at `at`
+  (bd-cq6kua, `Wardmast.Sessions.BudgetWatch`).
+  """
+  @spec record_budget_note(Session.t(), DateTime.t()) :: {:ok, Session.t()} | {:error, term()}
+  def record_budget_note(%Session{} = session, %DateTime{} = at) do
+    Ash.update(session, %{budget_noted_at: at}, action: :record_budget_note)
+  end
+
+  @doc """
   Pin (or unpin) a session against the idle-TTL sweep (§4.6 item 2, phase 10).
 
   A `keep_alive` session is never a candidate for `Wardmast.Sessions.IdleReaper`,
@@ -814,6 +823,32 @@ defmodule Wardmast.Sessions do
       Wardmast.PubSub,
       usage_topic(session_id),
       {:session_usage, session_id, payload}
+    )
+  end
+
+  @doc """
+  The fleet-wide PubSub topic a session's spend **today** is reported on
+  (bd-cq6kua, HC T10) — the input `Wardmast.Sessions.BudgetWatch` acts on.
+
+  Fleet-wide rather than per session (`usage_topic/1`), because the watch is
+  one process for every session: it must hear a session nobody is attached to
+  as well as one with a browser open. See `report_spend/2`.
+  """
+  @spec spend_topic() :: String.t()
+  def spend_topic, do: "sessions:spend"
+
+  @doc """
+  Report what a session has spent today (UTC), in USD, to the soft-budget
+  watch (bd-cq6kua). Two producers: `Wardmast.Sessions.Stream`'s live usage
+  tick (~2s, while a client is attached) and `Wardmast.Sessions.UsageIngest`'s
+  sweep (every few minutes, attached or not). Fire-and-forget.
+  """
+  @spec report_spend(String.t(), number()) :: :ok | {:error, term()}
+  def report_spend(session_id, spent_usd) when is_binary(session_id) and is_number(spent_usd) do
+    Phoenix.PubSub.broadcast(
+      Wardmast.PubSub,
+      spend_topic(),
+      {:session_spend, session_id, spent_usd}
     )
   end
 
