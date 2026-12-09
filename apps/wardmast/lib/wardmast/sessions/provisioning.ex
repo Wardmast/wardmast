@@ -93,6 +93,7 @@ defmodule Wardmast.Sessions.Provisioning do
   alias Wardmast.MCP.AgentConfig.Claude, as: ClaudeMCP
   alias Wardmast.MCP.AgentConfig.Gemini, as: AgyMCP
   alias Wardmast.Quota.GrantFile
+  alias Wardmast.Sessions.CoordinatorSkills
   alias Wardmast.Sessions.Instructions
   alias Wardmast.Sessions.Layout
   alias Wardmast.Sessions.Memory
@@ -135,6 +136,9 @@ defmodule Wardmast.Sessions.Provisioning do
     * `:mcp` — `false` to skip minting and `.mcp.json` entirely (a session with
       no Wardmast access at all). Defaults to `Wardmast.MCP.enabled?/0`.
     * `:extra_env` — extra **non-secret** pairs for the launch wrapper.
+    * `:skills` — the registry skill names to materialise into a coordinator
+      session's cwd (HC T6, `Wardmast.Sessions.CoordinatorSkills`); defaults to
+      the bundled six, `[]` writes none.
     * `:refine` — presence renders the refine-session instructions variant
       (`Wardmast.Sessions.Instructions.render/2`'s `:refine` option, bd-980x89)
       into the session's **cwd** as both `CLAUDE.md` and `AGENTS.md`, instead
@@ -162,6 +166,7 @@ defmodule Wardmast.Sessions.Provisioning do
          {:ok, opts} <- provision_repo_checkout(session, opts),
          :ok <- write_instructions(session, paths, cwd, opts),
          :ok <- mount_memory(session, opts),
+         :ok <- materialize_skills(session, cwd, opts),
          :ok <- seed_config_dir(session, config_dir, cwd, opts),
          :ok <- write_auth_env(session, paths, opts),
          {:ok, mcp_config} <- write_mcp_config(session, cwd, paths, opts),
@@ -469,6 +474,14 @@ defmodule Wardmast.Sessions.Provisioning do
   # `metadata.type` and (for `project`) the session's bound workspace.
   # Best-effort: `Memory.mount/2` never fails provisioning over an absent or
   # unreadable memory root, since memory is additive context.
+  # HC T6 (bd-2dzzn9): the bundled coordinator skills, chosen from the skills
+  # registry, written into the cwd where Claude Code discovers them. Advisory —
+  # `CoordinatorSkills.materialize/3` never fails the provision.
+  defp materialize_skills(session, cwd, opts) do
+    {:ok, _written} = CoordinatorSkills.materialize(session, cwd, Keyword.take(opts, [:skills]))
+    :ok
+  end
+
   defp mount_memory(session, opts) do
     Memory.mount(session, Keyword.take(opts, [:memory_root]))
   end

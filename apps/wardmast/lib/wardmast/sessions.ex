@@ -104,6 +104,7 @@ defmodule Wardmast.Sessions do
           remote_control: boolean(),
           can_dispatch: boolean(),
           provision: boolean(),
+          skills: [String.t()],
           resume_from: Session.t(),
           command: String.t(),
           cols: pos_integer(),
