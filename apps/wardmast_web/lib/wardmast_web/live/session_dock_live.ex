@@ -730,9 +730,6 @@ defmodule WardmastWeb.SessionDockLive do
       else: {:noreply, put_sessions(socket, sessions)}
   end
 
-  # Said inline, in the strip and the roster, rather than as a crash: the
-  # dock is on every page, and a page that cannot list sessions is still a
-  # page. A held `restore` stays held for the retry.
   def handle_async(:readiness, {:ok, report}, socket),
     do: {:noreply, assign(socket, :readiness, report)}
 
@@ -741,6 +738,9 @@ defmodule WardmastWeb.SessionDockLive do
     {:noreply, socket}
   end
 
+  # Said inline, in the strip and the roster, rather than as a crash: the
+  # dock is on every page, and a page that cannot list sessions is still a
+  # page. A held `restore` stays held for the retry.
   def handle_async(:load, {:exit, reason}, socket) do
     Logger.error("SessionDockLive: loading sessions failed: #{inspect(reason)}")
 

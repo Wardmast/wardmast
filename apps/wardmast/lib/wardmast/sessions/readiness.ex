@@ -44,6 +44,7 @@ defmodule Wardmast.Sessions.Readiness do
   alias Wardmast.Sessions.LaunchProviders
   alias Wardmast.Sessions.Provider
   alias Wardmast.Sessions.Session
+  alias Wardmast.Worker.ReleaseEnv
 
   @type status :: :pass | :warn | :fail
   @type item :: %{
@@ -237,7 +238,7 @@ defmodule Wardmast.Sessions.Readiness do
           do: provider
 
     Enum.any?(providers, fn provider ->
-      provider |> then(&Accounts.list_accounts(provider: &1)) |> Enum.any?(&usable?/1)
+      Enum.any?(Accounts.list_accounts(provider: provider), &usable?/1)
     end)
   end
 
@@ -245,14 +246,17 @@ defmodule Wardmast.Sessions.Readiness do
   defp usable?(_), do: false
 
   # `loginctl show-user` is the unprivileged read; a host without logind (or
-  # without loginctl) is `:unknown` rather than a false `:disabled`.
+  # without loginctl) is `:unknown` rather than a false `:disabled`. The binary
+  # is a PATH lookup of the literal "loginctl" and the user is the server's own
+  # `$USER`; nothing from a request reaches either.
+  # sobelow_skip ["CI.System"]
   defp linger do
     user = System.get_env("USER") || System.get_env("LOGNAME")
 
     with user when is_binary(user) and user != "" <- user,
          exe when is_binary(exe) <- System.find_executable("loginctl"),
          {out, 0} <-
-           System.cmd(exe, ["show-user", user, "--property=Linger", "--value"],
+           ReleaseEnv.cmd(exe, ["show-user", user, "--property=Linger", "--value"],
              stderr_to_stdout: true
            ) do
       case String.trim(out) do

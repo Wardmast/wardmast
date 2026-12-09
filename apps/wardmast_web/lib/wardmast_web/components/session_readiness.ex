@@ -88,7 +88,7 @@ defmodule WardmastWeb.SessionReadiness do
             id={"#{@id}-hidden-#{hidden.provider}"}
             class="text-[var(--text-label)] break-words"
           >
-            <span class="var(--arb-attention)">{hidden.reason}.</span>
+            <span class="text-[var(--arb-attention)]">{hidden.reason}.</span>
             {hidden.fix}
           </li>
         </ul>
