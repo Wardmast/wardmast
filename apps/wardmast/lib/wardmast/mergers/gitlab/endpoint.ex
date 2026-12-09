@@ -32,7 +32,7 @@ defmodule Wardmast.Mergers.Gitlab.Endpoint do
   def connect_options(%{ca_cacertfile: path}) when is_binary(path) and path != "",
     do: [transport_opts: [cacertfile: path]]
 
-  def connect_options(_cfg), do: []
+  def connect_options(_cfg), do: Wardmast.Forge.Trust.connect_options()
 
   @doc """
   `connect_options/1` as top-level Req options (`[connect_options: [...]]`, or
