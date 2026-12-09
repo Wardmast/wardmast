@@ -148,6 +148,16 @@ defmodule Wardmast.Sessions.Stream do
   reported with `cost_usd: nil` and `estimated: false` — a missing number is
   not the same claim as an estimated one.
 
+  The event also carries the session's **soft-budget** state (bd-cq6kua, HC
+  T10): `budget` is `Wardmast.Sessions.SoftBudget.hud/3` over the session's
+  spend *today* — `%{level, spent_usd, cap_usd, amber_usd, red_usd}`, the
+  level `"ok"`, `"amber"`, `"red"` or `"capped"` — or `nil` when no budget is
+  configured, the session is not one the budget governs, or the spend has no
+  price. The same figure is reported on `Wardmast.Sessions.spend_topic/0`,
+  which is how `Wardmast.Sessions.BudgetWatch` hears a session reach its cap.
+  The budget config is the application's (`:sessions_soft_budget`), with a
+  `:soft_budget` keyword option on the first attach laid over it for tests.
+
   Reading and JSON-decoding a whole session transcript is not free, so two
   guards keep this timer from competing with the 25ms PTY poll and the
   synchronous `attach`/`send_input`/`snapshot` calls this same GenServer must
@@ -187,6 +197,7 @@ defmodule Wardmast.Sessions.Stream do
   alias Wardmast.Sessions.Frame
   alias Wardmast.Sessions.Naming
   alias Wardmast.Sessions.Session
+  alias Wardmast.Sessions.SoftBudget
   alias Wardmast.Sessions.Transcript
   alias Wardmast.Usage.ClaudeSessionFile
 
@@ -1532,6 +1543,9 @@ defmodule Wardmast.Sessions.Stream do
   end
 
   defp publish_usage(state, totals, context) do
+    budget = SoftBudget.config(Keyword.get(state.opts, :soft_budget, []))
+    spent_today = SoftBudget.spent_today(totals)
+
     Sessions.broadcast_usage(state.id, %{
       context_tokens: context.context_tokens,
       context_window: context.context_window,
@@ -1542,8 +1556,21 @@ defmodule Wardmast.Sessions.Stream do
       cache_read: totals.cache_read_tokens,
       cost_usd: totals.cost_usd,
       model: totals.model,
-      estimated: totals.cost_source == :estimated
+      estimated: totals.cost_source == :estimated,
+      budget: SoftBudget.hud(state.session, spent_today, budget)
     })
+
+    report_spend(state, spent_today, budget)
+  end
+
+  # The same read, handed to `Sessions.BudgetWatch` (bd-cq6kua) — only for a
+  # session the budget governs, under a configured cap, with a priced figure:
+  # anything else has nothing for the watch to act on.
+  defp report_spend(state, spent_today, budget) do
+    if is_number(spent_today) and SoftBudget.cap_usd(budget) != nil and
+         SoftBudget.applies?(state.session) do
+      Sessions.report_spend(state.id, spent_today)
+    end
   end
 
   # -- misc -------------------------------------------------------------------
