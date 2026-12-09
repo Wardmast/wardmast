@@ -419,3 +419,37 @@ test("formatContextHud is empty when the stream reports neither", () => {
   assert.equal(formatContextHud(null).text, "")
   assert.equal(formatContextHud({ compactions: 1 }).text, "compacted ×1")
 })
+
+// HC T10 (bd-cq6kua): the soft-budget segment of the live HUD.
+import { formatBudgetHud } from "../../assets/js/session_dock.mjs"
+
+const budget = (level, spent) => ({
+  budget: { level, spent_usd: spent, cap_usd: 20, amber_usd: 10, red_usd: 16 }
+})
+
+test("formatBudgetHud shows today's spend against the session's share", () => {
+  const hud = formatBudgetHud(budget("ok", 4.5))
+  assert.equal(hud.text, "budget $4.50 / $20.00 today")
+  assert.equal(hud.level, "ok")
+  assert.equal(
+    hud.title,
+    "Today's spend (UTC) against this session's daily share: amber from $10.00, red from $16.00, stop note at $20.00."
+  )
+})
+
+test("formatBudgetHud follows the server's level across amber, red and the cap", () => {
+  assert.equal(formatBudgetHud(budget("amber", 12)).level, "amber")
+  assert.equal(formatBudgetHud(budget("red", 17)).level, "red")
+
+  const capped = formatBudgetHud(budget("capped", 21.25))
+  assert.equal(capped.level, "capped")
+  assert.equal(capped.text, "budget $21.25 / $20.00 today · cap reached")
+})
+
+test("formatBudgetHud is empty with no budget, and an unknown level reads as ok", () => {
+  assert.equal(formatBudgetHud({}).text, "")
+  assert.equal(formatBudgetHud(null).text, "")
+  assert.equal(formatBudgetHud({ budget: null }).text, "")
+  assert.equal(formatBudgetHud({ budget: { level: "red" } }).text, "")
+  assert.equal(formatBudgetHud(budget("purple", 1)).level, "ok")
+})

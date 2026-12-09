@@ -48,6 +48,20 @@ defmodule WardmastWeb.SessionDockLiveTest do
     session
   end
 
+  # bd-cq6kua (HC T10): a `claude:default` snapshot 92% into its 5h window,
+  # past the default 85% ceiling — what Quota reports as near the limit.
+  defp near_quota_limit! do
+    {:ok, account} = Wardmast.Accounts.get_account("claude:default")
+
+    Ash.create!(Wardmast.Quota.AnthropicQuota, %{
+      provider_account_id: account.id,
+      provider: "claude",
+      captured_at: DateTime.utc_now() |> DateTime.truncate(:second),
+      status_5h: "allowed",
+      utilization_5h: 0.92
+    })
+  end
+
   # The info view's cost/tokens read the same canonical rollup `/sessions` and
   # `arb usage --by session` do, so it is driven by writing ledger rows rather
   # than by faking terminal bytes.
@@ -450,6 +464,53 @@ defmodule WardmastWeb.SessionDockLiveTest do
       assert has_element?(dock, "#session-dock-launch-error", "already has 1 running coordinator")
       assert has_element?(dock, "#session-dock-launch-error", first.id)
       assert [_only] = Sessions.list()
+    end
+
+    # bd-cq6kua (HC T10): the quota-aware launch gate, from the dock.
+    test "near the account's quota limit, the refuse policy refuses with the reason",
+         %{conn: conn} do
+      put_env(:sessions_launch_gate, policy: :refuse)
+      near_quota_limit!()
+      {_view, dock} = dock(conn)
+      render_click(element(dock, "#session-dock-new-session"))
+
+      dock |> form("#session-dock-launch-form") |> render_submit()
+
+      assert has_element?(dock, "#session-dock-launch-error", "near its quota limit")
+      assert has_element?(dock, "#session-dock-launch-error", ":sessions_launch_gate")
+      assert Sessions.list() == []
+    end
+
+    test "near the limit under warn, the session launches and its window says so",
+         %{conn: conn} do
+      near_quota_limit!()
+      {_view, dock} = dock(conn)
+      render_click(element(dock, "#session-dock-new-session"))
+
+      dock |> form("#session-dock-launch-form") |> render_submit()
+
+      assert [session] = Sessions.list()
+      assert session.launch_warning =~ "near its quota limit"
+      assert has_element?(dock, ~s(#session-dock-title-#{session.id}[aria-expanded="true"]))
+
+      assert has_element?(
+               dock,
+               "#session-dock-launch-warning-#{session.id}",
+               "Launch warning: the Claude account is near its quota limit"
+             )
+
+      assert has_element?(dock, "#session-dock-launch-warning-dismiss-#{session.id}")
+    end
+
+    test "a launch with no quota pressure shows no launch warning", %{conn: conn} do
+      {_view, dock} = dock(conn)
+      render_click(element(dock, "#session-dock-new-session"))
+
+      dock |> form("#session-dock-launch-form") |> render_submit()
+
+      assert [session] = Sessions.list()
+      assert has_element?(dock, ~s(#session-dock-title-#{session.id}[aria-expanded="true"]))
+      refute has_element?(dock, "#session-dock-launch-warning-#{session.id}")
     end
 
     test "expanding the launched window collapses whatever was expanded before it", %{
@@ -868,6 +929,9 @@ defmodule WardmastWeb.SessionDockLiveTest do
       assert has_element?(dock, ~s(#{strip} [data-role="state"]))
       assert has_element?(dock, ~s(#{strip} [data-role="usage"]))
       assert has_element?(dock, ~s(#{strip} [data-role="context"]))
+      # HC T10 (bd-cq6kua): the soft-budget segment, hidden until a `usage`
+      # event carries a budget.
+      assert has_element?(dock, ~s(#{strip} [data-role="budget"][hidden]))
       assert has_element?(dock, ~s(#{strip} [data-role="meta"]))
     end
 

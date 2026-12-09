@@ -1177,6 +1177,7 @@ defmodule WardmastWeb.SessionDockLive do
       import {
         finalScreenFor,
         forgetResume,
+        formatBudgetHud,
         formatContextHud,
         markFrozen,
         rememberFinalScreen,
@@ -1456,6 +1457,18 @@ defmodule WardmastWeb.SessionDockLive do
             ctxSlot.textContent = hud.text
             ctxSlot.dataset.level = hud.level
             ctxSlot.hidden = hud.text === ""
+          }
+
+          // Soft budget (HC T10): today's spend against this session's daily
+          // share. The level — ok, amber, red, capped — is the server's
+          // verdict, so the thresholds live in one place (the app config).
+          const budgetSlot = this.statusEl.querySelector('[data-role="budget"]')
+          if (budgetSlot) {
+            const hud = formatBudgetHud(payload)
+            budgetSlot.textContent = hud.text
+            budgetSlot.title = hud.title
+            budgetSlot.dataset.level = hud.level
+            budgetSlot.hidden = hud.text === ""
           }
         }
       }
@@ -1904,6 +1917,20 @@ defmodule WardmastWeb.SessionDockLive do
             class="text-[var(--text-label)] truncate data-[level=warn]:text-amber-500 data-[level=critical]:text-red-500"
           >
           </span>
+          <%!-- Soft budget (HC T10, bd-cq6kua): today's spend against this
+                coordinator session's daily share, coloured by the server's
+                amber / red / capped verdict (`Wardmast.Sessions.SoftBudget`).
+                Same `usage` event; hidden when no budget is configured. --%>
+          <span
+            data-role="budget"
+            hidden
+            class={[
+              "text-[var(--text-label)] truncate transition-colors",
+              "data-[level=amber]:text-amber-500 data-[level=red]:text-red-500",
+              "data-[level=capped]:font-semibold data-[level=capped]:text-red-500"
+            ]}
+          >
+          </span>
           <span data-role="meta" class="ml-auto shrink-0 text-[var(--text-label)]"></span>
           <%!-- The keyboard rule, said out loud. An expanded terminal takes
                 every key on purpose, so the one way back out has to be
@@ -1986,6 +2013,39 @@ defmodule WardmastWeb.SessionDockLive do
           <a href={~p"/sessions"} class="text-[var(--text-link)] no-underline hover:underline">
             Reload the page
           </a>
+        </div>
+
+        <%!-- HC T10 (bd-cq6kua): the quota launch gate let this session start
+              under its `:warn` policy while the account was near its limit.
+              Labelled as a *launch* warning — the window may have reset since
+              — and dismissible for this page, since the session can outlive
+              the reason by days. --%>
+        <div
+          :if={@live? and is_binary(Map.get(@session, :launch_warning))}
+          id={"session-dock-launch-warning-#{@session.id}"}
+          class={[
+            "flex shrink-0 items-start gap-1.5 px-2.5 py-1",
+            "border-b border-solid border-[var(--border-default)]",
+            "bg-[var(--surface-field)] text-[10.5px] text-[var(--text-body)]"
+          ]}
+        >
+          <.icon
+            name="hero-exclamation-triangle-micro"
+            class="mt-px size-3.5 shrink-0 text-amber-500"
+          />
+          <span class="min-w-0 flex-1">
+            <span class="font-semibold">Launch warning:</span> {@session.launch_warning}.
+          </span>
+          <button
+            type="button"
+            id={"session-dock-launch-warning-dismiss-#{@session.id}"}
+            phx-click={JS.hide(to: "#session-dock-launch-warning-#{@session.id}")}
+            class="shrink-0 cursor-pointer text-[var(--text-label)] transition-colors hover:text-[var(--text-body)]"
+            aria-label="Dismiss the launch warning"
+            title="Dismiss"
+          >
+            <.icon name="hero-x-mark-micro" class="size-3.5" />
+          </button>
         </div>
 
         <%!-- §6.3: a terminal cannot reflow meaningfully below ~80 columns, so
