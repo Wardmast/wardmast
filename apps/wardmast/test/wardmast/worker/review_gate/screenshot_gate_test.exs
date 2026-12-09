@@ -458,7 +458,9 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGateTest do
       failure =
         Failure.new(
           :shot_failed,
-          "home: page.goto: net::ERR_EMPTY_RESPONSE (host probe: refused)", role: "after")
+          "home: page.goto: net::ERR_EMPTY_RESPONSE (host probe: refused)",
+          role: "after"
+        )
 
       assert ScreenshotGate.describe_outcome({:error, failure}) ==
                "failed (shot_failed, after): home: page.goto: net::ERR_EMPTY_RESPONSE " <>
