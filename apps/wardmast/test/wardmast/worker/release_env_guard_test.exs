@@ -54,6 +54,7 @@ defmodule Wardmast.Worker.ReleaseEnvGuardTest do
     systemctl loginctl
     stty
     dolt kubectl
+    cosign
     sysctl
   )
 
@@ -156,6 +157,9 @@ defmodule Wardmast.Worker.ReleaseEnvGuardTest do
     "apps/wardmast/lib/wardmast/release/deploy_status.ex" => :pure_tool,
     "apps/wardmast/lib/wardmast/worker/test_services.ex" => :pure_tool,
     "apps/wardmast_cli/lib/wardmast_cli/cmd/release_deploy/status.ex" => :pure_tool,
+    # bd-9dzw94: `cosign verify-blob` for `ward server deploy --verify-signature`;
+    # a static Go binary that never reads ROOTDIR/BINDIR nor boots a BEAM.
+    "apps/wardmast_cli/lib/wardmast_cli/cmd/release_deploy/signature.ex" => :pure_tool,
     # bd-4sx1tl: in-app updater liveness probe of the desktop shell (`kill -0`,
     # `ps -o lstart=`); neither reads ROOTDIR/BINDIR nor boots a BEAM.
     "apps/wardmast_cli/lib/wardmast_cli/cmd/release_deploy/app_update/install_guard.ex" =>

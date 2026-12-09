@@ -82,8 +82,8 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Signature do
               "Install it from https://docs.sigstore.dev/cosign/ or deploy without the flag."
             )
 
-          bin ->
-            System.cmd(bin, args, stderr_to_stdout: true)
+          _bin ->
+            System.cmd("cosign", args, stderr_to_stdout: true)
         end
     end
   end
