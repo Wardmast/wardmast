@@ -121,15 +121,30 @@ defmodule Wardmast.AuditToolingTest do
   end
 
   describe "mix audit alias" do
-    test "runs format, compile-as-errors, credo --strict, sobelow and dialyzer" do
+    test "runs format, hex.audit, compile-as-errors, credo --strict, sobelow and dialyzer" do
       alias_body = audit_alias_body()
 
       assert alias_body =~ "format --check-formatted"
+      assert alias_body =~ "hex.audit"
       assert alias_body =~ "compile --warnings-as-errors"
       assert alias_body =~ "credo"
       assert alias_body =~ "--strict"
       assert alias_body =~ "sobelow"
       assert alias_body =~ "dialyzer"
+    end
+
+    test "runs hex.audit before tasks that load formatter plugins or compile the app" do
+      alias_body = audit_alias_body()
+
+      {hex_idx, _} = :binary.match(alias_body, "\"hex.audit\"")
+      {format_idx, _} = :binary.match(alias_body, "\"format --check-formatted\"")
+      {compile_idx, _} = :binary.match(alias_body, "\"compile --warnings-as-errors\"")
+
+      assert hex_idx < format_idx,
+             "hex.audit must run before format --check-formatted (Phoenix.LiveView.HTMLFormatter compiles/loads deps and prunes :hex)"
+
+      assert hex_idx < compile_idx,
+             "hex.audit must run before compile --warnings-as-errors"
     end
 
     test "is registered on the umbrella root project" do

@@ -292,5 +292,24 @@ defmodule Wardmast.VaultTest do
       assert {:ok, ^plaintext} = Cloak.Vault.decrypt(post_rotation_config, new_ciphertext)
       assert {:error, _} = Cloak.Vault.decrypt(post_rotation_config, old_ciphertext)
     end
+
+    test "every configured cipher is authenticated AES.GCM (EEF-CVE-2026-95105 guard)" do
+      System.put_env("WARDMAST_CLOAK_KEY", Base.encode64(:crypto.strong_rand_bytes(32)))
+      System.put_env("WARDMAST_CLOAK_KEY_OLD", Base.encode64(:crypto.strong_rand_bytes(32)))
+      System.put_env("WARDMAST_CLOAK_KEY_GENERATION", "2")
+
+      {:ok, config} = Vault.init([])
+
+      for {_name, {cipher_mod, _opts}} <- config[:ciphers] do
+        assert cipher_mod == Cloak.Ciphers.AES.GCM
+      end
+
+      # Authenticated GCM rejects bit-flipped ciphertext rather than returning forged plaintext
+      # (Cloak 1.1.4's AES.GCM.decrypt/2 wraps `:crypto`'s `:error` return as `{:ok, :error}`).
+      ciphertext = Cloak.Vault.encrypt!(config, "role=user ")
+      <<prefix::binary-size(byte_size(ciphertext) - 1), last_byte>> = ciphertext
+      tampered = <<prefix::binary, Bitwise.bxor(last_byte, 0xFF)>>
+      assert Cloak.Vault.decrypt(config, tampered) == {:ok, :error}
+    end
   end
 end

@@ -98,6 +98,7 @@ defmodule Wardmast.Accounts.ProviderAccountMigrationBackup do
     # `%{name => value}` worker env, values included — never serialised.
     attribute :worker_env, :map do
       public? false
+      sensitive? true
       allow_nil? false
       default %{}
 

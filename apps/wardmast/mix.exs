@@ -75,14 +75,14 @@ defmodule Wardmast.MixProject do
       {:sobelow, "~> 0.14", only: [:dev, :test], runtime: false},
       {:meck, "~> 1.2", only: :test},
       {:ash_phoenix, "~> 2.0"},
-      {:ash_paper_trail, "~> 0.5"},
-      {:ash_sqlite, "~> 0.2"},
-      {:ash, "~> 3.39"},
+      {:ash_paper_trail, "~> 0.8"},
+      {:ash_sqlite, "~> 0.3"},
+      {:ash, "~> 3.40"},
 
       # Encrypt sensitive Workspace attributes (tracker/merger secrets) at rest.
       # ash_cloak wires the Cloak vault into the Ash resource; cloak provides the
       # AES-256-GCM cipher. See Wardmast.Vault and Wardmast.Tasks.Workspace.
-      {:ash_cloak, "~> 0.2.1"},
+      {:ash_cloak, "~> 0.5.0"},
       {:cloak, "~> 1.1"},
       {:dns_cluster, "~> 0.2.0"},
       {:phoenix_pubsub, "~> 2.1"},
