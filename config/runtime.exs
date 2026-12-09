@@ -48,8 +48,8 @@ agent? =
   end
 
 # BND-11: PEM CA bundle for a self-hosted forge (GitHub Enterprise / self-managed
-# GitLab); see `Wardmast.Forge.Trust`. It REPLACES the default trust store, so it
-# must be a complete bundle (system roots plus the internal CA).
+# GitLab); see `Wardmast.Forge.Trust`. ADDITIVE: Wardmast combines the system
+# trust store with this PEM (written under the data home), so supply just the CA.
 if ca = System.get_env("WARDMAST_FORGE_CA_BUNDLE") do
   config :wardmast, forge_ca_bundle: ca
 end
