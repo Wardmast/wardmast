@@ -37,7 +37,7 @@ defmodule Wardmast.Release.Backup do
   `key` defaults to `Wardmast.DbEncryption.configured_key/0`; `nil` means a
   plaintext database.
   """
-  @spec take(String.t(), String.t(), String.t() | nil) :: result()
+  @spec take(String.t(), String.t(), String.t() | nil | :configured) :: result()
   def take(src, dest, key \\ :configured) do
     key = if key == :configured, do: DbEncryption.configured_key(), else: key
     partial = dest <> ".partial"
