@@ -42,10 +42,33 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGateTest do
     test "a repo with no screenshots config is not checked at all", %{tmp_dir: tmp} do
       assert ScreenshotGate.plan(state(tmp), workspace(nil)) == :skip
       assert ScreenshotGate.plan(state(tmp), nil) == :skip
+      assert ScreenshotGate.plan(state(tmp, %{worktree_path: nil}), workspace(nil)) == :skip
     end
 
-    test "a gate with no worktree has nothing to capture from", %{tmp_dir: tmp} do
-      assert ScreenshotGate.plan(state(tmp, %{worktree_path: nil}), workspace(@block)) == :skip
+    # bd-bimkot: these were silent `:skip`s, so a screenshot-enabled repo whose gate lacked one of
+    # them got no capture, no log line, no record and no word to anyone.
+    test "a gate with no worktree cannot capture, and says so", %{tmp_dir: tmp} do
+      assert {:unavailable, %Failure{code: :no_checkout, message: message} = failure} =
+               ScreenshotGate.plan(state(tmp, %{worktree_path: nil}), workspace(@block))
+
+      assert message =~ "no worktree"
+      assert ScreenshotGate.classify(failure) == :infrastructure
+    end
+
+    test "a head or a merge-base the gate could not resolve is said, not skipped",
+         %{tmp_dir: tmp} do
+      assert {:unavailable, %Failure{code: :no_checkout, message: head}} =
+               ScreenshotGate.plan(state(tmp, %{head_sha: nil}), workspace(@block))
+
+      assert head =~ "head commit"
+
+      no_base = state(tmp, %{base_sha: nil, target_branch: "develop"})
+
+      assert {:unavailable, %Failure{code: :no_checkout, message: base}} =
+               ScreenshotGate.plan(no_base, workspace(@block))
+
+      assert base =~ "merge-base"
+      assert base =~ "origin/develop"
     end
 
     test "a configured repo yields a capture job reading the worktree's own manifest",
@@ -91,8 +114,20 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGateTest do
       assert ScreenshotGate.plan(st, workspace(@block)) == {:cached, checked.outcome}
     end
 
-    test "a config block that does not validate leaves today's behaviour", %{tmp_dir: tmp} do
-      assert ScreenshotGate.plan(state(tmp), workspace(%{"ui_paths" => "nope"})) == :skip
+    test "a config block that does not validate is a capture-infrastructure failure naming why",
+         %{tmp_dir: tmp} do
+      assert {:unavailable,
+              %Failure{code: :config_invalid, message: message, detail: [_ | _]} = failure} =
+               ScreenshotGate.plan(state(tmp), workspace(%{"ui_paths" => "nope"}))
+
+      assert message =~ "does not validate"
+      assert message =~ "ui_paths"
+      assert message =~ "trib/repo"
+
+      # Not the worker's doing: the review proceeds, and the reviewer is told why.
+      assert ScreenshotGate.classify(failure) == :infrastructure
+      assert {:proceed, brief} = ScreenshotGate.route({:error, failure})
+      assert brief =~ "does not validate"
     end
   end
 

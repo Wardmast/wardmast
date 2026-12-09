@@ -2648,6 +2648,12 @@ defmodule Wardmast.Worker.ReviewGate do
       :skip ->
         ci_proceed(%{state | screenshot_context: nil})
 
+      # bd-bimkot: the repo has screenshots configured but this run cannot be captured (its config
+      # does not validate, or the gate has no checkout to read). That was a silent `:skip`, which
+      # is how #1777's first fix shipped to zero captures and no trace of why.
+      {:unavailable, failure} ->
+        screenshot_unavailable(state, failure)
+
       {:cached, outcome} ->
         screenshot_route(state, outcome, reuse_meta(state))
 
@@ -2813,6 +2819,35 @@ defmodule Wardmast.Worker.ReviewGate do
         )
       end
     end)
+  end
+
+  # A capture that could not even be attempted is still an outcome: the journal, the lifecycle
+  # record, the coordinator's alert and the reviewer's brief each say why, as for a capture that
+  # ran and failed (`ScreenshotGate.classify/1` files both codes under infrastructure).
+  defp screenshot_unavailable(state, failure) do
+    Logger.warning(
+      "ReviewGate: no screenshot capture for task=#{state.task_id} repo=#{state.repo} " <>
+        "(#{failure.code}): #{failure.message}"
+    )
+
+    outcome = {:error, failure}
+
+    _ =
+      screenshot_db(fn ->
+        with {:ok, record} <-
+               Captures.begin_attempt(%{
+                 task_id: state.task_id,
+                 workspace_id: state.workspace_id,
+                 head_sha: state.head_sha || "",
+                 base_sha: state.base_sha || "",
+                 config_hash: ""
+               }) do
+          Captures.finish(record, outcome)
+        end
+      end)
+
+    screenshot_alert(state, outcome)
+    screenshot_route(state, outcome)
   end
 
   defp screenshot_finish_record(%{record: %{} = record}, outcome),

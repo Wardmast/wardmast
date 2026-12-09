@@ -11,6 +11,7 @@ defmodule Wardmast.Worker.ReviewGateScreenshotsTest do
 
   use Wardmast.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Wardmast.LifecycleFixtures, only: [put_state!: 2]
 
   alias Wardmast.Screenshots.Capture.Failure
@@ -439,6 +440,59 @@ defmodule Wardmast.Worker.ReviewGateScreenshotsTest do
       wait_until(fn -> passes(rig) == 1 end)
       refute_received :capture_called
       refute :sys.get_state(gate).current_prompt =~ "UI SCREENSHOTS"
+      stop_gate(gate)
+    end
+  end
+
+  # bd-bimkot: the merged #1780 fix produced no capture, no log line and no record for UI runs.
+  # A config the gate cannot resolve (or a run it cannot read a checkout for) used to be a silent
+  # `:skip`; now the reviewer, the journal, the lifecycle record and the coordinator all hear why.
+  describe "a screenshot-enabled repo whose config does not resolve (bd-bimkot)" do
+    alias Wardmast.Alerts
+    alias Wardmast.Screenshots.Captures
+
+    test "is not a silent skip: the reviewer, the log, the record and an alert all say why",
+         ctx do
+      Process.put(:test_pid, self())
+      # Passes the save-time `validate_partial/2` (no required keys), fails the full `resolve/2`.
+      rig = rig(ctx, new_ws(%{"ui_paths" => ["**/*.txt"]}), "feature/shots-invalid")
+
+      log =
+        capture_log(fn ->
+          gate =
+            start_gate(rig, ctx,
+              screenshot_capture: fn _i, _o ->
+                send(ctx_pid(), :capture_called)
+                {:skipped, :no_ui_paths}
+              end
+            )
+
+          wait_until(fn -> passes(rig) == 1 end)
+          send(self(), {:gate, gate})
+        end)
+
+      assert_received {:gate, gate}
+      refute_received :capture_called
+
+      prompt = :sys.get_state(gate).current_prompt
+
+      assert prompt =~
+               "No screenshots: capture failed: the screenshots config for trib/repo does not validate"
+
+      assert prompt =~ "start_cmd is required"
+
+      assert log =~ rig.task.id
+      assert log =~ "does not validate"
+
+      assert [row] = Captures.list(rig.task.id)
+      assert row.state == "failed"
+      assert row.failure_code == "config_invalid"
+
+      assert [alert] = Alerts.active(kind: :screenshot_capture_failed)
+      assert alert.detail =~ "does not validate"
+
+      # Not parked: the worker did nothing wrong, and the review goes on without the pairs.
+      assert Ash.get!(Issue, rig.task.id).attention_cause == nil
       stop_gate(gate)
     end
   end

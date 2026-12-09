@@ -17,8 +17,10 @@ defmodule Wardmast.Screenshots.Captures do
   alias Wardmast.Screenshots.CaptureRecord
   alias Wardmast.Screenshots.Config
 
-  # Failures that happen before anything is booted (the worker's plan is bad): not an attempt.
-  @no_boot_codes ~w(manifest_missing manifest_invalid)
+  # Failures that happen before anything is booted: not an attempt, and no signal about whether
+  # the capture works. The worker's plan is bad, or (bd-bimkot) the gate could not attempt a
+  # capture at all: the repo's config does not validate, or there was no checkout to read.
+  @no_boot_codes ~w(manifest_missing manifest_invalid config_invalid no_checkout)
 
   # A capture's own outcome, or a skip the gate records itself (`{:skipped, {:unchanged | :cap, why}}`).
   @type outcome ::
@@ -89,7 +91,8 @@ defmodule Wardmast.Screenshots.Captures do
 
   @doc """
   What the gate needs to decide whether to capture again: `attempts` is the number of attempts
-  that booted the app (everything but `skipped` and a bad-manifest failure), `last_captured` the newest `captured` row.
+  that booted the app (everything but `skipped`, a bad-manifest failure and a capture the gate
+  could not attempt: `config_invalid`, `no_checkout`), `last_captured` the newest `captured` row.
   """
   @spec history(String.t()) :: history()
   def history(task_id) do
@@ -119,8 +122,8 @@ defmodule Wardmast.Screenshots.Captures do
   @doc """
   Whether captures in `workspace_id` work (bd-5eegxz), from the newest three attempts of the last
   week that say something about the capture itself (a capture, a route error, a boot or deps
-  failure, a `deps_changed` or `no_sandbox` skip; a worker's own skip or bad manifest says
-  nothing): `:working` (one of them produced a set), `:failing` (two or more did not, and none
+  failure, a `deps_changed` or `no_sandbox` skip; a worker's own skip or bad manifest, and a
+  capture the gate could not attempt, say nothing): `:working` (one of them produced a set), `:failing` (two or more did not, and none
   did) or `:unknown`. The ReviewGate does not spend a fix round on a missing manifest while it is
   `:failing`: the worker cannot make a capture that never boots succeed.
   """

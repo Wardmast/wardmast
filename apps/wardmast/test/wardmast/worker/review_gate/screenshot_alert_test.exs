@@ -60,6 +60,27 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotAlertTest do
     assert Alerts.active(kind: ScreenshotAlert.kind()) == []
   end
 
+  # bd-bimkot: a capture the gate could not attempt raises its alert under its own cause; a
+  # capture that later works for the repo must end it like any other cause.
+  test "config_invalid and no_checkout alerts are cleared by a capture that works" do
+    state = %{task_id: "bd-x", repo: "tonic", workspace_id: nil}
+
+    :ok =
+      ScreenshotAlert.raise_failure(
+        state,
+        Failure.new(:config_invalid, "the screenshots config for tonic does not validate")
+      )
+
+    :ok = ScreenshotAlert.raise_failure(state, Failure.new(:no_checkout, "no worktree"))
+
+    subjects = Enum.map(Alerts.active(kind: ScreenshotAlert.kind()), & &1.subject)
+    assert Enum.any?(subjects, &(&1 =~ "(config_invalid)"))
+    assert Enum.any?(subjects, &(&1 =~ "(no_checkout)"))
+
+    :ok = ScreenshotAlert.clear(state)
+    assert Alerts.active(kind: ScreenshotAlert.kind()) == []
+  end
+
   test "shot_failed with server_log host probe or error names it in the subject" do
     failure =
       Failure.new(:shot_failed, "home: page.goto: net::ERR_EMPTY_RESPONSE",
