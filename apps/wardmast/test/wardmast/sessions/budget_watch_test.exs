@@ -8,7 +8,9 @@ defmodule Wardmast.Sessions.BudgetWatchTest do
   Driven synchronously through `BudgetWatch.observe/4` against a scripted
   terminal (`Wardmast.Test.ScriptedPty` records what is typed) and a stub
   runner, so no tmux or systemd is involved. One test drives the real input —
-  a spend report on `Wardmast.Sessions.spend_topic/0`.
+  a spend report on `Wardmast.Sessions.spend_topic/0`. What a real pane does
+  with the note — text in, then submitted by its Enter — is
+  `Wardmast.Integration.BudgetWatchTmuxTest`.
   """
   use Wardmast.DataCase, async: false
 
@@ -55,7 +57,8 @@ defmodule Wardmast.Sessions.BudgetWatchTest do
            enabled?: false,
            soft_budget: budget,
            terminal: ScriptedPty,
-           runner: SessionRunnerStub
+           runner: SessionRunnerStub,
+           submit_delay_ms: 0
          ],
          opts
        )}
@@ -93,6 +96,29 @@ defmodule Wardmast.Sessions.BudgetWatchTest do
       assert String.ends_with?(note, "\r")
       assert String.trim_trailing(note, "\r") |> String.contains?(["\r", "\n"]) == false
       assert reload(session).budget_noted_at == @t0
+    end
+
+    # A TUI that reads text-plus-CR as one burst can take it for a paste and
+    # put the CR into its input box as a newline: the note would sit there
+    # unsubmitted. So the Enter is its own write, after the text.
+    test "the Enter is a write of its own, after the text", %{session: session} do
+      watch = watch(@cap)
+
+      assert BudgetWatch.observe(watch, session.id, 20.13, now: @t0) == :noted
+
+      writes = for {:send_input, bytes} <- ScriptedPty.calls(session.id), do: bytes
+
+      assert [text, "\r"] = writes
+      assert text =~ "[Wardmast] Soft budget reached"
+      refute text =~ "\r"
+    end
+
+    test "the Enter waits submit_delay_ms after the text", %{session: session} do
+      watch = watch(@cap, submit_delay_ms: 150)
+
+      started = System.monotonic_time(:millisecond)
+      assert BudgetWatch.observe(watch, session.id, 20.13, now: @t0) == :noted
+      assert System.monotonic_time(:millisecond) - started >= 150
     end
 
     test "it is sent once per day, however often the spend is reported", %{session: session} do

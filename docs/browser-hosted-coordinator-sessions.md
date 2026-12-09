@@ -1402,7 +1402,11 @@ live agent is the high-risk part, so the policy is deliberately narrow:
   * At the cap `Wardmast.Sessions.BudgetWatch` types **one** stop note into
     the pane (`Terminal.send_input/3`): what was spent, against which share,
     and "finish or park what is in flight, write a short handoff, then stop
-    and wait for the operator". One per session per UTC day, persisted as
+    and wait for the operator". The text and its Enter are two writes,
+    `submit_delay_ms` (500 ms) apart, because a TUI that reads one burst of
+    text-plus-CR can take it for a paste and leave the note unsubmitted
+    (`Wardmast.Integration.BudgetWatchTmuxTest` checks it against a real
+    tmux pane). One per session per UTC day, persisted as
     `sessions.budget_noted_at`, so neither a reader restart nor a server
     restart repeats it.
   * Only with `auto_end: true` is the session then ended — after

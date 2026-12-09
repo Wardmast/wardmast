@@ -23,8 +23,13 @@ defmodule Wardmast.Sessions.BudgetWatch do
 
     1. **A stop note, once per UTC day.** The note
        (`Wardmast.Sessions.SoftBudget.stop_note/2`) is typed into the pane as
-       one line and submitted — the agent receives it as an operator message
-       at its next turn boundary. It says what was spent against what cap and
+       one line, then submitted with an Enter of its own `submit_delay_ms`
+       later (default 500 ms) — the agent receives it as if the operator
+       had typed it. Text and Enter are two writes because a TUI that reads
+       one burst of text-plus-CR can take it for a paste and put the CR into
+       its input box as a newline, leaving the note unsubmitted
+       (`Wardmast.Accounts.LoginRunner` relays a pasted code the same way:
+       text, a pause, then Enter). It says what was spent against what cap and
        asks the agent to stop starting new work, park what is in flight and
        write a handoff. `Session.budget_noted_at` records it, so neither a
        report every two seconds nor a restart of this process sends it twice.
@@ -37,8 +42,8 @@ defmodule Wardmast.Sessions.BudgetWatch do
        can act on it. A timer covers a session that goes quiet after the note;
        a later spend report past the grace covers a restart that lost the
        timer.
-    3. **Never anything else.** No keystroke other than the note, no
-       interrupt, no model or permission change. A `keep_alive` pin is about
+    3. **Never anything else.** No keystroke other than the note and its
+       Enter, no interrupt, no model or permission change. A `keep_alive` pin is about
        idleness (`Wardmast.Sessions.IdleReaper`) and does not exempt a session
        from auto-end; leaving `auto_end` off does.
 
@@ -64,6 +69,8 @@ defmodule Wardmast.Sessions.BudgetWatch do
   alias Wardmast.Sessions.Session
   alias Wardmast.Sessions.SoftBudget
 
+  @submit_delay_ms 500
+
   @typedoc "What `observe/4` did about one spend report."
   @type outcome :: :noop | :noted | :already_noted | :ended | {:error, term()}
 
@@ -86,6 +93,8 @@ defmodule Wardmast.Sessions.BudgetWatch do
     * `:terminal` / `:runner` — the `Wardmast.Sessions.Terminal` the note is
       typed through and the `Wardmast.Sessions.Runner` both it and an
       auto-end's `kill/2` shell out with (defaults: the configured ones).
+    * `:submit_delay_ms` — the pause between the note's text and its Enter
+      (default `500`).
   """
   def start_link(opts \\ []) do
     {name, opts} = Keyword.pop(opts, :name, __MODULE__)
@@ -120,7 +129,8 @@ defmodule Wardmast.Sessions.BudgetWatch do
      %{
        overrides: Keyword.get(opts, :soft_budget, []),
        terminal: Keyword.get(opts, :terminal),
-       runner: Keyword.get(opts, :runner)
+       runner: Keyword.get(opts, :runner),
+       submit_delay_ms: Keyword.get(opts, :submit_delay_ms, @submit_delay_ms)
      }}
   end
 
@@ -176,7 +186,7 @@ defmodule Wardmast.Sessions.BudgetWatch do
   end
 
   defp note(session, spent_usd, config, now, state) do
-    case type(session, SoftBudget.stop_note(spent_usd, config) <> "\r", state) do
+    case type_and_submit(session, SoftBudget.stop_note(spent_usd, config), state) do
       :ok ->
         session = record_note(session, now)
 
@@ -267,6 +277,15 @@ defmodule Wardmast.Sessions.BudgetWatch do
     do: DateTime.diff(now, noted_at, :millisecond) >= grace_ms
 
   defp grace_over?(_noted_at, _now, _grace_ms), do: false
+
+  # Two writes, the Enter `submit_delay_ms` after the text — see the
+  # moduledoc's policy, item 1, for why not one.
+  defp type_and_submit(session, text, state) do
+    with :ok <- type(session, text, state) do
+      if state.submit_delay_ms > 0, do: Process.sleep(state.submit_delay_ms)
+      type(session, "\r", state)
+    end
+  end
 
   defp type(session, bytes, state) do
     terminal = state.terminal || Sessions.terminal()
