@@ -96,6 +96,46 @@ defmodule Wardmast.Screenshots.ConfigTest do
       assert c.ready["timeout_seconds"] == 45
     end
 
+    # bd-bimkot: docs/screenshots.md promises the fallback to "the repo's `preview` settings", and
+    # `Preview.Config.resolve/2` reads `worker.repos.<repo>.preview`; resolve/2 used to read only
+    # the workspace-level `worker.preview`, so a repo whose start command lives in its own preview
+    # block resolved to "start_cmd is required" and the ReviewGate skipped its capture silently.
+    test "start_cmd, setup_cmd and ready inherit from the repo's own preview" do
+      workspace =
+        ws(%{
+          "preview" => %{"command" => "workspace-wide", "ready_timeout" => 30},
+          "repos" => %{
+            "app" => %{
+              "preview" => %{
+                "command" => "bin/repo-dev",
+                "setup" => "bin/repo-setup",
+                "ready_path" => "/healthz"
+              },
+              "screenshots" => %{"ui_paths" => ["assets/**"]}
+            }
+          }
+        })
+
+      assert {:ok, c} = Config.resolve(workspace, "app")
+      assert c.start_cmd == "bin/repo-dev"
+      assert c.setup_cmd == "bin/repo-setup"
+      assert c.ready["path"] == "/healthz"
+      # Keys the repo's preview leaves unset still come from the workspace preview.
+      assert c.ready["timeout_seconds"] == 30
+
+      repo_only =
+        ws(%{
+          "repos" => %{
+            "app" => %{
+              "preview" => %{"command" => "bin/repo-dev"},
+              "screenshots" => %{"ui_paths" => ["assets/**"]}
+            }
+          }
+        })
+
+      assert {:ok, %{start_cmd: "bin/repo-dev"}} = Config.resolve(repo_only, "app")
+    end
+
     test "explicit screenshots keys beat preview" do
       workspace =
         ws(%{
