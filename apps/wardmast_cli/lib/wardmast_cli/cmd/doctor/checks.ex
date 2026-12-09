@@ -1936,14 +1936,26 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
 
   defp check_claude_worker_credentials do
     case Client.get("/api/server/claude_credentials") do
-      {:ok, %{"accounts" => [_ | _] = accounts} = body} ->
-        body
-        |> Map.delete("accounts")
-        |> then(&claude_worker_credentials_result({:ok, &1}))
-        |> with_credential_health(accounts)
+      {:ok, body} when is_map(body) ->
+        accounts = Map.get(body, "accounts")
+        endpoints = Map.get(body, "endpoints", [])
+
+        base =
+          body
+          |> Map.drop(["accounts", "endpoints"])
+          |> then(&claude_worker_credentials_result({:ok, &1}, endpoints))
+
+        base =
+          if is_list(accounts) and accounts != [],
+            do: with_credential_health(base, accounts),
+            else: base
+
+        if is_list(endpoints) and endpoints != [],
+          do: with_endpoint_posture(base, endpoints),
+          else: base
 
       other ->
-        claude_worker_credentials_result(other)
+        claude_worker_credentials_result(other, [])
     end
   end
 
@@ -2003,13 +2015,61 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
   defp max_severity(_, :fail), do: :fail
   defp max_severity(_, other), do: other
 
-  defp claude_worker_credentials_result(response) do
+  defp with_endpoint_posture(%Result{} = result, endpoints) do
+    summary =
+      Enum.map_join(endpoints, "; ", fn ep ->
+        "#{ep["account"]}: #{ep["effective_endpoint"]}"
+      end)
+
+    issues =
+      Enum.flat_map(endpoints, fn ep ->
+        egress_msgs =
+          Enum.map(ep["egress_issues"] || [], fn issue ->
+            "#{ep["account"]} egress unconfined (#{issue})"
+          end)
+
+        cred_msgs =
+          if is_binary(ep["credential_issue"]) and ep["credential_issue"] != "",
+            do: ["#{ep["account"]} #{ep["credential_issue"]}"],
+            else: []
+
+        egress_msgs ++ cred_msgs
+      end)
+
+    detail = join_detail(result.detail, "endpoints: " <> summary)
+
+    if issues == [] do
+      %{result | detail: detail}
+    else
+      %{
+        result
+        | status: max_severity(result.status, :fail),
+          detail: join_detail(detail, Enum.join(issues, "; ")),
+          hint:
+            join_detail(
+              result.hint,
+              "Ensure non-default Claude accounts only run in workspaces with sandbox.backend=podman, " <>
+                "filtered egress (`allowlist` or `none` without `api.anthropic.com`), and valid `credential_ref` pointers."
+            )
+      }
+    end
+  end
+
+  defp claude_worker_credentials_result(response, endpoints) do
     case response do
-      {:ok, %{"checked" => 0, "missing" => []}} ->
+      {:ok, %{"checked" => 0, "missing" => []}} when endpoints == [] ->
         %Result{
           name: "claude worker credentials",
           status: :na,
           detail: "no workspace runs Claude",
+          blocks_readiness: false
+        }
+
+      {:ok, %{"checked" => 0, "missing" => []}} ->
+        %Result{
+          name: "claude worker credentials",
+          status: :ok,
+          detail: "0 Claude workspace(s)",
           blocks_readiness: false
         }
 

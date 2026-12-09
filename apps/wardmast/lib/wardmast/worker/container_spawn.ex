@@ -150,6 +150,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
   """
 
   alias Wardmast.Accounts.Credentials
+  alias Wardmast.Accounts.Endpoint
   alias Wardmast.Agents.Claude.ConfigDir
   alias Wardmast.Agents.Codex.AuthSync
   alias Wardmast.Agents.Codex.ConfigDir, as: CodexConfigDir
@@ -379,6 +380,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
          network: network,
          env:
            Wardmast.Forge.Trust.worker_env() ++
+             endpoint_env(provider, opts) ++
              container_env(spec, Keyword.get(opts, :git_material)) ++
              GitCredential.container_env(Keyword.get(opts, :git_material)) ++
              if(services, do: services.env, else: []) ++
@@ -867,7 +869,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
       arb_token: Keyword.get(opts, :arb_token),
       safe_defaults_exclude: policy.permissions.safe_defaults_exclude,
       worktree: worktree,
-      infra: Map.fetch!(@egress_infra, provider),
+      infra: egress_infra(provider, opts),
       tunnels: SecurityPolicy.egress_tunnels(policy) ++ projection.tunnels,
       grants: Withholding.grants(Keyword.get(opts, :task_id), projection)
     ]
@@ -904,6 +906,12 @@ defmodule Wardmast.Worker.ContainerSpawn do
   # that variable alone.
   defp container_env(spec, material),
     do: Jail.network_env(spec) ++ Jail.ssh_command(ssh_base(material), spec) ++ arb_host()
+
+  defp egress_infra("claude", opts), do: Endpoint.egress_infra(opts)
+  defp egress_infra(provider, _opts), do: Map.fetch!(@egress_infra, provider)
+
+  defp endpoint_env("claude", opts), do: Endpoint.spawn_env(opts)
+  defp endpoint_env(_provider, _opts), do: []
 
   defp ssh_base(%GitCredential.Material{kind: :deploy_key}),
     do: GitCredential.ssh_command(GitCredential.podman_key_path())
@@ -1199,7 +1207,9 @@ defmodule Wardmast.Worker.ContainerSpawn do
          tmp_dir: tmp_dir,
          prompt_paths: prompt_paths(Keyword.get(opts, :argv)),
          network: network,
-         env: container_env(spec, nil) ++ git.env ++ services.env ++ agy_remote_env(agy_key),
+         env:
+           endpoint_env(provider, opts) ++
+             container_env(spec, nil) ++ git.env ++ services.env ++ agy_remote_env(agy_key),
          services: services.presets,
          limits: remote_limits(node),
          task_id: Keyword.get(opts, :task_id)
@@ -2015,7 +2025,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
   # every provider account's credential (`WorkerEnv.secret_values/1`), the
   # credentials this spawn carries, and the run's MCP token. A list that cannot be
   # read means no seed, never an unredacted one.
-  @credential_env ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY OPENAI_API_KEY ARB_TOKEN)
+  @credential_env ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN AWS_BEARER_TOKEN_BEDROCK OPENAI_API_KEY ARB_TOKEN)
 
   defp transcript_secrets(request, port_args) do
     spawn_env =

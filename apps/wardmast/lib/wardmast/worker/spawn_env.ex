@@ -101,7 +101,8 @@ defmodule Wardmast.Worker.SpawnEnv do
   # worker may hold it. `Wardmast.Accounts.Census.credential_keys/0` covers the
   # account-managed subset; the Gemini adapter's API-key names are not in it.
   @own_credentials %{
-    "claude" => ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY),
+    "claude" =>
+      ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY AWS_BEARER_TOKEN_BEDROCK),
     "codex" => ~w(OPENAI_API_KEY CODEX_API_KEY),
     "gemini" => ~w(GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GENAI_API_KEY ANTIGRAVITY_API_KEY)
   }

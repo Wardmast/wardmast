@@ -336,7 +336,11 @@ defmodule Wardmast.Workflows.CodeReview.Checks do
   # bd-7r0qrj: allowlisted — the reviewer CLI must not inherit the server's
   # secrets or another provider's credential.
   defp build_invoke_env(workspace),
-    do: SpawnEnv.cmd_env(ConfigDir.env(workspace), "claude")
+    do:
+      SpawnEnv.cmd_env(
+        ConfigDir.env(workspace) ++ Wardmast.Accounts.Endpoint.spawn_env(workspace),
+        "claude"
+      )
 
   # POSIX single-quote escaping: wraps s in single quotes and escapes any
   # embedded single quote as '\''. Safe for arbitrary printable characters.

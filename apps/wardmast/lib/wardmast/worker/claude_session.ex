@@ -457,6 +457,8 @@ defmodule Wardmast.Worker.ClaudeSession do
                [
                  :arb_token,
                  :workspace,
+                 :account,
+                 :account_id,
                  :repo,
                  :image,
                  :podman,
@@ -537,6 +539,8 @@ defmodule Wardmast.Worker.ClaudeSession do
                  [
                    :arb_token,
                    :workspace,
+                   :account,
+                   :account_id,
                    :repo,
                    :base_branch,
                    :image,
@@ -2754,7 +2758,7 @@ defmodule Wardmast.Worker.ClaudeSession do
   # redaction list separately. Only known credential var names are scrubbed
   # here; non-secret pairs (`CLAUDE_CONFIG_DIR`, `ANTHROPIC_BASE_URL`) are
   # left alone.
-  @credential_env_keys ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY OPENAI_API_KEY)
+  @credential_env_keys ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN AWS_BEARER_TOKEN_BEDROCK OPENAI_API_KEY)
 
   defp credential_env_values(opts) do
     from_opts =

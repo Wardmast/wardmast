@@ -2189,6 +2189,46 @@ defmodule WardmastCli.Cmd.DoctorTest do
       refute result.blocks_readiness
     end
 
+    test "reports each Claude account's effective endpoint and fails when egress leaves it" do
+      endpoints = [
+        %{
+          "account" => "claude:default",
+          "kind" => "anthropic_api",
+          "effective_endpoint" => "anthropic_api (api.anthropic.com:443)",
+          "allowlist" => ["api.anthropic.com:443"],
+          "egress_confined" => true,
+          "egress_issues" => [],
+          "credential_issue" => nil
+        },
+        %{
+          "account" => "claude:corp",
+          "kind" => "custom_base_url",
+          "effective_endpoint" => "custom_base_url (https://gw.corp.internal)",
+          "allowlist" => ["gw.corp.internal:443"],
+          "egress_confined" => false,
+          "egress_issues" => [
+            "corp-ws: sandbox.egress is open (traffic can leave configured endpoint)"
+          ],
+          "credential_issue" => nil
+        }
+      ]
+
+      stub_routes(
+        base_routes() ++
+          [
+            {{"get", "/api/server/claude_credentials"},
+             {%{"checked" => 2, "missing" => [], "endpoints" => endpoints}, 200}}
+          ]
+      )
+
+      {out, _err, exit_code} = capture(fn -> Doctor.run(["--all"]) end)
+      assert exit_code == 1
+      assert out =~ "[fail] claude worker credentials"
+      assert out =~ "claude:default: anthropic_api (api.anthropic.com:443)"
+      assert out =~ "claude:corp: custom_base_url (https://gw.corp.internal)"
+      assert out =~ "sandbox.egress is open"
+    end
+
     test "grok auth: n/a when disabled, reports state when enabled" do
       stub_routes(
         base_routes() ++

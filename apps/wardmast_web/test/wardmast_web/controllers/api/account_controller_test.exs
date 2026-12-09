@@ -944,4 +944,51 @@ defmodule WardmastWeb.Api.AccountControllerTest do
       assert %{"error" => %{"type" => "invalid_request"}} = json_response(conn, 400)
     end
   end
+
+  describe "POST / PATCH endpoint_config" do
+    test "creates and updates Claude endpoint_config via REST and 422s on literal credential_ref",
+         %{conn: conn} do
+      conn =
+        post(conn, ~p"/api/accounts", %{
+          provider: "claude",
+          slug: "rest-ep",
+          endpoint_config: %{
+            kind: "custom_base_url",
+            base_url: "https://gw.corp.example:8443/v1",
+            credential_ref: "env:CORP_CLAUDE_KEY"
+          }
+        })
+
+      created = json_response(conn, 201)
+      assert created["endpoint_config"]["kind"] == "custom_base_url"
+      assert created["endpoint_config"]["base_url"] == "https://gw.corp.example:8443/v1"
+      assert created["endpoint_config"]["credential_ref"] == "env:CORP_CLAUDE_KEY"
+
+      patched =
+        json_response(
+          patch(conn, ~p"/api/accounts/rest-ep", %{
+            endpoint_config: %{
+              kind: "bedrock",
+              region: "us-gov-west-1",
+              base_url: nil
+            }
+          }),
+          200
+        )
+
+      assert patched["endpoint_config"]["kind"] == "bedrock"
+      assert patched["endpoint_config"]["region"] == "us-gov-west-1"
+      refute Map.has_key?(patched["endpoint_config"], "base_url")
+
+      bad =
+        patch(conn, ~p"/api/accounts/rest-ep", %{
+          endpoint_config: %{credential_ref: "sk-ant-raw-literal"}
+        })
+
+      assert %{"error" => %{"type" => "validation_error", "message" => msg}} =
+               json_response(bad, 422)
+
+      assert msg =~ "credential_ref"
+    end
+  end
 end
