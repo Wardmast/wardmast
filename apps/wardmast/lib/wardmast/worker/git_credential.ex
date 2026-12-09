@@ -307,7 +307,7 @@ defmodule Wardmast.Worker.GitCredential do
   defp default_api_url(url, _host, _gitlab?) when is_binary(url) and url != "", do: url
   defp default_api_url(other, _host, true), do: other
   defp default_api_url(other, host, false) when host in ["github.com", ""], do: other
-  defp default_api_url(other, host, false) when is_binary(host), do: "https://#{host}/api/v3"
+  defp default_api_url(_other, host, false) when is_binary(host), do: "https://#{host}/api/v3"
   defp default_api_url(other, _host, false), do: other
 
   defp parse_entry(entry) do
