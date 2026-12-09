@@ -2380,7 +2380,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
       |> split_env(Map.get(request, :credential_env_vars, []))
       |> elem(0)
 
-  defp split_env(pairs, cred_vars \\ []) do
+  defp split_env(pairs, cred_vars) do
     Enum.split_with(pairs, fn {name, _} ->
       name in cred_vars or not client_name?(name)
     end)
