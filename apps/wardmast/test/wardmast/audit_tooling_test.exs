@@ -133,6 +133,20 @@ defmodule Wardmast.AuditToolingTest do
       assert alias_body =~ "dialyzer"
     end
 
+    test "runs hex.audit before tasks that load formatter plugins or compile the app" do
+      alias_body = audit_alias_body()
+
+      {hex_idx, _} = :binary.match(alias_body, "\"hex.audit\"")
+      {format_idx, _} = :binary.match(alias_body, "\"format --check-formatted\"")
+      {compile_idx, _} = :binary.match(alias_body, "\"compile --warnings-as-errors\"")
+
+      assert hex_idx < format_idx,
+             "hex.audit must run before format --check-formatted (Phoenix.LiveView.HTMLFormatter compiles/loads deps and prunes :hex)"
+
+      assert hex_idx < compile_idx,
+             "hex.audit must run before compile --warnings-as-errors"
+    end
+
     test "is registered on the umbrella root project" do
       assert "audit" in Enum.map(Keyword.keys(Mix.Project.config()[:aliases] || []), &to_string/1) or
                read!("mix.exs") =~ "audit: [",

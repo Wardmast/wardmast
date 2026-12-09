@@ -224,12 +224,14 @@ defmodule Wardmast.Umbrella.MixProject do
       # sibling codebases (app, my-app) run. Ordered cheapest-first so a
       # formatting slip fails in seconds rather than after dialyzer's PLT work.
       # `format --check-formatted` (not `format`) deliberately: audit reports,
-      # it never rewrites. `hex.audit` runs before tasks that load the app so
-      # `:hex` does not need to be in `:extra_applications`.
+      # it never rewrites. `hex.audit` runs first — before `format` loads the
+      # `Phoenix.LiveView.HTMLFormatter` plugin (which compiles/loads deps and
+      # prunes archive paths, hiding `hex.audit` unless `:hex` is in
+      # `:extra_applications`).
       audit: [
+        "hex.audit",
         "deps.unlock --check-unused",
         "format --check-formatted",
-        "hex.audit",
         "compile --warnings-as-errors",
         "credo --strict",
         # Sobelow refuses to scan an umbrella root ("each application should
