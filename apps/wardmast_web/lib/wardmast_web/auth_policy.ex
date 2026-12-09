@@ -11,7 +11,7 @@ defmodule WardmastWeb.AuthPolicy do
   |---|---|---|
   | `:idle_timeout` | `WARDMAST_SESSION_IDLE_TIMEOUT` | dashboard session rejected after this long without a request (default: off) |
   | `:max_age` | `WARDMAST_SESSION_MAX_AGE` | absolute dashboard session lifetime (default 604800 = 7 days) |
-    | `:lockout_max_attempts` | `WARDMAST_AUTH_LOCKOUT_MAX_ATTEMPTS` | failed attempts in the window that trigger a lockout (default: off) |
+  | `:lockout_max_attempts` | `WARDMAST_AUTH_LOCKOUT_MAX_ATTEMPTS` | failed attempts in the window that trigger a lockout (default: off) |
   | `:lockout_window` | `WARDMAST_AUTH_LOCKOUT_WINDOW` | counting window (default 300) |
   | `:lockout_duration` | `WARDMAST_AUTH_LOCKOUT_DURATION` | lockout length (default 900) |
   | `:banner` | `WARDMAST_LOGIN_BANNER` | system-use notice shown before sign-in (default: none) |
@@ -52,7 +52,7 @@ defmodule WardmastWeb.AuthPolicy do
   @doc "The system-use banner text, or `nil`."
   @spec banner() :: String.t() | nil
   def banner do
-    case raw(:banner, "WARDMAST_LOGIN_BANNER") do
+    case setting(:banner, "WARDMAST_LOGIN_BANNER") do
       text when is_binary(text) -> if String.trim(text) == "", do: nil, else: text
       _ -> nil
     end
@@ -66,7 +66,7 @@ defmodule WardmastWeb.AuthPolicy do
   end
 
   defp integer(key, env, default) do
-    case raw(key, env) do
+    case setting(key, env) do
       n when is_integer(n) ->
         n
 
@@ -81,7 +81,7 @@ defmodule WardmastWeb.AuthPolicy do
     end
   end
 
-  defp raw(key, env) do
+  defp setting(key, env) do
     case Application.get_env(:wardmast_web, __MODULE__, [])[key] do
       nil -> Wardmast.Env.get(env)
       value -> value
