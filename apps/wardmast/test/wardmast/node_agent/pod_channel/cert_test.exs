@@ -81,4 +81,20 @@ defmodule Wardmast.NodeAgent.PodChannel.CertTest do
 
     assert {:ok, _} = :public_key.pkix_path_validation(ca.der, [leaf.der], [])
   end
+
+  test "SubjectKeyIdentifier uses truncated SHA-256 rather than SHA-1", %{ca: ca} do
+    tbs = ca.der |> :public_key.pkix_decode_cert(:otp) |> elem(1)
+    extensions = elem(tbs, 10)
+
+    {:Extension, {2, 5, 29, 14}, false, ski} =
+      Enum.find(extensions, &(elem(&1, 1) == {2, 5, 29, 14}))
+
+    {:ECPoint, pub_point} = elem(elem(tbs, 7), 2)
+
+    expected_sha256_prefix = binary_part(:crypto.hash(:sha256, pub_point), 0, 20)
+    sha1 = :crypto.hash(:sha, pub_point)
+
+    assert ski == expected_sha256_prefix
+    refute ski == sha1
+  end
 end

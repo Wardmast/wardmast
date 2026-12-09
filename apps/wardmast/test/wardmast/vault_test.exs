@@ -123,6 +123,35 @@ defmodule Wardmast.VaultTest do
     end
   end
 
+  describe "validate_fips_ciphers!/1" do
+    test "accepts AES-256-GCM with 32-byte key and 12-byte IV" do
+      key = :crypto.strong_rand_bytes(32)
+      ciphers = [{:default, {Cloak.Ciphers.AES.GCM, tag: "AES.GCM.V1", key: key, iv_length: 12}}]
+      assert :ok = Vault.validate_fips_ciphers!(ciphers)
+    end
+
+    test "rejects non-GCM Cloak ciphers under FIPS mode" do
+      key = :crypto.strong_rand_bytes(32)
+      ciphers = [{:default, {Cloak.Ciphers.AES.CTR, tag: "AES.CTR.V1", key: key}}]
+
+      assert_raise RuntimeError, ~r/not permitted under FIPS mode/, fn ->
+        Vault.validate_fips_ciphers!(ciphers)
+      end
+    end
+
+    test "rejects non-256-bit keys or non-12-byte IVs under FIPS mode" do
+      ciphers = [
+        {:default,
+         {Cloak.Ciphers.AES.GCM,
+          tag: "AES.GCM.V1", key: :crypto.strong_rand_bytes(16), iv_length: 12}}
+      ]
+
+      assert_raise RuntimeError, ~r/32-byte key and 12-byte IV/, fn ->
+        Vault.validate_fips_ciphers!(ciphers)
+      end
+    end
+  end
+
   describe "old_key/0" do
     test "returns nil when WARDMAST_CLOAK_KEY_OLD is unset (no rotation in progress)" do
       System.delete_env("WARDMAST_CLOAK_KEY_OLD")
@@ -262,6 +291,25 @@ defmodule Wardmast.VaultTest do
       {:ok, post_rotation_config} = Vault.init([])
       assert {:ok, ^plaintext} = Cloak.Vault.decrypt(post_rotation_config, new_ciphertext)
       assert {:error, _} = Cloak.Vault.decrypt(post_rotation_config, old_ciphertext)
+    end
+
+    test "every configured cipher is authenticated AES.GCM (EEF-CVE-2026-95105 guard)" do
+      System.put_env("WARDMAST_CLOAK_KEY", Base.encode64(:crypto.strong_rand_bytes(32)))
+      System.put_env("WARDMAST_CLOAK_KEY_OLD", Base.encode64(:crypto.strong_rand_bytes(32)))
+      System.put_env("WARDMAST_CLOAK_KEY_GENERATION", "2")
+
+      {:ok, config} = Vault.init([])
+
+      for {_name, {cipher_mod, _opts}} <- config[:ciphers] do
+        assert cipher_mod == Cloak.Ciphers.AES.GCM
+      end
+
+      # Authenticated GCM rejects bit-flipped ciphertext rather than returning forged plaintext
+      # (Cloak 1.1.4's AES.GCM.decrypt/2 wraps `:crypto`'s `:error` return as `{:ok, :error}`).
+      ciphertext = Cloak.Vault.encrypt!(config, "role=user ")
+      <<prefix::binary-size(byte_size(ciphertext) - 1), last_byte>> = ciphertext
+      tampered = <<prefix::binary, Bitwise.bxor(last_byte, 0xFF)>>
+      assert Cloak.Vault.decrypt(config, tampered) == {:ok, :error}
     end
   end
 end

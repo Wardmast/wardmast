@@ -11,3 +11,4 @@
 # "this build pins no update-signing key". Add the line in the commit that
 # follows the operator's key creation (see the deployment notes of bd-4sx1tl),
 # and keep the previous line next to the new one for one release when rotating.
+k1 o0/hDem46Ed9fxV2D2v05gavAvYthxc9/USWXZNaJL8=

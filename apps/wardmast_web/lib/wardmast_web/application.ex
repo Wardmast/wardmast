@@ -41,17 +41,20 @@ defmodule WardmastWeb.Application do
     WardmastWeb.VersionHelper.init_cache()
 
     warn_if_bound_off_loopback()
+    enforce_endpoint_fips!()
 
     [
       WardmastWeb.Telemetry,
       # Outbound HTTP pool for the Anthropic proxy (bd-5boun6) — forwards Claude
       # CLI traffic to api.anthropic.com and streams SSE responses back.
-      {Finch, name: WardmastWeb.Finch},
+      {Finch, name: WardmastWeb.Finch, pools: Wardmast.Fips.finch_pools()},
       # Routes Wardmast.MCP session ids → their open GET /mcp SSE streams so
       # server-initiated messages reach the right client (WardmastWeb.MCP.Session).
       {Registry, keys: :unique, name: WardmastWeb.MCP.Session.registry()},
       # One-time dashboard login tokens (bd-3gycsz).
       WardmastWeb.DashboardAuth.LoginTokens,
+      # Failed-authentication lockout counters (bd-699lmv).
+      WardmastWeb.AuthLockout,
       # Slot table for the `/api` concurrency limit (bd-66anxj).
       WardmastWeb.Plugs.ApiConcurrencyLimit.Counter,
       # Start a worker by calling: WardmastWeb.Worker.start_link(arg)
@@ -119,14 +122,78 @@ defmodule WardmastWeb.Application do
     end
   end
 
+  @fips_live_view_signing_salt "0ekr3cZr-fips-16b"
+  @min_fips_pbkdf2_salt_bytes 16
+
+  @doc """
+  Restricts `WardmastWeb.Endpoint`'s `:https` listener options to FIPS-approved
+  TLS versions, cipher suites, curves, and signature algorithms when FIPS mode
+  is active. No-op when FIPS is disabled or `:https` is not configured.
+  """
+  @spec apply_fips_https(keyword(), boolean()) :: keyword()
+  def apply_fips_https(endpoint_config, fips? \\ Wardmast.Fips.enabled?())
+      when is_list(endpoint_config) do
+    if fips? and Keyword.keyword?(endpoint_config[:https]) do
+      Keyword.update!(endpoint_config, :https, &Wardmast.Fips.merge_bandit_https_options/1)
+    else
+      endpoint_config
+    end
+  end
+
+  @doc """
+  Ensures `WardmastWeb.Endpoint`'s `:live_view` `:signing_salt` is at least
+  16 bytes when FIPS mode is active, satisfying OpenSSL FIPS PBKDF2 lower-bound
+  checks. Leaves custom salts >= 16 bytes and non-FIPS configs untouched.
+
+  Note: `Phoenix.LiveView.Utils.salt!/1` requires a binary `:signing_salt`
+  (it rejects `{M, f, a}` tuples), so this is adjusted on the endpoint config
+  before `WardmastWeb.Endpoint` starts rather than via an MFA.
+  """
+  @spec apply_fips_live_view(keyword(), boolean()) :: keyword()
+  def apply_fips_live_view(endpoint_config, fips? \\ Wardmast.Fips.enabled?())
+      when is_list(endpoint_config) do
+    if fips? do
+      lv_opts = Keyword.get(endpoint_config, :live_view, [])
+      salt = Keyword.get(lv_opts, :signing_salt)
+
+      if is_binary(salt) and byte_size(salt) >= @min_fips_pbkdf2_salt_bytes do
+        endpoint_config
+      else
+        Keyword.put(
+          endpoint_config,
+          :live_view,
+          Keyword.put(lv_opts, :signing_salt, @fips_live_view_signing_salt)
+        )
+      end
+    else
+      endpoint_config
+    end
+  end
+
+  defp enforce_endpoint_fips! do
+    cfg = Application.get_env(:wardmast_web, WardmastWeb.Endpoint, [])
+
+    updated =
+      cfg
+      |> apply_fips_https()
+      |> apply_fips_live_view()
+
+    if updated != cfg do
+      Application.put_env(:wardmast_web, WardmastWeb.Endpoint, updated)
+    end
+  end
+
   # Tell Phoenix to update the endpoint configuration
   # whenever the application is updated.
   @impl true
   def config_change(changed, _new, removed) do
     # No Endpoint runs in agent mode, so there is nothing to reconfigure.
-    if Wardmast.NodeAgent.agent?(),
-      do: :ok,
-      else: WardmastWeb.Endpoint.config_change(changed, removed)
+    if Wardmast.NodeAgent.agent?() do
+      :ok
+    else
+      enforce_endpoint_fips!()
+      WardmastWeb.Endpoint.config_change(changed, removed)
+    end
 
     :ok
   end

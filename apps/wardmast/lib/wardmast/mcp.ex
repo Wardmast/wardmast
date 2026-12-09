@@ -89,7 +89,7 @@ defmodule Wardmast.MCP do
 
   @doc "Scope-token TTL in seconds (default 24h). Used for coordinator tokens."
   @spec max_age() :: pos_integer()
-  def max_age, do: config(:max_age, @default_max_age)
+  def max_age, do: capped(config(:max_age, @default_max_age))
 
   @doc """
   Scope-token TTL for **worker** spawns in seconds (default 4h).
@@ -101,7 +101,24 @@ defmodule Wardmast.MCP do
       config :wardmast, Wardmast.MCP, worker_max_age: 7_200   # 2h
   """
   @spec worker_max_age() :: pos_integer()
-  def worker_max_age, do: config(:worker_max_age, @default_worker_max_age)
+  def worker_max_age, do: capped(config(:worker_max_age, @default_worker_max_age))
+
+  # bd-699lmv: `token_default_ttl` (config `:token_default_ttl` here, or
+  # `WARDMAST_TOKEN_DEFAULT_TTL`) caps every minted token TTL; unset keeps the
+  # defaults above.
+  defp capped(ttl) do
+    case config(:token_default_ttl) || env_ttl() do
+      cap when is_integer(cap) -> min(ttl, cap)
+      _ -> ttl
+    end
+  end
+
+  defp env_ttl do
+    case Integer.parse(Wardmast.Env.get("WARDMAST_TOKEN_DEFAULT_TTL") || "") do
+      {n, ""} -> n
+      _ -> nil
+    end
+  end
 
   @doc "The dispatch-recursion depth cap a coordinator token may reach (Phase 2)."
   @spec max_depth() :: non_neg_integer()

@@ -5,6 +5,10 @@ defmodule Wardmast.Repo do
   # Don't open unnecessary transactions — will default to false in Ash 4.0
   def prefer_transaction?, do: false
 
+  # Matches the SQLite version bundled by exqlite.
+  @impl true
+  def min_sqlite_version, do: %Version{major: 3, minor: 55, patch: 0}
+
   @impl true
   def init(_type, config) do
     db_path = Keyword.get(config, :database, "")

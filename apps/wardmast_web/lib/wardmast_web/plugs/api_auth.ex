@@ -49,6 +49,7 @@ defmodule WardmastWeb.Plugs.ApiAuth do
   alias Wardmast.Guardrails.SelfGrant
   alias Wardmast.MCP.Scope
   alias WardmastWeb.ApiPolicy
+  alias WardmastWeb.AuthLockout
   alias WardmastWeb.ErrorResponse
   alias WardmastWeb.Loopback
   alias WardmastWeb.Plugs.WorkerBridge
@@ -75,6 +76,7 @@ defmodule WardmastWeb.Plugs.ApiAuth do
     else
       {:error, :unauthenticated, message} -> halt_with(conn, :unauthenticated, message)
       {:error, :forbidden, message} -> halt_with(conn, :forbidden, message)
+      {:error, :locked, seconds} -> halt_locked(conn, seconds)
     end
   end
 
@@ -127,11 +129,11 @@ defmodule WardmastWeb.Plugs.ApiAuth do
   defp authenticate_presented(conn, remote_ip) do
     case get_req_header(conn, "authorization") do
       ["Bearer " <> token] ->
-        case Scope.from_token(String.trim(token)) do
-          {:ok, scope} -> {:ok, scope}
-          {:error, :expired} -> {:error, :unauthenticated, "Bearer token expired"}
-          {:error, :revoked} -> {:error, :unauthenticated, "Bearer token revoked (session ended)"}
-          {:error, _} -> {:error, :unauthenticated, "Invalid Bearer token"}
+        key = AuthLockout.source_key(conn)
+
+        case AuthLockout.locked?(key) do
+          nil -> verify_bearer(String.trim(token), key)
+          left -> {:error, :locked, left}
         end
 
       _ ->
@@ -140,6 +142,24 @@ defmodule WardmastWeb.Plugs.ApiAuth do
           else: {:error, :unauthenticated, "Authorization: Bearer <token> required"}
     end
   end
+
+  # A bad bearer counts toward the source's lockout (bd-699lmv); a good one
+  # clears it.
+  defp verify_bearer(token, key) do
+    case Scope.from_token(token) do
+      {:ok, scope} ->
+        AuthLockout.clear(key)
+        {:ok, scope}
+
+      {:error, reason} ->
+        AuthLockout.record_failure(key, source: "api bearer")
+        {:error, :unauthenticated, bearer_message(reason)}
+    end
+  end
+
+  defp bearer_message(:expired), do: "Bearer token expired"
+  defp bearer_message(:revoked), do: "Bearer token revoked (session ended)"
+  defp bearer_message(_), do: "Invalid Bearer token"
 
   # The pipeline runs after routing, so the matched route's pattern
   # ("/api/issues/:id") is what the policy table is keyed by.
@@ -152,6 +172,22 @@ defmodule WardmastWeb.Plugs.ApiAuth do
 
   @verbs %{"GET" => :get, "POST" => :post, "PUT" => :put, "PATCH" => :patch, "DELETE" => :delete}
   defp verb(method), do: Map.get(@verbs, method, :unknown)
+
+  defp halt_locked(conn, seconds) do
+    body = %{
+      "error" => %{
+        "type" => "locked_out",
+        "message" => "Too many failed authentication attempts; retry in #{seconds}s",
+        "details" => %{"retry_after" => seconds}
+      }
+    }
+
+    conn
+    |> put_resp_header("retry-after", Integer.to_string(seconds))
+    |> put_resp_content_type("application/json")
+    |> send_resp(429, Jason.encode!(body))
+    |> halt()
+  end
 
   defp halt_with(conn, kind, message), do: ErrorResponse.halt_with(conn, kind, message)
 end

@@ -72,4 +72,20 @@ defmodule WardmastCli.Scripts.WardWrapperTest do
     assert status != 0
     assert out =~ "WARD_ESCRIPT"
   end
+
+  test "WARDMAST_FIPS=1 fails fast on a non-FIPS release and configures OpenSSL on a FIPS one", %{
+    tmp_dir: dir
+  } do
+    root = fake_release!(dir)
+    {out, status} = run(root, ["--version"], [{"WARDMAST_FIPS", "1"}])
+    assert status != 0
+    assert out =~ "WARDMAST_FIPS=1 requested"
+
+    File.mkdir_p!(Path.join(root, "openssl/ossl-modules"))
+    File.write!(Path.join(root, "openssl/openssl.cnf"), "openssl_conf = openssl_init\n")
+    File.write!(Path.join(root, "openssl/ossl-modules/fips.so"), "FIPS")
+
+    {out, 0} = run(root, ["--version"], [{"WARDMAST_FIPS", "1"}])
+    assert out =~ "-crypto fips_mode true"
+  end
 end
