@@ -40,7 +40,10 @@ defmodule Wardmast.Sessions.LaunchGate do
   ## Which account, which launches
 
   The account named by the launch's `:account` (a slug, `claude:slug` or an
-  id), else the workspace's Claude account (`Wardmast.Quota.account_id/2`).
+  id), else the one the session's spend is metered under — the hop
+  `Wardmast.Sessions.UsageIngest` takes: the workspace's Claude account
+  (`Wardmast.Quota.account_id/2`), else the install-wide one
+  (`Wardmast.Accounts.Resolver.install_account_id/1`, read without minting).
   Only a plain coordinator launch is gated —
   `Wardmast.Sessions.CoordinatorDefaults.subject?/1`, the same scope as T9's
   spend defaults; a relaunch is a launch and is gated too.
@@ -50,6 +53,7 @@ defmodule Wardmast.Sessions.LaunchGate do
 
   alias Wardmast.Accounts
   alias Wardmast.Accounts.ProviderAccount
+  alias Wardmast.Accounts.Resolver
   alias Wardmast.Quota
   alias Wardmast.Quota.Gate
   alias Wardmast.Sessions.CoordinatorDefaults
@@ -177,8 +181,16 @@ defmodule Wardmast.Sessions.LaunchGate do
   defp account_id(opts) do
     case Keyword.get(opts, :account) do
       ref when is_binary(ref) and ref != "" -> named_account_id(ref)
-      _ -> Quota.account_id(Keyword.get(opts, :workspace_id), :claude)
+      _ -> metered_account_id(Keyword.get(opts, :workspace_id))
     end
+  end
+
+  # The account the session's spend is metered under — the hop
+  # `Wardmast.Sessions.UsageIngest` takes for it: the workspace's Claude link,
+  # else (a cross-workspace session, or an unlinked workspace) the install-wide
+  # account a workspace-less spawn is metered under, read without minting one.
+  defp metered_account_id(workspace_id) do
+    Quota.account_id(workspace_id, :claude) || Resolver.install_account_id(:claude)
   end
 
   # A bare slug is a Claude one — the same qualification

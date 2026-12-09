@@ -189,5 +189,28 @@ defmodule Wardmast.Sessions.LaunchGateTest do
       assert {:error, {:quota_near_limit, %{account_id: ^account_id}}} =
                LaunchGate.check(account: account_id)
     end
+
+    # The index's default launch: no workspace, no account. Its spend is
+    # metered under the install-wide account (`UsageIngest`'s hop), so that is
+    # the one whose quota is read.
+    test "a cross-workspace launch reads the install-wide account" do
+      put_policy(:refuse)
+
+      account =
+        Ash.create!(Wardmast.Accounts.ProviderAccount, %{provider: :claude, slug: "personal"})
+
+      Ash.create!(AnthropicQuota, %{
+        provider_account_id: account.id,
+        provider: "claude",
+        captured_at: DateTime.utc_now() |> DateTime.truncate(:second),
+        status_5h: "allowed",
+        utilization_5h: 0.92
+      })
+
+      account_id = account.id
+
+      assert {:error, {:quota_near_limit, %{account_id: ^account_id, account: "claude:personal"}}} =
+               launch([])
+    end
   end
 end
