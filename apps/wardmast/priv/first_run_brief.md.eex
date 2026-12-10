@@ -1,0 +1,22 @@
+<%
+  has_workspace? = Map.get(assigns, :has_workspace?, false)
+  workspace_count = Map.get(assigns, :workspace_count, 0)
+  workspaces = Map.get(assigns, :workspaces, [])
+  has_repos? = Map.get(assigns, :has_repos?, false)
+  repo_count = Map.get(assigns, :repo_count, 0)
+  has_tracker? = Map.get(assigns, :has_tracker?, false)
+  has_account? = Map.get(assigns, :has_account?, false)
+  can_dispatch? = Map.get(assigns, :can_dispatch?, false)
+  reopened? = Map.get(assigns, :completed) == false
+  workspace_names = Enum.map_join(workspaces, ", ", fn w -> "#{w.name} (#{w.prefix})" end)
+%><%= if reopened? do %>Welcome back to Wardmast — the operator asked to show the first-run coordinator intro again. Walk them concisely through this checklist.<% else %>Welcome to Wardmast — this looks like a first-run coordinator session. Greet the operator concisely and walk them through this setup checklist.<% end %>
+
+1. **Run doctor**: run `ward doctor` (or `ward server doctor`) from your shell to check server health, credentials, sandboxes, and host prerequisites, and summarize any warnings or failures.
+2. **Check setup via MCP**:
+   - **Workspace**: <%= if has_workspace? do %>Found <%= workspace_count %> workspace(s): <%= workspace_names %>. Call `workspace_list` and `workspace_show` / `workspace_config_overview` to inspect.<% else %>No workspace exists yet. Call `workspace_list` to confirm, and offer to help create the first workspace (via `/welcome`, `/workspaces`, or `ward workspace create <name> --prefix <prefix>`).<% end %>
+   - **Repos**: <%= if has_repos? do %>Found <%= repo_count %> configured repo(s). Call `repo_list` to verify paths and target branches.<% else %>No repos configured yet. Call `repo_list` to confirm, and offer to register a local git checkout (`workspace_config_set` on `repo_paths.<name>`, `/welcome`, or `/workspaces`).<% end %>
+   - **Tracker**: <%= if has_tracker? do %>An external tracker is configured. Call `workspace_config_overview` (and `tracker_list_issues`) to confirm connectivity.<% else %>No external tracker configured (`none`). Confirm if local-only tickets are intended, or offer to configure GitHub, GitLab, Jira, Linear, or Shortcut via `workspace_config_set` or `/workspaces`.<% end %>
+   - **Accounts**: <%= if has_account? do %>At least one provider account is connected. Call `account_list` to inspect account health and limits.<% else %>No provider account connected yet. Call `account_list` to confirm, and point the operator to `/providers` or `ward account login` to connect one.<% end %>
+3. **Offer to create the first workspace and ticket**: Offer to help create the first workspace (if missing) and file the first ticket using `ticket_create` via MCP (new tickets start in Backlog).
+4. **Explain dispatch is off**: <%= if can_dispatch? do %>Note that hosted coordinator sessions launch with worker dispatch off (`can_dispatch: false`) by default to prevent accidental spend; this session currently has dispatch enabled, while new tickets still land in Backlog until promoted.<% else %>Explain that worker dispatch is currently **off** for this session (`can_dispatch: false`, the safe default so no workers or API spend start unexpectedly). Tickets created in Backlog will not dispatch until the operator promotes/dispatches explicitly or relaunches with "Can dispatch workers" enabled.<% end %>
+5. **Clear first-run when done**: Once the walkthrough is complete (or the operator asks to skip it), call `installation_config_set` with `key: "coordinator.first_run_completed"` and `value: true` (or `ward settings set coordinator.first_run_completed true`) so future sessions start without this intro. The operator can re-enable it anytime from the session dock ("Show intro again").

@@ -162,9 +162,11 @@ defmodule WardmastWeb.SessionDockLive do
   alias Wardmast.Sessions
   alias Wardmast.Sessions.BridgeVerification
   alias Wardmast.Sessions.DisplayName
+  alias Wardmast.Sessions.FirstRun
   alias Wardmast.Sessions.IdleReaper
   alias Wardmast.Sessions.Transcript
   alias Wardmast.Sessions.TranscriptReplay
+  alias Wardmast.Settings
   alias WardmastWeb.CoreComponents.Data
   alias WardmastWeb.SessionIndexLive
   alias WardmastWeb.SessionReadiness
@@ -226,6 +228,7 @@ defmodule WardmastWeb.SessionDockLive do
     socket =
       if connected?(socket) do
         Phoenix.PubSub.subscribe(Wardmast.PubSub, Sessions.lifecycle_topic())
+        Phoenix.PubSub.subscribe(Wardmast.PubSub, Settings.topic())
         Process.send_after(self(), :idle_tick, @idle_tick_ms)
         start_load(socket)
       else
@@ -271,6 +274,7 @@ defmodule WardmastWeb.SessionDockLive do
      # bd-c18nyt: the empty roster's readiness checklist, read when the roster
      # opens (this view is chrome on every page; the probes are not free).
      |> assign(:readiness, nil)
+     |> assign(:first_run?, false)
      |> assign(:launch_auth_mode, "seeded_credentials")
      # bd-oqkeso: filled by `refresh_launch_providers/1` when the panel opens.
      |> assign(:launch_accounts, [])
@@ -355,9 +359,35 @@ defmodule WardmastWeb.SessionDockLive do
       end
 
     socket =
-      if socket.assigns.roster_open?, do: socket, else: SessionIndexLive.start_readiness(socket)
+      if socket.assigns.roster_open? do
+        socket
+      else
+        socket
+        |> SessionIndexLive.start_readiness()
+        |> assign(:first_run?, FirstRun.first_run?())
+      end
 
     {:noreply, assign(socket, :roster_open?, not socket.assigns.roster_open?)}
+  end
+
+  def handle_event("show_intro_again", _params, socket) do
+    case FirstRun.show_again() do
+      {:ok, _} ->
+        {:noreply, socket |> clear_dock_error() |> assign(:first_run?, true)}
+
+      {:error, reason} ->
+        {:noreply, put_dock_error(socket, "Could not arm intro: #{describe(reason)}")}
+    end
+  end
+
+  def handle_event("dismiss_intro", _params, socket) do
+    case FirstRun.complete() do
+      {:ok, _} ->
+        {:noreply, socket |> clear_dock_error() |> assign(:first_run?, FirstRun.first_run?())}
+
+      {:error, reason} ->
+        {:noreply, put_dock_error(socket, "Could not dismiss intro: #{describe(reason)}")}
+    end
   end
 
   def handle_event("recheck_readiness", _params, socket),
@@ -428,6 +458,7 @@ defmodule WardmastWeb.SessionDockLive do
        |> assign(:launch_open?, false)
        |> assign(:launch_error, nil)
        |> assign(:roster_open?, false)
+       |> assign(:first_run?, FirstRun.first_run?())
        |> SessionIndexLive.reset_launch_params()
        |> persist()}
     else
@@ -714,6 +745,10 @@ defmodule WardmastWeb.SessionDockLive do
     {:noreply, socket}
   end
 
+  def handle_info({:installation_settings_changed, :coordinator_first_run_completed}, socket) do
+    {:noreply, assign(socket, :first_run?, FirstRun.first_run?())}
+  end
+
   # The lifecycle topic is shared, and a sticky child outlives the page it was
   # rendered from — anything else that lands here is not this view's business.
   def handle_info(_message, socket), do: {:noreply, socket}
@@ -722,8 +757,11 @@ defmodule WardmastWeb.SessionDockLive do
   # re-read the sessions inline while this was out: that list is the newer
   # one, so it stands and only the workspaces are taken from here.
   @impl true
-  def handle_async(:load, {:ok, {sessions, workspaces}}, socket) do
-    socket = assign(socket, :workspaces, workspaces)
+  def handle_async(:load, {:ok, {sessions, workspaces, first_run?}}, socket) do
+    socket =
+      socket
+      |> assign(:workspaces, workspaces)
+      |> assign(:first_run?, first_run?)
 
     if socket.assigns.load_state == :loaded,
       do: {:noreply, socket},
@@ -812,7 +850,7 @@ defmodule WardmastWeb.SessionDockLive do
     receive do
       {:EXIT, _view, _reason} -> exit(:shutdown)
     after
-      0 -> {sessions, SessionIndexLive.workspaces()}
+      0 -> {sessions, SessionIndexLive.workspaces(), FirstRun.first_run?()}
     end
   end
 
@@ -1172,6 +1210,7 @@ defmodule WardmastWeb.SessionDockLive do
         launch_provider={@launch_provider}
         launch_providers={@launch_providers}
         readiness={@readiness}
+        first_run?={@first_run?}
         launch_auth_mode={@launch_auth_mode}
         launch_accounts={@launch_accounts}
         launch_account={@launch_account}
@@ -1550,6 +1589,7 @@ defmodule WardmastWeb.SessionDockLive do
   attr :launch_provider, :string, default: "claude_code"
   attr :launch_providers, :list, default: nil
   attr :readiness, :map, default: nil
+  attr :first_run?, :boolean, default: false
   attr :launch_auth_mode, :string, required: true
   attr :launch_accounts, :list, default: []
   attr :launch_account, :string, default: nil
@@ -1696,6 +1736,40 @@ defmodule WardmastWeb.SessionDockLive do
             </button>
           </li>
         </ul>
+
+        <div
+          :if={@load_state == :loaded}
+          id="session-dock-first-run-bar"
+          class="flex items-center justify-between gap-2 px-2.5 py-1.5 border-t border-solid border-[var(--border-default)] bg-[var(--surface-field)] text-[11px]"
+        >
+          <%= if @first_run? do %>
+            <span id="session-dock-first-run-active" class="text-[var(--text-secondary)]">
+              First-run intro armed for next session
+            </span>
+            <button
+              type="button"
+              id="session-dock-dismiss-intro"
+              phx-click="dismiss_intro"
+              class="shrink-0 text-[var(--text-label)] hover:text-[var(--text-primary)] cursor-pointer bg-transparent border-0"
+            >
+              Skip intro
+            </button>
+          <% else %>
+            <span class="text-[var(--text-label)]">First-run intro</span>
+            <button
+              type="button"
+              id="session-dock-show-intro"
+              phx-click="show_intro_again"
+              class={[
+                "shrink-0 px-2 h-[22px] rounded-[var(--radius-field)] cursor-pointer",
+                "border border-solid border-[var(--border-default)] bg-[var(--surface-chrome)]",
+                "text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+              ]}
+            >
+              Show intro again
+            </button>
+          <% end %>
+        </div>
       </div>
 
       <div class="flex items-stretch gap-1">
