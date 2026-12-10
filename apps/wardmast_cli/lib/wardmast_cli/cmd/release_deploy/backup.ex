@@ -21,6 +21,12 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Backup do
   `fingerprint_path/1`). Snapshots land in `<data-home>/snapshots/` as
   `wardmast-pre-<tag>-<utc>.sqlite3`; the newest `retain/0` are kept.
 
+  With database encryption configured (`WARDMAST_DB_KEY[_REF]` in the env file,
+  `docs/database-encryption.md`) the release's backup eval encrypts the snapshot
+  under the same key, so snapshots are encrypted at rest too; the escript only
+  checks the header (see `snapshot_file?/1`) and the env file (key names and
+  pointers, never the value) is forwarded as for any eval.
+
   ## Restoring it
 
   Only ever with the service stopped (SQLite has one writer). Nothing is
@@ -115,9 +121,9 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Backup do
       not File.regular?(dest) ->
         {:error, "database backup reported success but wrote no snapshot at #{dest}"}
 
-      not sqlite_file?(dest) ->
+      not snapshot_file?(dest) ->
         _ = File.rm(dest)
-        {:error, "database backup at #{dest} is not an SQLite file; discarded it"}
+        {:error, "database backup at #{dest} is #{snapshot_problem()}; discarded it"}
 
       true ->
         write_env_fingerprint(dest)
@@ -159,9 +165,9 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Backup do
   """
   @spec restore!(String.t(), String.t(), String.t()) :: {:ok, %{failed_db: String.t() | nil}}
   def restore!(backup, db, tag) do
-    unless File.regular?(backup) and sqlite_file?(backup) do
+    unless File.regular?(backup) and snapshot_file?(backup) do
       Output.die(
-        "refusing to restore #{backup}: not a readable SQLite snapshot",
+        "refusing to restore #{backup}: #{snapshot_problem()}",
         "The database at #{db} was left untouched."
       )
     end
@@ -265,16 +271,43 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Backup do
 
   defp utc_stamp, do: Calendar.strftime(DateTime.utc_now(), "%Y%m%dT%H%M%SZ")
 
-  defp sqlite_file?(path) do
+  # Is `path` a database snapshot the service can use? The escript has no SQLite
+  # NIF, so this is a header check: plain SQLite carries the magic string; an
+  # SQLCipher-encrypted database (`WARDMAST_DB_KEY[_REF]` configured, BND-8) has
+  # random bytes from byte 0, and a snapshot that still carries the magic while
+  # encryption is configured is a plaintext leak (or the wrong generation) and
+  # is refused rather than kept or restored.
+  defp snapshot_file?(path) do
     case File.open(path, [:read, :binary]) do
       {:ok, io} ->
         header = IO.binread(io, byte_size(@sqlite_magic))
         File.close(io)
-        header == @sqlite_magic
+
+        if encryption_configured?(),
+          do: is_binary(header) and header != @sqlite_magic and byte_size(header) > 0,
+          else: header == @sqlite_magic
 
       {:error, _} ->
         false
     end
+  end
+
+  defp snapshot_problem do
+    if encryption_configured?(),
+      do:
+        "not an encrypted snapshot (database encryption is configured, so a plain SQLite file is refused)",
+      else: "not an SQLite file"
+  end
+
+  @doc "True when the service is configured for SQLCipher encryption (`WARDMAST_DB_KEY[_REF]`)."
+  @spec encryption_configured?() :: boolean()
+  def encryption_configured? do
+    file = env_file()
+
+    Enum.any?(["WARDMAST_DB_KEY", "WARDMAST_DB_KEY_REF"], fn name ->
+      value = System.get_env(name) || Map.get(file, name)
+      is_binary(value) and String.trim(value) != ""
+    end)
   end
 
   # The service's `EnvironmentFile=` (KEY=VALUE lines): what the eval needs to
