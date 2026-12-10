@@ -50,6 +50,7 @@ defmodule Wardmast.Accounts.ProviderAccount do
         :max_concurrent,
         :budget_split,
         :quota_config,
+        :endpoint_config,
         :enabled,
         :merged_into_id
       ]
@@ -72,6 +73,7 @@ defmodule Wardmast.Accounts.ProviderAccount do
         :max_concurrent,
         :budget_split,
         :quota_config,
+        :endpoint_config,
         :enabled,
         :merged_into_id
       ]
@@ -85,6 +87,23 @@ defmodule Wardmast.Accounts.ProviderAccount do
       accept []
       change set_attribute(:enabled, false)
       change set_attribute(:deleted_at, &DateTime.utc_now/0)
+    end
+  end
+
+  validations do
+    validate fn changeset, _context ->
+      provider = Ash.Changeset.get_attribute(changeset, :provider)
+      cfg = Ash.Changeset.get_attribute(changeset, :endpoint_config) || %{}
+
+      with :ok <- Wardmast.Accounts.Endpoint.validate_provider_support(provider, cfg),
+           {:ok, _} <- Wardmast.Accounts.Endpoint.validate_config(cfg, :set) do
+        :ok
+      else
+        {:error, {:invalid_endpoint_config, msg}} ->
+          {:error, field: :endpoint_config, message: msg}
+      end
+    end do
+      on [:create, :update]
     end
   end
 
@@ -165,6 +184,13 @@ defmodule Wardmast.Accounts.ProviderAccount do
       default %{}
 
       description "Account-scoped gate settings: throttle_threshold, weekly_threshold, weekly_warning_policy, threshold_mode (flat | paced), paced_floor, weekly_paced_floor, pace_curve (plateau | ramp), daily_burn_cap (optional rolling-24h burn cap, a fraction of the 7d window) / daily_burn_cap_mode (shadow | enforce), pace_exempt_priority (0-4, the P0 pace exemption), pace_exempt_threshold / weekly_pace_exempt_threshold (its 5h / 7d caps), window_seconds (window label => seconds), overage opt-in."
+    end
+
+    attribute :endpoint_config, :map do
+      public? true
+      default %{}
+
+      description "Claude endpoint settings: kind (anthropic_api | custom_base_url | bedrock | vertex), base_url, region, project_id, model_map, credential_ref (secret pointer), credential_env_var."
     end
 
     attribute :enabled, :boolean do

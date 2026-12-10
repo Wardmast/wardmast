@@ -167,6 +167,7 @@ defmodule WardmastWeb.SessionDockLive do
   alias Wardmast.Sessions.TranscriptReplay
   alias WardmastWeb.CoreComponents.Data
   alias WardmastWeb.SessionIndexLive
+  alias WardmastWeb.SessionReadiness
   alias WardmastWeb.SessionUsage
 
   require Logger
@@ -267,6 +268,9 @@ defmodule WardmastWeb.SessionDockLive do
      # bd-8qoxst: read when the panel opens (`toggle_launch`), not at mount —
      # this view is chrome on every page and health changes under it.
      |> assign(:launch_providers, nil)
+     # bd-c18nyt: the empty roster's readiness checklist, read when the roster
+     # opens (this view is chrome on every page; the probes are not free).
+     |> assign(:readiness, nil)
      |> assign(:launch_auth_mode, "seeded_credentials")
      # bd-oqkeso: filled by `refresh_launch_providers/1` when the panel opens.
      |> assign(:launch_accounts, [])
@@ -350,8 +354,14 @@ defmodule WardmastWeb.SessionDockLive do
         true -> start_load(socket)
       end
 
+    socket =
+      if socket.assigns.roster_open?, do: socket, else: SessionIndexLive.start_readiness(socket)
+
     {:noreply, assign(socket, :roster_open?, not socket.assigns.roster_open?)}
   end
+
+  def handle_event("recheck_readiness", _params, socket),
+    do: {:noreply, SessionIndexLive.start_readiness(socket)}
 
   def handle_event("retry_load", _params, socket) do
     if socket.assigns.load_state == :loading,
@@ -718,6 +728,14 @@ defmodule WardmastWeb.SessionDockLive do
     if socket.assigns.load_state == :loaded,
       do: {:noreply, socket},
       else: {:noreply, put_sessions(socket, sessions)}
+  end
+
+  def handle_async(:readiness, {:ok, report}, socket),
+    do: {:noreply, assign(socket, :readiness, report)}
+
+  def handle_async(:readiness, {:exit, reason}, socket) do
+    Logger.error("SessionDockLive: readiness check failed: #{inspect(reason)}")
+    {:noreply, socket}
   end
 
   # Said inline, in the strip and the roster, rather than as a crash: the
@@ -1153,6 +1171,7 @@ defmodule WardmastWeb.SessionDockLive do
         launch_open?={@launch_open?}
         launch_provider={@launch_provider}
         launch_providers={@launch_providers}
+        readiness={@readiness}
         launch_auth_mode={@launch_auth_mode}
         launch_accounts={@launch_accounts}
         launch_account={@launch_account}
@@ -1517,6 +1536,7 @@ defmodule WardmastWeb.SessionDockLive do
   attr :launch_open?, :boolean, required: true
   attr :launch_provider, :string, default: "claude_code"
   attr :launch_providers, :list, default: nil
+  attr :readiness, :map, default: nil
   attr :launch_auth_mode, :string, required: true
   attr :launch_accounts, :list, default: []
   attr :launch_account, :string, default: nil
@@ -1611,13 +1631,17 @@ defmodule WardmastWeb.SessionDockLive do
           </button>
         </div>
 
-        <p
-          :if={@load_state == :loaded and @sessions == []}
-          id="session-dock-roster-empty"
-          class="px-3 py-4 text-[12px] text-[var(--text-secondary)]"
-        >
-          No coordinator sessions yet.
-        </p>
+        <div :if={@load_state == :loaded and @sessions == []} id="session-dock-roster-empty">
+          <SessionReadiness.panel
+            :if={@readiness}
+            id="session-dock-readiness"
+            report={@readiness}
+            compact
+          />
+          <p class="px-3 py-4 text-[12px] text-[var(--text-secondary)]">
+            No coordinator sessions yet.
+          </p>
+        </div>
 
         <ul
           :if={@load_state == :loaded and @sessions != []}
