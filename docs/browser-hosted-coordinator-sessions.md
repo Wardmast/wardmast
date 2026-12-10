@@ -752,6 +752,23 @@ client leaves, and is compatible with the suggestion — letterboxing is a
 frontend response to `meta`, which phase 5 can add without the transport
 having an opinion.
 
+*Made configurable (HC T14, bd-b4c58l).* `config :wardmast,
+Wardmast.Sessions.Stream, resize_owner: :first_client` switches the policy to
+the §12 suggestion: the first client to supply a geometry owns the pane's size,
+and a later client's `resize` (or attach geometry) is answered `:ok` but does not
+move the pane — the `meta` that follows tells it the size to render at. The
+owner role is released when that client detaches or dies and is taken by the
+next client to supply a geometry. The default stays `:last_writer`.
+
+**Mobile and multi-device dock (HC T14).** A soft keyboard has no Esc, Ctrl or
+Tab, so the dock's compact layout (and any size on a coarse pointer) renders a
+key bar whose buttons send the channel's `key` event — a key *name*
+(`esc`, `tab`, `shift-tab`, `enter`, arrows, `ctrl-<a-z>`) that
+`Wardmast.Sessions.Keys` turns into bytes — plus a Paste button that reads the
+clipboard through the same `term.paste` path as `Ctrl+Shift+V`. The status strip
+shows "N other clients" from `meta`'s `attached_clients` whenever another
+browser or device is attached to the same pane.
+
 **5. The client must reconnect on a *clean* close — phase 5 needs this line.**
 `phoenix.js` deliberately does not reconnect after WebSocket close code `1000`
 (normal closure), and a graceful `systemctl --user restart wardmast` produces

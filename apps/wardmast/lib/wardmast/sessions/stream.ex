@@ -110,6 +110,15 @@ defmodule Wardmast.Sessions.Stream do
   where everyone is clamped to the smallest window. Simple, documented, and
   cheap to change once the frontend has opinions.
 
+  **`resize_owner: :first_client`** (HC T14) is the opt-in alternative for a
+  pane that is also watched from a phone or a second window: the first client to
+  supply a geometry owns the pane's size and nobody else's `resize` (or attach
+  geometry) moves it, so opening the session on a small screen cannot squeeze
+  the desktop terminal that is actually working. A non-owner's `resize` is
+  answered `:ok` and met with a `meta` that tells it the size it must render at.
+  The owner role is released when its client detaches or dies; the next client
+  to supply a geometry takes it.
+
   ## Configuration
 
       config :wardmast, Wardmast.Sessions.Stream,
@@ -121,7 +130,8 @@ defmodule Wardmast.Sessions.Stream do
         poll_interval_ms: 25,
         alive_interval_ms: 1_000,
         usage_poll_interval_ms: 2_000, # live cost HUD cadence (§7.5, phase 7)
-        snapshot_lines: 2_000
+        snapshot_lines: 2_000,
+        resize_owner: :last_writer    # or :first_client, see "Resize policy"
 
   Every key is also accepted as an option to `attach/2`, which is how the
   suite drives it. Configuration is fixed by the **first** attach for the
@@ -214,7 +224,8 @@ defmodule Wardmast.Sessions.Stream do
     read_chunk_bytes: 65_536,
     poll_interval_ms: 25,
     alive_interval_ms: 1_000,
-    usage_poll_interval_ms: 2_000
+    usage_poll_interval_ms: 2_000,
+    resize_owner: :last_writer
   ]
 
   # Rounds `attach/2` will re-resolve the reader over before giving up. Three
@@ -494,6 +505,7 @@ defmodule Wardmast.Sessions.Stream do
       ring_bytes: 0,
       ring_base: 0,
       subs: %{},
+      resize_owner: nil,
       cols: 80,
       rows: 24,
       title: "",
@@ -575,7 +587,11 @@ defmodule Wardmast.Sessions.Stream do
 
   def handle_call({:resize, pid, cols, rows}, _from, state) do
     if Map.has_key?(state.subs, pid) do
-      state = apply_resize(state, cols, rows)
+      state =
+        if may_resize?(state, pid),
+          do: state |> claim_resize(pid) |> apply_resize(cols, rows),
+          else: state
+
       broadcast_meta(state)
       {:reply, :ok, state}
     else
@@ -693,8 +709,11 @@ defmodule Wardmast.Sessions.Stream do
     # `Terminal.resize/4`, whose contract (and every implementation's guard) is
     # `pos_integer()`, would kill the reader *every other client shares*. Same
     # check as `resize/4`'s own guard.
-    resized? = geometry?(cols, rows) and {cols, rows} != {state.cols, state.rows}
-    state = if geometry?(cols, rows), do: apply_resize(state, cols, rows), else: state
+    sizes? = geometry?(cols, rows) and may_resize?(state, pid)
+    resized? = sizes? and {cols, rows} != {state.cols, state.rows}
+
+    state =
+      if sizes?, do: state |> claim_resize(pid) |> apply_resize(cols, rows), else: state
 
     # A `pending_snapshot` was captured by `open_stream/1` when this reader
     # (re)started — before *this* attach's geometry, if it differs, was ever
@@ -1324,11 +1343,27 @@ defmodule Wardmast.Sessions.Stream do
 
       {sub, subs} ->
         Process.demonitor(sub.ref, [:flush])
-        state = %{state | subs: subs}
+        state = %{state | subs: subs, resize_owner: release_owner(state.resize_owner, pid)}
         broadcast_meta(state)
         state
     end
   end
+
+  # `:first_client` resize ownership (HC T14). In `:last_writer` mode everyone
+  # may resize and no owner is ever recorded.
+  defp may_resize?(%{config: %{resize_owner: :first_client}} = state, pid) do
+    state.resize_owner in [nil, pid]
+  end
+
+  defp may_resize?(_state, _pid), do: true
+
+  defp claim_resize(%{config: %{resize_owner: :first_client}, resize_owner: nil} = state, pid),
+    do: %{state | resize_owner: pid}
+
+  defp claim_resize(state, _pid), do: state
+
+  defp release_owner(pid, pid), do: nil
+  defp release_owner(owner, _pid), do: owner
 
   defp geometry?(cols, rows) do
     is_integer(cols) and cols > 0 and is_integer(rows) and rows > 0

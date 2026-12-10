@@ -33,6 +33,7 @@ defmodule Wardmast.Accounts.Fields do
   perform one write or none.
   """
 
+  alias Wardmast.Accounts.Endpoint
   alias Wardmast.Quota.BurnGovernor
   alias Wardmast.Quota.Gate
 
@@ -130,6 +131,16 @@ defmodule Wardmast.Accounts.Fields do
       phases: [:create, :update],
       mcp?: true,
       doc: "Account gate settings; see `quota_specs/0`. A null value clears that key."
+    },
+    %{
+      name: "endpoint_config",
+      type: :endpoint_config,
+      clearable?: false,
+      phases: [:create, :update],
+      mcp?: false,
+      doc:
+        "Claude model endpoint settings (anthropic_api, custom_base_url, bedrock, vertex); " <>
+          "see `Wardmast.Accounts.Endpoint`."
     }
   ]
 
@@ -347,6 +358,16 @@ defmodule Wardmast.Accounts.Fields do
 
   defp cast_field(%{type: :quota_config}, _value, _phase),
     do: invalid_account("quota_config must be an object")
+
+  defp cast_field(%{type: :endpoint_config}, value, phase) when is_map(value) do
+    case phase do
+      :create -> Endpoint.validate_config(drop_nils(value), :set)
+      :update -> Endpoint.validate_config(value, :patch)
+    end
+  end
+
+  defp cast_field(%{type: :endpoint_config}, _value, _phase),
+    do: invalid_account("endpoint_config must be an object")
 
   defp drop_nils(map), do: Map.reject(map, fn {_k, v} -> is_nil(v) end)
 

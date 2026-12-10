@@ -107,6 +107,7 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
       {"worker_tmp", :sandboxes, nil, :always, plain(&check_worker_tmp/0)},
       {"worker_memory", :sandboxes, nil, :always, plain(&check_worker_memory/0)},
       {"worker_repo_trust", :sandboxes, nil, :always, plain(&check_worker_repo_trust/0)},
+      {"forge_reach", :sandboxes, nil, :always, plain(&check_forge_reach/0)},
       {"spawn", :sandboxes, nil, :always, plain(fn -> check_spawn(opts[:spawn] || :auto) end)},
       {"worker_jail_unmask", :sandboxes, nil, :always, plain(&check_worker_jail_unmask/0)},
       {"bind_address", :security, nil, :always, plain(&check_bind_address/0)},
@@ -1666,6 +1667,52 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
     end
   end
 
+  # BND-11: configured self-hosted forge hosts reachable with the forge CA bundle.
+  defp check_forge_reach do
+    case Client.get("/api/server/forge_reach") do
+      {:ok, %{"ca_present" => false, "ca_bundle" => ca}} ->
+        %Result{
+          name: "forge reachability",
+          status: :fail,
+          detail: "WARDMAST_FORGE_CA_BUNDLE points at #{ca}, which is not a readable file",
+          hint: "Fix the path or mount the PEM bundle on the server host."
+        }
+
+      {:ok, %{"hosts" => []}} ->
+        %Result{
+          name: "forge reachability",
+          status: :ok,
+          detail: "no self-hosted forge configured"
+        }
+
+      {:ok, %{"hosts" => hosts} = body} ->
+        bad = Enum.reject(hosts, & &1["reachable"])
+        ca = body["ca_bundle"] || "system trust store"
+
+        if bad == [] do
+          %Result{
+            name: "forge reachability",
+            status: :ok,
+            detail: "#{length(hosts)} forge host(s) reachable (CA: #{ca})"
+          }
+        else
+          %Result{
+            name: "forge reachability",
+            status: :fail,
+            detail: Enum.map_join(bad, "; ", &"#{&1["url"]}: #{&1["detail"]}") <> " (CA: #{ca})",
+            hint:
+              "Check the host is routable from the server and that WARDMAST_FORGE_CA_BUNDLE (or the config ca_cacertfile) holds the issuing CA."
+          }
+        end
+
+      {:error, %Client.Error{kind: :http, status: status} = err} when status != 404 ->
+        server_error_result("forge reachability", err)
+
+      other ->
+        unknown_result("forge reachability", other)
+    end
+  end
+
   # bd-6zuoo6: workers live in the server's cgroup unless the per-worker memory
   # cap puts each in its own scope, and under the default `OOMPolicy=stop` the
   # kernel OOM-killing any process there stops the whole service (incident
@@ -1889,14 +1936,26 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
 
   defp check_claude_worker_credentials do
     case Client.get("/api/server/claude_credentials") do
-      {:ok, %{"accounts" => [_ | _] = accounts} = body} ->
-        body
-        |> Map.delete("accounts")
-        |> then(&claude_worker_credentials_result({:ok, &1}))
-        |> with_credential_health(accounts)
+      {:ok, body} when is_map(body) ->
+        accounts = Map.get(body, "accounts")
+        endpoints = Map.get(body, "endpoints", [])
+
+        base =
+          body
+          |> Map.drop(["accounts", "endpoints"])
+          |> then(&claude_worker_credentials_result({:ok, &1}, endpoints))
+
+        base =
+          if is_list(accounts) and accounts != [],
+            do: with_credential_health(base, accounts),
+            else: base
+
+        if is_list(endpoints) and endpoints != [],
+          do: with_endpoint_posture(base, endpoints),
+          else: base
 
       other ->
-        claude_worker_credentials_result(other)
+        claude_worker_credentials_result(other, [])
     end
   end
 
@@ -1956,13 +2015,61 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
   defp max_severity(_, :fail), do: :fail
   defp max_severity(_, other), do: other
 
-  defp claude_worker_credentials_result(response) do
+  defp with_endpoint_posture(%Result{} = result, endpoints) do
+    summary =
+      Enum.map_join(endpoints, "; ", fn ep ->
+        "#{ep["account"]}: #{ep["effective_endpoint"]}"
+      end)
+
+    issues =
+      Enum.flat_map(endpoints, fn ep ->
+        egress_msgs =
+          Enum.map(ep["egress_issues"] || [], fn issue ->
+            "#{ep["account"]} egress unconfined (#{issue})"
+          end)
+
+        cred_msgs =
+          if is_binary(ep["credential_issue"]) and ep["credential_issue"] != "",
+            do: ["#{ep["account"]} #{ep["credential_issue"]}"],
+            else: []
+
+        egress_msgs ++ cred_msgs
+      end)
+
+    detail = join_detail(result.detail, "endpoints: " <> summary)
+
+    if issues == [] do
+      %{result | detail: detail}
+    else
+      %{
+        result
+        | status: max_severity(result.status, :fail),
+          detail: join_detail(detail, Enum.join(issues, "; ")),
+          hint:
+            join_detail(
+              result.hint,
+              "Ensure non-default Claude accounts only run in workspaces with sandbox.backend=podman, " <>
+                "filtered egress (`allowlist` or `none` without `api.anthropic.com`), and valid `credential_ref` pointers."
+            )
+      }
+    end
+  end
+
+  defp claude_worker_credentials_result(response, endpoints) do
     case response do
-      {:ok, %{"checked" => 0, "missing" => []}} ->
+      {:ok, %{"checked" => 0, "missing" => []}} when endpoints == [] ->
         %Result{
           name: "claude worker credentials",
           status: :na,
           detail: "no workspace runs Claude",
+          blocks_readiness: false
+        }
+
+      {:ok, %{"checked" => 0, "missing" => []}} ->
+        %Result{
+          name: "claude worker credentials",
+          status: :ok,
+          detail: "0 Claude workspace(s)",
           blocks_readiness: false
         }
 

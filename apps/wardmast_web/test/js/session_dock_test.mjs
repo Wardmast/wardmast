@@ -420,6 +420,29 @@ test("formatContextHud is empty when the stream reports neither", () => {
   assert.equal(formatContextHud({ compactions: 1 }).text, "compacted ×1")
 })
 
+// HC T14: the "another client is attached" indicator, fed by `attached_clients`.
+import { formatOtherClients } from "../../assets/js/session_dock.mjs"
+
+test("formatOtherClients is hidden while this is the only client", () => {
+  assert.equal(formatOtherClients({ attached_clients: 1 }).visible, false)
+  assert.equal(formatOtherClients({ attached_clients: 0 }).visible, false)
+  assert.equal(formatOtherClients({}).visible, false)
+  assert.equal(formatOtherClients(null).visible, false)
+  assert.equal(formatOtherClients({ attached_clients: "2" }).visible, false)
+})
+
+test("formatOtherClients counts the others, not the total", () => {
+  const one = formatOtherClients({ attached_clients: 2 })
+  assert.equal(one.visible, true)
+  assert.equal(one.count, 1)
+  assert.match(one.text, /1 other client/)
+  assert.doesNotMatch(one.text, /clients/)
+
+  const three = formatOtherClients({ attached_clients: 4 })
+  assert.equal(three.count, 3)
+  assert.match(three.text, /3 other clients/)
+})
+
 // HC T10 (bd-cq6kua): the soft-budget segment of the live HUD.
 import { formatBudgetHud } from "../../assets/js/session_dock.mjs"
 

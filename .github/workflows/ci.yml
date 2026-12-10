@@ -350,6 +350,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # bd-8ldldh: ubuntu-26.04 image 20261207.23.1+ ships without socat AND without the Ubuntu
+      # archive in its apt sources (only packages.microsoft.com), so every apt step below would
+      # fail "Unable to locate package". Add the deb822 archive source when it is missing.
+      - name: Ensure the Ubuntu archive is an apt source
+        run: |
+          grep -E 'ImageVersion|Version:' /imagegeneration/imagedata.json 2>/dev/null || true
+          echo "ImageOS=${ImageOS:-?} ImageVersion=${ImageVersion:-?}"
+          if apt-cache policy | grep -Eq '(archive|ports)\.ubuntu\.com'; then
+            echo "Ubuntu archive already present in apt sources"
+          else
+            codename="$(lsb_release -cs)"
+            uri=http://archive.ubuntu.com/ubuntu
+            [ "$(dpkg --print-architecture)" = amd64 ] || uri=http://ports.ubuntu.com/ubuntu-ports
+            echo "No Ubuntu archive origin in apt; adding $uri ($codename) to ubuntu.sources"
+            sudo tee /etc/apt/sources.list.d/ubuntu.sources >/dev/null <<EOF
+          Types: deb
+          URIs: $uri
+          Suites: $codename $codename-updates $codename-security
+          Components: main universe
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+            sudo apt-get update -q
+            apt-cache policy | grep -E '(archive|ports)\.ubuntu\.com' | head -n 3
+          fi
+
       # bd-bhrsdv: the screenshot-capture sandbox bridges the app's port with socat (and a perl
       # relay); its probe needs both, and capture_sandbox_test.exs runs it for real here.
       - name: Install socat (the capture sandbox's bridges)

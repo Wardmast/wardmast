@@ -167,6 +167,7 @@ defmodule WardmastWeb.SessionDockLive do
   alias Wardmast.Sessions.TranscriptReplay
   alias WardmastWeb.CoreComponents.Data
   alias WardmastWeb.SessionIndexLive
+  alias WardmastWeb.SessionReadiness
   alias WardmastWeb.SessionUsage
 
   require Logger
@@ -267,6 +268,9 @@ defmodule WardmastWeb.SessionDockLive do
      # bd-8qoxst: read when the panel opens (`toggle_launch`), not at mount —
      # this view is chrome on every page and health changes under it.
      |> assign(:launch_providers, nil)
+     # bd-c18nyt: the empty roster's readiness checklist, read when the roster
+     # opens (this view is chrome on every page; the probes are not free).
+     |> assign(:readiness, nil)
      |> assign(:launch_auth_mode, "seeded_credentials")
      # bd-oqkeso: filled by `refresh_launch_providers/1` when the panel opens.
      |> assign(:launch_accounts, [])
@@ -350,8 +354,14 @@ defmodule WardmastWeb.SessionDockLive do
         true -> start_load(socket)
       end
 
+    socket =
+      if socket.assigns.roster_open?, do: socket, else: SessionIndexLive.start_readiness(socket)
+
     {:noreply, assign(socket, :roster_open?, not socket.assigns.roster_open?)}
   end
+
+  def handle_event("recheck_readiness", _params, socket),
+    do: {:noreply, SessionIndexLive.start_readiness(socket)}
 
   def handle_event("retry_load", _params, socket) do
     if socket.assigns.load_state == :loading,
@@ -720,6 +730,14 @@ defmodule WardmastWeb.SessionDockLive do
       else: {:noreply, put_sessions(socket, sessions)}
   end
 
+  def handle_async(:readiness, {:ok, report}, socket),
+    do: {:noreply, assign(socket, :readiness, report)}
+
+  def handle_async(:readiness, {:exit, reason}, socket) do
+    Logger.error("SessionDockLive: readiness check failed: #{inspect(reason)}")
+    {:noreply, socket}
+  end
+
   # Said inline, in the strip and the roster, rather than as a crash: the
   # dock is on every page, and a page that cannot list sessions is still a
   # page. A held `restore` stays held for the retry.
@@ -997,6 +1015,23 @@ defmodule WardmastWeb.SessionDockLive do
 
   # What actually gets rendered, which is the requested size except when the
   # client has reported that a side panel does not fit here.
+  # The soft-keyboard key bar's buttons: `{key, label, title}`. `key` is a name
+  # `Wardmast.Sessions.Keys` encodes, or `"paste"` (handled in the browser,
+  # which is the only side that can read the clipboard).
+  defp key_bar_keys do
+    [
+      {"esc", "Esc", "Escape"},
+      {"tab", "Tab", "Tab"},
+      {"ctrl-c", "^C", "Ctrl-C — interrupt"},
+      {"ctrl-d", "^D", "Ctrl-D — end of input"},
+      {"ctrl-z", "^Z", "Ctrl-Z — suspend"},
+      {"ctrl-l", "^L", "Ctrl-L — redraw"},
+      {"up", "↑", "Up arrow"},
+      {"down", "↓", "Down arrow"},
+      {"paste", "Paste", "Paste from the clipboard"}
+    ]
+  end
+
   defp effective_size("side", true), do: "max"
   defp effective_size(size, _fallback?), do: size
 
@@ -1136,6 +1171,7 @@ defmodule WardmastWeb.SessionDockLive do
         launch_open?={@launch_open?}
         launch_provider={@launch_provider}
         launch_providers={@launch_providers}
+        readiness={@readiness}
         launch_auth_mode={@launch_auth_mode}
         launch_accounts={@launch_accounts}
         launch_account={@launch_account}
@@ -1179,6 +1215,7 @@ defmodule WardmastWeb.SessionDockLive do
         forgetResume,
         formatBudgetHud,
         formatContextHud,
+        formatOtherClients,
         markFrozen,
         rememberFinalScreen,
         rememberResume,
@@ -1288,6 +1325,23 @@ defmodule WardmastWeb.SessionDockLive do
           }
           window.addEventListener("phx:navigate", this.onNavigate)
 
+          // The key bar (HC T14) lives outside this element, in the window's
+          // frame, and is plain server-rendered buttons whose `phx-click`
+          // dispatches `arb:session-key` — so a LiveView re-render of the bar
+          // can never leave a stale listener behind. `window` is where it is
+          // heard; the id says which window it is for.
+          this.onKey = (event) => {
+            const { id, key } = event.detail || {}
+            if (id !== this.sessionId || !this.terminal) return
+
+            if (key === "paste") this.terminal.paste()
+            else this.terminal.sendKey(key)
+
+            // A soft keyboard that closes on every tap is no keyboard.
+            this.terminal.focus()
+          }
+          window.addEventListener("arb:session-key", this.onKey)
+
           // Dismiss is "forget this window", so the resume point goes with it:
           // re-opening later should be a fresh snapshot, not a replay from an
           // offset nothing on screen was painted at.
@@ -1357,6 +1411,7 @@ defmodule WardmastWeb.SessionDockLive do
         // that has to outlive it.
         destroyed() {
           window.removeEventListener("phx:navigate", this.onNavigate)
+          window.removeEventListener("arb:session-key", this.onKey)
           if (this.onForget) this.removeHandleEvent(this.onForget)
           if (this.onResize) this.removeHandleEvent(this.onResize)
           if (!this.terminal) return
@@ -1414,7 +1469,16 @@ defmodule WardmastWeb.SessionDockLive do
             return
           }
           const adopted = !!(info && info.adopted)
-          const clients = meta.attached_clients
+
+          // Another browser or device on the same pane (HC T14). Its own slot
+          // rather than a suffix on the size: it is the thing to notice.
+          const others = formatOtherClients(meta)
+          const clientsSlot = this.statusEl.querySelector('[data-role="clients"]')
+          if (clientsSlot) {
+            clientsSlot.hidden = !others.visible
+            clientsSlot.textContent = others.text
+            clientsSlot.title = others.title
+          }
 
           if (adopted) slot.dataset.adopted = "true"
           else delete slot.dataset.adopted
@@ -1422,10 +1486,7 @@ defmodule WardmastWeb.SessionDockLive do
           slot.title = adopted
             ? "Another client resized this session's pane. Click or type here to take it back at this window's size."
             : ""
-          slot.textContent =
-            (adopted ? "adopted " : "") +
-            `${meta.cols}x${meta.rows}` +
-            (clients > 1 ? ` · ${clients} clients` : "")
+          slot.textContent = (adopted ? "adopted " : "") + `${meta.cols}x${meta.rows}`
         },
 
         // Each `usage` event carries the file's *cumulative* tokens and latest
@@ -1488,6 +1549,7 @@ defmodule WardmastWeb.SessionDockLive do
   attr :launch_open?, :boolean, required: true
   attr :launch_provider, :string, default: "claude_code"
   attr :launch_providers, :list, default: nil
+  attr :readiness, :map, default: nil
   attr :launch_auth_mode, :string, required: true
   attr :launch_accounts, :list, default: []
   attr :launch_account, :string, default: nil
@@ -1582,13 +1644,17 @@ defmodule WardmastWeb.SessionDockLive do
           </button>
         </div>
 
-        <p
-          :if={@load_state == :loaded and @sessions == []}
-          id="session-dock-roster-empty"
-          class="px-3 py-4 text-[12px] text-[var(--text-secondary)]"
-        >
-          No coordinator sessions yet.
-        </p>
+        <div :if={@load_state == :loaded and @sessions == []} id="session-dock-roster-empty">
+          <SessionReadiness.panel
+            :if={@readiness}
+            id="session-dock-readiness"
+            report={@readiness}
+            compact
+          />
+          <p class="px-3 py-4 text-[12px] text-[var(--text-secondary)]">
+            No coordinator sessions yet.
+          </p>
+        </div>
 
         <ul
           :if={@load_state == :loaded and @sessions != []}
@@ -1931,6 +1997,14 @@ defmodule WardmastWeb.SessionDockLive do
             ]}
           >
           </span>
+          <%!-- Another client attached to this pane (HC T14), from `meta`'s
+                `attached_clients`; hidden while this window is the only one. --%>
+          <span
+            data-role="clients"
+            hidden
+            class="shrink-0 rounded-full bg-amber-500/15 px-1.5 text-amber-500"
+          >
+          </span>
           <span data-role="meta" class="ml-auto shrink-0 text-[var(--text-label)]"></span>
           <%!-- The keyboard rule, said out loud. An expanded terminal takes
                 every key on purpose, so the one way back out has to be
@@ -2075,6 +2149,47 @@ defmodule WardmastWeb.SessionDockLive do
             class="grow min-w-[640px] p-1.5"
           >
           </div>
+        </div>
+
+        <%!-- The soft-keyboard key bar (HC T14). A phone or tablet keyboard has
+              no Esc, Ctrl or Tab — the keys an agent TUI is driven with — so
+              the compact layout puts them on screen, along with Paste for
+              where `Ctrl+Shift+V` does not exist. The other sizes show it too
+              when the pointer is coarse (a touch device). Each button names a
+              key; the hook relays it as the channel's `key` event, and
+              `Wardmast.Sessions.Keys` turns it into bytes. Not rendered for a
+              window with no live pane to type into. --%>
+        <div
+          :if={@live?}
+          id={"session-dock-keybar-#{@session.id}"}
+          role="toolbar"
+          aria-label="Terminal keys"
+          class={[
+            "shrink-0 items-center gap-1 overflow-x-auto px-2 py-1",
+            "border-t border-solid border-[var(--border-default)] bg-[var(--surface-field)]",
+            "text-[11px] font-[family-name:var(--font-mono)]",
+            if(@effective_size == "compact",
+              do: "flex",
+              else: "hidden [@media(pointer:coarse)]:flex"
+            )
+          ]}
+        >
+          <button
+            :for={{key, label, title} <- key_bar_keys()}
+            type="button"
+            tabindex="-1"
+            data-key={key}
+            title={title}
+            phx-click={JS.dispatch("arb:session-key", detail: %{id: @session.id, key: key})}
+            class={[
+              "shrink-0 rounded border border-solid border-[var(--border-default)]",
+              "bg-[var(--surface-panel)] px-2 py-1 text-[var(--text-body)]",
+              "transition-colors hover:bg-[var(--surface-hover,var(--surface-panel))]",
+              "active:translate-y-px"
+            ]}
+          >
+            {label}
+          </button>
         </div>
 
         <%!-- §10.4: `WardmastWeb.SessionSocket` trusts a loopback peer and the

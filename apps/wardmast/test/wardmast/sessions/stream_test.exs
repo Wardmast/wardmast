@@ -711,6 +711,66 @@ defmodule Wardmast.Sessions.StreamTest do
       assert Stream.stats(id).rows == 60
     end
 
+    test "first_client mode — the first client's size sticks and later resizes are ignored", %{
+      session: session,
+      id: id,
+      opts: opts
+    } do
+      opts = Keyword.put(opts, :resize_owner, :first_client)
+      {:ok, %{resized: true}} = attach(session, opts, cols: 100, rows: 30)
+      second = spawn_client()
+
+      # A second client attaching at its own size does not move the pane...
+      assert {:ok, %{resized: false, meta: %{cols: 100, rows: 30}}} =
+               attach(session, opts, subscriber: second, cols: 200, rows: 60)
+
+      # ...nor does a later resize from it, though the call itself is not an error.
+      assert :ok = Stream.resize(id, 210, 70, second)
+      assert Stream.stats(id).cols == 100
+      assert Stream.stats(id).rows == 30
+      refute {:resize, 200, 60} in ScriptedPty.calls(id)
+      refute {:resize, 210, 70} in ScriptedPty.calls(id)
+
+      # The owner still resizes freely.
+      :ok = Stream.resize(id, 120, 40, self())
+      assert Stream.stats(id).cols == 120
+    end
+
+    test "first_client mode — ownership passes on when the owner leaves", %{
+      session: session,
+      id: id,
+      opts: opts
+    } do
+      opts = Keyword.put(opts, :resize_owner, :first_client)
+      {:ok, _} = attach(session, opts, cols: 100, rows: 30)
+      second = spawn_client()
+      {:ok, _} = attach(session, opts, subscriber: second, cols: 200, rows: 60)
+      assert Stream.stats(id).cols == 100
+
+      :ok = Stream.detach(id, self())
+      assert Stream.stats(id).attached_clients == 1
+
+      :ok = Stream.resize(id, 200, 60, second)
+      assert Stream.stats(id).cols == 200
+    end
+
+    test "the resize owner mode can be set in application config", %{
+      session: session,
+      id: id,
+      opts: opts
+    } do
+      previous = Application.get_env(:wardmast, Stream, [])
+      Application.put_env(:wardmast, Stream, Keyword.put(previous, :resize_owner, :first_client))
+      on_exit(fn -> Application.put_env(:wardmast, Stream, previous) end)
+
+      {:ok, _} = attach(session, opts, cols: 100, rows: 30)
+      second = spawn_client()
+      {:ok, _} = attach(session, opts, subscriber: second)
+      :ok = Stream.resize(id, 200, 60, second)
+
+      assert Stream.stats(id).cols == 100
+    end
+
     test "detaching one client leaves the other streaming", %{
       session: session,
       id: id,

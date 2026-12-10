@@ -439,6 +439,24 @@ export function formatContextHud(payload) {
   return { text: parts.join(" · "), level }
 }
 
+// The "another client is attached" indicator (HC T14), fed by `meta`'s
+// `attached_clients`. The count includes this window, so it is the *others*
+// that matter: a pane shared with a phone or a second tab is one where a
+// resize or a keystroke is not only yours. Pure so it runs under `node --test`.
+export function formatOtherClients(meta) {
+  const total = meta && meta.attached_clients
+  const others = Number.isInteger(total) && total > 1 ? total - 1 : 0
+
+  if (others === 0) return { visible: false, count: 0, text: "", title: "" }
+
+  return {
+    visible: true,
+    count: others,
+    text: `${others} other client${others === 1 ? "" : "s"}`,
+    title: "Another browser or device is attached to this session. Its keystrokes reach the same pane."
+  }
+}
+
 const BUDGET_LEVELS = ["ok", "amber", "red", "capped"]
 
 function usd(n) {

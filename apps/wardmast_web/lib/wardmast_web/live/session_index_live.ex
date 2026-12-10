@@ -106,6 +106,7 @@ defmodule WardmastWeb.SessionIndexLive do
   alias WardmastWeb.CoreComponents.Feedback
   alias WardmastWeb.CoreComponents.Forms
   alias WardmastWeb.CoreComponents.Navigation
+  alias WardmastWeb.SessionReadiness
   alias WardmastWeb.SessionUsage
 
   require Logger
@@ -137,6 +138,8 @@ defmodule WardmastWeb.SessionIndexLive do
       # bd-8qoxst: `nil` until the connected mount's read lands — see
       # `LaunchProviders` and `put_launch_providers/3`.
       |> assign(:launch_providers, nil)
+      # bd-c18nyt: `Wardmast.Sessions.Readiness.report/0`, `nil` until it lands.
+      |> assign(:readiness, nil)
       |> assign(:launch_auth_mode, "seeded_credentials")
       # bd-oqkeso: the connected accounts the form offers (`[]` until the
       # connected mount's read lands) and the one picked.
@@ -164,6 +167,7 @@ defmodule WardmastWeb.SessionIndexLive do
       if connected?(socket) do
         socket
         |> start_async(:workspaces, &load_workspaces_task/0)
+        |> start_readiness()
         |> refresh()
       else
         socket
@@ -173,6 +177,8 @@ defmodule WardmastWeb.SessionIndexLive do
   end
 
   @impl true
+  def handle_event("recheck_readiness", _params, socket), do: {:noreply, start_readiness(socket)}
+
   def handle_event("validate_launch", params, socket) do
     {:noreply, assign_launch_params(socket, params)}
   end
@@ -350,6 +356,16 @@ defmodule WardmastWeb.SessionIndexLive do
     {:noreply, socket}
   end
 
+  # bd-c18nyt: the readiness read is its own task, so a probe that fails or
+  # stalls leaves the launch form untouched; the panel just stays hidden.
+  def handle_async(:readiness, {:ok, report}, socket),
+    do: {:noreply, assign(socket, :readiness, report)}
+
+  def handle_async(:readiness, {:exit, reason}, socket) do
+    Logger.error("SessionIndexLive: readiness check failed: #{inspect(reason)}")
+    {:noreply, socket}
+  end
+
   def handle_async(:workspaces, {:exit, reason}, socket) do
     Logger.error("SessionIndexLive: loading workspaces failed: #{inspect(reason)}")
     {:noreply, assign(socket, :workspaces, [])}
@@ -393,6 +409,16 @@ defmodule WardmastWeb.SessionIndexLive do
   defp load_usage_task(sessions) do
     Process.flag(:trap_exit, true)
     result = SessionUsage.for_sessions(sessions)
+    exit_if_view_gone()
+    result
+  end
+
+  @doc "Start the preflight read (`Wardmast.Sessions.Readiness`); shared with the dock."
+  def start_readiness(socket), do: start_async(socket, :readiness, &load_readiness_task/0)
+
+  defp load_readiness_task do
+    Process.flag(:trap_exit, true)
+    result = Wardmast.Sessions.Readiness.report()
     exit_if_view_gone()
     result
   end
@@ -881,7 +907,18 @@ defmodule WardmastWeb.SessionIndexLive do
             </button>
           </div>
 
-          <div :if={@sessions_loaded? and @sessions == []} id="sessions-empty">
+          <SessionReadiness.panel
+            :if={@sessions_loaded? and @sessions != [] and SessionReadiness.blocked?(@readiness)}
+            id="sessions-readiness"
+            report={@readiness}
+          />
+
+          <div
+            :if={@sessions_loaded? and @sessions == []}
+            id="sessions-empty"
+            class="flex flex-col gap-3"
+          >
+            <SessionReadiness.panel :if={@readiness} id="sessions-readiness" report={@readiness} />
             <Feedback.empty_state
               icon="hero-command-line"
               detail="launching one scaffolds its own workspace, config dir and MCP token"
