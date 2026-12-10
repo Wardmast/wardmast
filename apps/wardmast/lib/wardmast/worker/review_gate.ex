@@ -1731,6 +1731,8 @@ defmodule Wardmast.Worker.ReviewGate do
   end
 
   defp launch_first_reviewer_after_ci(state) do
+    state = route_reviewer_pass(state, :reviewer, state.command)
+
     case provision_review_checkout(state) do
       {:ok, state} ->
         state |> ci_verify_checkout(:first) |> launch_first_or_retarget()
@@ -3461,8 +3463,10 @@ defmodule Wardmast.Worker.ReviewGate do
   @spec review_checkout_opts(map()) :: keyword()
   def review_checkout_opts(state) do
     ws = load_workspace(Map.get(state, :workspace_id))
+    provider = if ws, do: placement_provider(state, ws)
+    model = if ws && provider, do: reviewer_model(state, ws, provider)
 
-    case GitLayout.for_review_workspace(ws, Map.get(state, :repo)) do
+    case GitLayout.for_review_workspace(ws, Map.get(state, :repo), provider, model) do
       :private_clone ->
         [
           prefix: @review_checkout_prefix,
@@ -3544,14 +3548,17 @@ defmodule Wardmast.Worker.ReviewGate do
           :reviewer | :implementer,
           atom() | String.t() | nil
         ) :: SecurityPolicy.t()
-  def session_security_policy(ws, state, role, provider \\ nil) do
+  def session_security_policy(ws, state, role, provider \\ nil, model \\ nil) do
     checkout =
       case {role, Map.get(state, :review_checkout)} do
         {:reviewer, %{path: _} = checkout} -> checkout
         _ -> nil
       end
 
-    policy = SecurityPolicy.resolve(ws, %{}, Map.get(state, :repo))
+    policy =
+      ws
+      |> SecurityPolicy.resolve(%{}, Map.get(state, :repo))
+      |> SecurityPolicy.for_subject(provider, model)
 
     case role do
       # bd-7ays3v: a Claude reviewer on a podman repo, standing in its round's
@@ -3581,6 +3588,8 @@ defmodule Wardmast.Worker.ReviewGate do
   # revise must not re-decide that on `sandbox.review_backend`, which would convert the
   # linked worktree to a private clone and then refuse the provider there.
   defp implementer_pass_policy(policy, ws, state, provider) do
+    policy = SecurityPolicy.for_subject(policy, provider, nil)
+
     if ProviderRouting.auto_local_bwrap?(policy, provider, ws) do
       %{policy | sandbox: Map.put(policy.sandbox, :backend, :bwrap)}
     else
@@ -3658,7 +3667,12 @@ defmodule Wardmast.Worker.ReviewGate do
   @doc false
   def container_fix_round?(state) do
     ws = load_workspace(Map.get(state, :workspace_id))
-    policy = SecurityPolicy.resolve(ws, %{}, Map.get(state, :repo))
+    provider = if ws && Map.get(state, :task_id), do: fix_round_provider(state, ws)
+
+    policy =
+      ws
+      |> SecurityPolicy.resolve(%{}, Map.get(state, :repo))
+      |> SecurityPolicy.for_subject(provider, nil)
 
     if PrivateClone.clone?(Map.get(state, :worktree_path)) do
       ContainerSpawn.podman?(policy)
@@ -5761,6 +5775,8 @@ defmodule Wardmast.Worker.ReviewGate do
         # providers are per-ROUND state. A new round reviews a different diff,
         # so a provider that timed out on the previous one starts even again.
         reviewer_provider: nil,
+        reviewer_selection: nil,
+        reviewer_hold: nil,
         reviewer_timeouts: [],
         # bd-954ym8: only the first round of a head is the scoped conflict
         # review; whatever it sent back is reviewed in full after the fix.
@@ -5817,6 +5833,8 @@ defmodule Wardmast.Worker.ReviewGate do
   defp target_conflict(_state), do: :none
 
   defp launch_next_reviewer(next, review_id) do
+    next = route_reviewer_pass(next, :reviewer, next.command)
+
     case provision_review_checkout(next) do
       {:ok, next} ->
         case ci_verify_checkout(next, {:next, review_id}) do
@@ -6619,7 +6637,9 @@ defmodule Wardmast.Worker.ReviewGate do
   end
 
   defp strict_eligible_reviewer?(type, policy) do
-    case Agents.strict_eligible_provider(type, policy, [], explicit: true) do
+    scoped = SecurityPolicy.for_subject(policy, type, nil)
+
+    case Agents.strict_eligible_provider(type, scoped, [], explicit: true) do
       {:ok, _} -> true
       {:error, :ineligible} -> false
     end
@@ -8766,13 +8786,15 @@ defmodule Wardmast.Worker.ReviewGate do
   # The primary's cap is always enforced (DC1), so every first pass is decided.
   defp place_reviewer_pass(%{review_node: nil} = state, :reviewer) do
     ws = load_workspace(Map.get(state, :workspace_id))
+    provider = placement_provider(state, ws)
+    model = if ws && provider, do: reviewer_model(state, ws, provider)
 
     request = %{
       task_id: state.task_id,
       workspace_id: Map.get(state, :workspace_id),
       kind: :reviewer,
-      provider: placement_provider(state, ws),
-      layout: GitLayout.for_review_workspace(ws, Map.get(state, :repo)),
+      provider: provider,
+      layout: GitLayout.for_review_workspace(ws, Map.get(state, :repo), provider, model),
       no_pr?: false,
       mode: Placement.mode(ws)
     }
@@ -8977,16 +8999,27 @@ defmodule Wardmast.Worker.ReviewGate do
     |> GitLayout.for_policy()
   end
 
-  defp placement_provider(state, ws) do
-    case Map.get(state, :command_provider) do
-      provider when is_binary(provider) ->
-        provider
+  defp placement_provider(%{command_provider: provider}, _ws) when is_binary(provider),
+    do: provider
 
-      _ ->
-        case gated_adapter(state, ws, :reviewer, nil) do
-          {:ok, {adapter, _}} -> adapter.provider()
-          {:error, _reason} -> ws |> Agents.reviewer_type() |> to_string()
-        end
+  defp placement_provider(state, ws) do
+    explicit_reviewer_provider(state) || fallback_placement_provider(state, ws)
+  end
+
+  defp explicit_reviewer_provider(%{reviewer_provider: provider})
+       when is_atom(provider) and not is_nil(provider),
+       do: Atom.to_string(provider)
+
+  defp explicit_reviewer_provider(%{reviewer_selection: %{provider: provider}})
+       when is_atom(provider) and not is_nil(provider),
+       do: Atom.to_string(provider)
+
+  defp explicit_reviewer_provider(_state), do: nil
+
+  defp fallback_placement_provider(state, ws) do
+    case gated_adapter(state, ws, :reviewer, nil) do
+      {:ok, {adapter, _}} -> adapter.provider()
+      {:error, _reason} -> ws |> Agents.reviewer_type() |> to_string()
     end
   end
 
@@ -9006,7 +9039,11 @@ defmodule Wardmast.Worker.ReviewGate do
       |> resolve_timeout_ms(state.timeout_override_ms)
       |> round_timeout_ms(state, role)
 
-    state = %{state | timeout_ms: timeout_ms} |> route_reviewer_pass(role, command)
+    state =
+      if role == :reviewer and is_nil(state.reviewer_selection) and is_nil(state.reviewer_hold),
+        do: %{state | timeout_ms: timeout_ms} |> route_reviewer_pass(role, command),
+        else: %{state | timeout_ms: timeout_ms}
+
     prompt = retarget_async_block(prompt, state, role)
 
     case guarded_spawn_worker(state, id, role, prompt, command) do
@@ -9506,13 +9543,21 @@ defmodule Wardmast.Worker.ReviewGate do
     # and Wardmast-owned `GEMINI.md` as a first-round worker, rather than
     # the operator's `~/.gemini`. Adapters that don't recognise it ignore
     # it.
-    policy = session_security_policy(ws, state, role, adapter.provider())
-
     role_opts =
       ws
       |> agent_opts_for_role(role_atom, state.task_id, adapter)
       |> apply_conflict_tier(state, role)
       |> apply_reviewer_selection(state, role)
+
+    policy =
+      session_security_policy(
+        ws,
+        state,
+        role,
+        adapter.provider(),
+        Keyword.get(role_opts, :model) ||
+          if(role == :reviewer, do: reviewer_model(state, ws, adapter.provider()))
+      )
 
     # bd-ld8qde (G14): the same dispatch-time withholding as a first-round worker
     # — a revise-round implementer is given what the ticket declared for this
@@ -9720,17 +9765,25 @@ defmodule Wardmast.Worker.ReviewGate do
     if is_nil(preferred) do
       {:error, reviewer_paused_error(configured, state)}
     else
-      case Agents.strict_eligible_provider(preferred, policy, pool) do
-        {:ok, eligible} ->
-          # bd-57uzkl (E17): this is where a pass lands when `ReviewerRouting`
-          # returned `{:none, _}` or is off, so the capability hard gate has
-          # to hold here too or it only binds when some candidate survives.
-          with :ok <- reviewer_capability(state, ws, eligible),
-               do: {:ok, {Agents.for_type(eligible), :review_agent}}
+      strict_pool = Enum.filter(pool, &strict_eligible_reviewer?(&1, policy))
 
-        {:error, :ineligible} ->
-          {:error,
-           Dispatch.strict_write_confinement_error(preferred, policy, ws, repo: state.repo)}
+      strict_preferred =
+        if configured in strict_pool, do: configured, else: List.first(strict_pool)
+
+      if is_nil(strict_preferred) do
+        {:error,
+         Dispatch.strict_write_confinement_error(
+           preferred,
+           SecurityPolicy.for_subject(policy, preferred, nil),
+           ws,
+           repo: state.repo
+         )}
+      else
+        # bd-57uzkl (E17): this is where a pass lands when `ReviewerRouting`
+        # returned `{:none, _}` or is off, so the capability hard gate has
+        # to hold here too or it only binds when some candidate survives.
+        with :ok <- reviewer_capability(state, ws, strict_preferred),
+             do: {:ok, {Agents.for_type(strict_preferred), :review_agent}}
       end
     end
   end

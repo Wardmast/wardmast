@@ -721,4 +721,43 @@ defmodule Wardmast.Worker.ReviewGateRemoteFixRoundTest do
         do_wait(fun, deadline)
     end
   end
+
+  describe "sandbox.families per-model-family overrides on revise pass (bd-28qpm9)" do
+    test "families.google bwrap override keeps agy revise pass on bwrap and linked_worktree while claude stays podman",
+         ctx do
+      {:ok, ws} =
+        Ash.create(Workspace, %{
+          name: "rg-rfr-fam-#{System.unique_integer([:positive])}",
+          prefix: "rff",
+          config: %{
+            "agent" => %{
+              "security" => %{
+                "sandbox" => %{
+                  "backend" => "podman",
+                  "review_backend" => "podman",
+                  "families" => %{
+                    "google" => %{"backend" => "bwrap", "review_backend" => "bwrap"}
+                  }
+                }
+              }
+            }
+          }
+        })
+
+      rig = rig(ctx, "feature/rf-fam")
+      state = %{workspace_id: ws.id, repo: "trib/repo", worktree_path: rig.wt}
+
+      assert ReviewGate.fix_round_refusal(state, ws, :gemini) == nil
+      assert ReviewGate.fix_round_layout(state, ws, :gemini) == :linked_worktree
+
+      gemini_policy = ReviewGate.session_security_policy(ws, state, :implementer, :gemini)
+      assert Wardmast.Agents.SecurityPolicy.sandbox_backend(gemini_policy) == :bwrap
+
+      assert ReviewGate.fix_round_refusal(state, ws, :claude) == nil
+      assert ReviewGate.fix_round_layout(state, ws, :claude) == :private_clone
+
+      claude_policy = ReviewGate.session_security_policy(ws, state, :implementer, :claude)
+      assert Wardmast.Agents.SecurityPolicy.sandbox_backend(claude_policy) == :podman
+    end
+  end
 end

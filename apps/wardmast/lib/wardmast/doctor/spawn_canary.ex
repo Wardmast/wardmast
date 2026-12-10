@@ -266,7 +266,14 @@ defmodule Wardmast.Doctor.SpawnCanary do
   defp spawn_and_probe(type, adapter_type, workspace, opts) do
     canary_id = "canary-#{type}-#{System.unique_integer([:positive])}"
     adapter = Agents.for_type(adapter_type)
-    policy = if workspace, do: SecurityPolicy.resolve(workspace), else: SecurityPolicy.default()
+
+    policy =
+      if(workspace, do: SecurityPolicy.resolve(workspace), else: SecurityPolicy.default())
+      |> SecurityPolicy.for_subject(adapter_type, nil)
+
+    family_decision =
+      SecurityPolicy.family_override_decision(policy, adapter_type, :backend) ||
+        SecurityPolicy.family_override_decision(policy, adapter_type, :local_backend)
 
     mode =
       cond do
@@ -313,10 +320,15 @@ defmodule Wardmast.Doctor.SpawnCanary do
              }) do
         port_args
         |> probe(canary_id, opts)
-        |> label_fallback(mode, type)
+        |> label_fallback(mode, type, family_decision)
       else
         {:error, reason} ->
-          label_fallback({:failed, %{error: first_line(describe(reason))}}, mode, type)
+          label_fallback(
+            {:failed, %{error: first_line(describe(reason))}},
+            mode,
+            type,
+            family_decision
+          )
       end
     else
       {:error, reason} -> {:failed, %{error: first_line(describe(reason))}}
@@ -326,17 +338,30 @@ defmodule Wardmast.Doctor.SpawnCanary do
   defp bwrap_policy(%SecurityPolicy{} = policy),
     do: %{policy | sandbox: %{policy.sandbox | backend: :bwrap}}
 
-  defp label_fallback({:ok, %{detail: detail} = ok}, :bwrap_fallback, type) do
+  defp label_fallback({:ok, %{detail: detail} = ok}, :bwrap_fallback, type, _family_decision) do
     note = "podman has no wrap point for #{type}: canaried through the bwrap path"
-    {:ok, %{ok | detail: if(detail, do: detail <> " (" <> note <> ")", else: note)}}
+    {:ok, %{ok | detail: append_note(detail, note)}}
   end
 
-  defp label_fallback({:failed, fields}, :bwrap_fallback, type) do
+  defp label_fallback({:failed, fields}, :bwrap_fallback, type, _family_decision) do
     note = "ran through the bwrap path: podman has no wrap point for #{type}"
     {:failed, Map.update(fields, :error, note, &(&1 <> " (" <> note <> ")"))}
   end
 
-  defp label_fallback(outcome, _mode, _type), do: outcome
+  defp label_fallback({:ok, %{detail: detail} = ok}, _mode, _type, %{family: fam} = d) do
+    note = "family_override: #{fam} -> #{d.backend} (overrides #{d.inherited})"
+    {:ok, %{ok | detail: append_note(detail, note)}}
+  end
+
+  defp label_fallback({:failed, fields}, _mode, _type, %{family: fam} = d) do
+    note = "family_override: #{fam} -> #{d.backend} (overrides #{d.inherited})"
+    {:failed, Map.update(fields, :error, note, &(&1 <> " (" <> note <> ")"))}
+  end
+
+  defp label_fallback(outcome, _mode, _type, _family_decision), do: outcome
+
+  defp append_note(nil, note), do: note
+  defp append_note(detail, note), do: detail <> " (" <> note <> ")"
 
   # A podman canary mounts a real private clone (the only layout a container is
   # handed) of a throwaway repo: a bare "forge", a checkout with one commit

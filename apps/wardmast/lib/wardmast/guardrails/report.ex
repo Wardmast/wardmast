@@ -148,7 +148,12 @@ defmodule Wardmast.Guardrails.Report do
   defp subject_entry(ws, subject, profile, adapter, rules) do
     name = ws_name(ws)
     rule = Rules.match(rules, subject)
-    policy = ws |> SecurityPolicy.resolve() |> Guardrails.floor(profile)
+
+    policy =
+      ws
+      |> SecurityPolicy.resolve()
+      |> SecurityPolicy.for_subject(subject.provider, subject.model)
+      |> Guardrails.floor(profile)
 
     issues =
       [
