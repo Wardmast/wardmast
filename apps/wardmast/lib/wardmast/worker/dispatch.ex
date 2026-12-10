@@ -5508,12 +5508,7 @@ defmodule Wardmast.Worker.Dispatch do
         # the routed one, again below if the strict gate swaps it.
         raw_policy = raw_dispatch_policy(workspace, opts)
 
-        base_policy =
-          raw_policy
-          |> SecurityPolicy.for_subject(choice.type, Map.get(choice, :model))
-          |> concretize_auto(opts)
-          |> review_security_policy(review_policy_opts(opts, choice))
-
+        base_policy = build_base_policy(raw_policy, choice, opts)
         policy = guardrail_floor(base_policy, workspace, choice, opts)
 
         # bd-1abj7u: fail closed on a `:strict` scope that a chosen provider
@@ -5546,18 +5541,7 @@ defmodule Wardmast.Worker.Dispatch do
           {:ok, effective_type} ->
             orig_type = choice.type
             choice = apply_agent_type_override(choice, effective_type)
-
-            base_policy =
-              if effective_type != orig_type or
-                   is_nil(Map.get(base_policy.sandbox, :applied_family)) do
-                raw_policy
-                |> SecurityPolicy.for_subject(choice.type, Map.get(choice, :model))
-                |> concretize_auto(opts)
-                |> review_security_policy(review_policy_opts(opts, choice))
-              else
-                base_policy
-              end
-
+            base_policy = effective_base_policy(base_policy, raw_policy, orig_type, choice, opts)
             policy = guardrail_floor(base_policy, workspace, choice, opts)
             adapter = Agents.for_type(choice.type)
 
@@ -5646,37 +5630,15 @@ defmodule Wardmast.Worker.Dispatch do
             # ledger would record the alias when the stream is the source of truth.
             session_model = resolved_model_for(adapter, agent_opts)
 
-            routing_config = %{
-              provider: provider,
-              # For live display the routed model is a fine pre-stream stand-in.
-              model: session_model || Keyword.get(agent_opts, :model),
-              model_tier: Keyword.get(agent_opts, :model_tier),
-              thinking: Keyword.get(agent_opts, :thinking)
-            }
-
-            Worker.report(worker_pid, :routing_config, routing_config)
-
-            # bd-dzz6ly: everything that GOVERNED this run — the effective
-            # post-layering skill set (already threaded onto opts by
-            # maybe_start_claude), the routing policy that produced `choice`, and
-            # the workspace's standing_orders digest — backfilled onto the Run
-            # row the same way :model's late arrival already is above.
-            Worker.report(worker_pid, :run_provenance, %{
-              resolved_skills: RunProvenance.skills(Keyword.get(opts, :resolved_skills, [])),
-              standing_orders_digest: RunProvenance.standing_orders_digest(workspace),
-              routing_policy: RunProvenance.routing_policy_string(workspace),
-              model_tier: Keyword.get(agent_opts, :model_tier),
-              thinking: Keyword.get(agent_opts, :thinking),
-              # bd-c675ny (R8): a floor-clamped dispatch did not get the rule its
-              # policy/canary arm assigned; Canary.Metrics leaves it out.
-              floor_clamped: Floors.clamped?(choice)
-            })
-
-            # Stamp the resolved model onto the worker's meta at dispatch time so
-            # worker_list can show the model before any session output lands.
-            if model = Map.get(routing_config, :model) do
-              Worker.report(worker_pid, :model, model)
-            end
+            report_session_routing(
+              worker_pid,
+              provider,
+              session_model,
+              agent_opts,
+              workspace,
+              choice,
+              opts
+            )
 
             case adapter.default_argv(prompt, agent_opts) do
               {:ok, argv} ->
@@ -5713,6 +5675,63 @@ defmodule Wardmast.Worker.Dispatch do
                 {:error, reason}
             end
         end
+    end
+  end
+
+  defp build_base_policy(raw_policy, choice, opts) do
+    raw_policy
+    |> SecurityPolicy.for_subject(choice.type, Map.get(choice, :model))
+    |> concretize_auto(opts)
+    |> review_security_policy(review_policy_opts(opts, choice))
+  end
+
+  defp effective_base_policy(base_policy, raw_policy, orig_type, choice, opts) do
+    if choice.type != orig_type or is_nil(Map.get(base_policy.sandbox, :applied_family)) do
+      build_base_policy(raw_policy, choice, opts)
+    else
+      base_policy
+    end
+  end
+
+  defp report_session_routing(
+         worker_pid,
+         provider,
+         session_model,
+         agent_opts,
+         workspace,
+         choice,
+         opts
+       ) do
+    routing_config = %{
+      provider: provider,
+      # For live display the routed model is a fine pre-stream stand-in.
+      model: session_model || Keyword.get(agent_opts, :model),
+      model_tier: Keyword.get(agent_opts, :model_tier),
+      thinking: Keyword.get(agent_opts, :thinking)
+    }
+
+    Worker.report(worker_pid, :routing_config, routing_config)
+
+    # bd-dzz6ly: everything that GOVERNED this run — the effective
+    # post-layering skill set (already threaded onto opts by
+    # maybe_start_claude), the routing policy that produced `choice`, and
+    # the workspace's standing_orders digest — backfilled onto the Run
+    # row the same way :model's late arrival already is above.
+    Worker.report(worker_pid, :run_provenance, %{
+      resolved_skills: RunProvenance.skills(Keyword.get(opts, :resolved_skills, [])),
+      standing_orders_digest: RunProvenance.standing_orders_digest(workspace),
+      routing_policy: RunProvenance.routing_policy_string(workspace),
+      model_tier: Keyword.get(agent_opts, :model_tier),
+      thinking: Keyword.get(agent_opts, :thinking),
+      # bd-c675ny (R8): a floor-clamped dispatch did not get the rule its
+      # policy/canary arm assigned; Canary.Metrics leaves it out.
+      floor_clamped: Floors.clamped?(choice)
+    })
+
+    # Stamp the resolved model onto the worker's meta at dispatch time so
+    # worker_list can show the model before any session output lands.
+    if model = Map.get(routing_config, :model) do
+      Worker.report(worker_pid, :model, model)
     end
   end
 

@@ -629,6 +629,24 @@ defmodule WardmastWeb.Api.WorkspaceControllerTest do
   end
 
   describe "security_posture with sandbox.families" do
+    setup do
+      for {key, val} <- [
+            worker_container_available: true,
+            worker_container_network_available: true
+          ] do
+        prev = Application.get_env(:wardmast, key)
+        Application.put_env(:wardmast, key, val)
+
+        on_exit(fn ->
+          if prev == nil,
+            do: Application.delete_env(:wardmast, key),
+            else: Application.put_env(:wardmast, key, prev)
+        end)
+      end
+
+      :ok
+    end
+
     test "scopes write_confinement and egress_confinement to the workspace adapter's family", %{
       conn: conn
     } do

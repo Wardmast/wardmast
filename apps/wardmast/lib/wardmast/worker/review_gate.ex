@@ -8999,28 +8999,27 @@ defmodule Wardmast.Worker.ReviewGate do
     |> GitLayout.for_policy()
   end
 
+  defp placement_provider(%{command_provider: provider}, _ws) when is_binary(provider),
+    do: provider
+
   defp placement_provider(state, ws) do
-    case Map.get(state, :command_provider) do
-      provider when is_binary(provider) ->
-        provider
+    explicit_reviewer_provider(state) || fallback_placement_provider(state, ws)
+  end
 
-      _ ->
-        cond do
-          is_atom(Map.get(state, :reviewer_provider)) and not is_nil(state.reviewer_provider) ->
-            Atom.to_string(state.reviewer_provider)
+  defp explicit_reviewer_provider(%{reviewer_provider: provider})
+       when is_atom(provider) and not is_nil(provider),
+       do: Atom.to_string(provider)
 
-          match?(
-            %{provider: p} when is_atom(p) and not is_nil(p),
-            Map.get(state, :reviewer_selection)
-          ) ->
-            Atom.to_string(state.reviewer_selection.provider)
+  defp explicit_reviewer_provider(%{reviewer_selection: %{provider: provider}})
+       when is_atom(provider) and not is_nil(provider),
+       do: Atom.to_string(provider)
 
-          true ->
-            case gated_adapter(state, ws, :reviewer, nil) do
-              {:ok, {adapter, _}} -> adapter.provider()
-              {:error, _reason} -> ws |> Agents.reviewer_type() |> to_string()
-            end
-        end
+  defp explicit_reviewer_provider(_state), do: nil
+
+  defp fallback_placement_provider(state, ws) do
+    case gated_adapter(state, ws, :reviewer, nil) do
+      {:ok, {adapter, _}} -> adapter.provider()
+      {:error, _reason} -> ws |> Agents.reviewer_type() |> to_string()
     end
   end
 
