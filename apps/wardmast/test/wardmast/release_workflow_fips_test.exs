@@ -56,6 +56,7 @@ defmodule Wardmast.ReleaseWorkflowFipsTest do
     assert text =~ "WardmastWeb.Endpoint.session_signing_salt()"
     assert text =~ "Application.fetch_env!(WardmastWeb.Endpoint)"
     assert text =~ "WardmastWeb.Application.apply_fips_live_view()"
+    assert text =~ "Application.ensure_all_started(:plug_crypto)"
     refute text =~ "Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)"
 
     publish = Enum.find(job["steps"], &(to_string(&1["uses"]) =~ "action-gh-release"))
@@ -132,6 +133,7 @@ defmodule Wardmast.ReleaseWorkflowFipsTest do
       assert text =~ "WardmastWeb.Endpoint.session_signing_salt()"
       assert text =~ "Application.fetch_env!(WardmastWeb.Endpoint)"
       assert text =~ "WardmastWeb.Application.apply_fips_live_view()"
+      assert text =~ "Application.ensure_all_started(:plug_crypto)"
       refute text =~ "Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)"
       assert text =~ "mix wardmast.containerfile controller --pin"
 

@@ -277,6 +277,7 @@ jobs:
               |> Keyword.fetch!(:live_view)
               |> Keyword.fetch!(:signing_salt)
             true = byte_size(lv_app_salt) >= 16
+            {:ok, _} = Application.ensure_all_started(:plug_crypto)
             secret = String.duplicate("s", 64)
             signed = Plug.Crypto.sign(secret, session_salt, %{ok: true})
             {:ok, %{ok: true}} = Plug.Crypto.verify(secret, session_salt, signed)
