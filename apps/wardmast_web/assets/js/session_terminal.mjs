@@ -19,7 +19,7 @@ import { SessionStream } from "./session_stream.mjs"
 import { prepareTranscript } from "./session_transcript_prep.mjs"
 import { fitGeometry, settleFit } from "./session_fit.mjs"
 import { PaneGeometry } from "./session_geometry.mjs"
-import { handleTerminalKey } from "./session_keys.mjs"
+import { handleTerminalKey, pasteClipboard } from "./session_keys.mjs"
 
 // §6.3: the server holds 30k lines and the transcript holds everything, so the
 // client only needs what the operator will actually scroll.
@@ -602,6 +602,23 @@ export function createSessionTerminal(el, options = {}) {
     restoreScroll,
     detach: () => stream.detach(),
     kill: () => stream.kill(),
+    // The dock's key bar (HC T14): soft keyboards have no Esc, Ctrl or Tab.
+    // Refused, like typing, when the pane is read-only.
+    sendKey: (name) => (readOnly ? false : stream.sendKey(name)),
+    // The key bar's Paste: same path as `Ctrl+Shift+V`, via `term.paste`.
+    paste: () =>
+      readOnly
+        ? Promise.resolve(false)
+        : pasteClipboard({
+            term,
+            clipboard: typeof navigator === "undefined" ? undefined : navigator.clipboard,
+            onClipboardError: (error) =>
+              onError({
+                code: "clipboard_blocked",
+                detail: String((error && error.message) || error)
+              })
+          }),
+
     applyTheme,
     dispose() {
       disposed = true
@@ -635,6 +652,7 @@ function inertStream() {
     resize: () => {},
     noteGeometry: () => {},
     redraw: () => {},
+    sendKey: () => false,
     detach: () => {},
     kill: () => null,
     dispose: () => {}

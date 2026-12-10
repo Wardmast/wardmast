@@ -23,12 +23,12 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchema do
   @quota_modes ~w(throttle continue)
 
   # Every top-level key the reference below documents, plus the ones other
-  # subsystems own (skills, refine, coordinator_notifications, the deprecated
+  # subsystems own (skills, refine, coordinator, coordinator_notifications, the deprecated
   # security block). A `:patch_config` write of any other root is refused.
   @top_level_keys ~w(tracker merge agent review_agent security guardrails git_credentials routing review
                      review_gate notes_gate review_automation quota worker attention
                      loop standing_orders repo_paths default_repo pr_patrol review_patrol skills
-                     refine coordinator_notifications review_scope)
+                     refine coordinator coordinator_notifications review_scope)
 
   # Roots whose children live under `agent.security.` — writing one at the top
   # is the mistake this table exists to catch (bd-311cun).
