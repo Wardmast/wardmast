@@ -215,6 +215,37 @@ defmodule Wardmast.Accounts.Resolver do
   end
 
   @doc """
+  `account_id_for_probe/1` as a pure read: the provider's sole enabled
+  account when unambiguous, else the shared `default` account **if it
+  exists** — `nil` rather than minting one. For a reader that must not write,
+  such as the coordinator launch gate (`Wardmast.Sessions.LaunchGate`): an
+  account it would have minted has no quota reading yet anyway.
+  """
+  @spec install_account_id(atom() | String.t() | nil) :: String.t() | nil
+  def install_account_id(provider) do
+    case fetch_provider(provider) do
+      {:ok, code} -> sole_or_default_id(code)
+      {:error, _} -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  defp sole_or_default_id(code) do
+    case enabled_accounts(code) do
+      [%ProviderAccount{id: id}] -> id
+      _ -> default_account_id(code)
+    end
+  end
+
+  defp default_account_id(code) do
+    case find_default_account(code) do
+      %ProviderAccount{id: id} -> id
+      nil -> nil
+    end
+  end
+
+  @doc """
   The account's sole active credential id, or `nil` when it has none, or more
   than one — an account may legitimately hold several active credentials of
   different kinds (§3.2), and picking one to stamp on a ledger row would be a
@@ -278,20 +309,27 @@ defmodule Wardmast.Accounts.Resolver do
   end
 
   defp default_account(code) do
-    ProviderAccount
-    |> Ash.Query.filter(provider == ^code and slug == ^@default_slug)
-    |> Ash.read_one()
-    |> case do
-      {:ok, %ProviderAccount{} = account} ->
+    case find_default_account(code) do
+      %ProviderAccount{} = account ->
         {:ok, account}
 
-      _ ->
+      nil ->
         Ash.create(ProviderAccount, %{
           provider: code,
           slug: @default_slug,
           label: "Default #{code} account",
           identity_source: :operator
         })
+    end
+  end
+
+  defp find_default_account(code) do
+    ProviderAccount
+    |> Ash.Query.filter(provider == ^code and slug == ^@default_slug)
+    |> Ash.read_one()
+    |> case do
+      {:ok, %ProviderAccount{} = account} -> account
+      _ -> nil
     end
   end
 

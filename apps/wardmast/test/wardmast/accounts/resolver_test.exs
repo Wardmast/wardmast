@@ -187,6 +187,40 @@ defmodule Wardmast.Accounts.ResolverTest do
     end
   end
 
+  # bd-cq6kua (HC T10): the same rule, for the coordinator launch gate, which
+  # reads and must not write.
+  describe "install_account_id/1" do
+    test "is the provider's sole enabled account" do
+      account = account!(:claude, "install-personal")
+
+      assert Resolver.install_account_id(:claude) == account.id
+      assert Resolver.install_account_id("claude") == account.id
+    end
+
+    test "is the shared default account when the provider's accounts are ambiguous" do
+      default = account!(:claude, "default")
+      account!(:claude, "install-work")
+
+      assert Resolver.install_account_id(:claude) == default.id
+    end
+
+    test "never mints: nil, and nothing written, when there is no account to read" do
+      assert Resolver.install_account_id(:claude) == nil
+
+      account!(:claude, "install-a")
+      account!(:claude, "install-b")
+      assert Resolver.install_account_id(:claude) == nil
+
+      assert Enum.all?(Ash.read!(ProviderAccount), &(&1.slug != "default"))
+      assert Ash.read!(WorkspaceProviderAccount) == []
+    end
+
+    test "is nil for an unknown provider" do
+      assert Resolver.install_account_id("nope") == nil
+      assert Resolver.install_account_id(nil) == nil
+    end
+  end
+
   describe "credential_id/1" do
     alias Wardmast.Accounts.ProviderCredential
 

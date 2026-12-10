@@ -456,3 +456,36 @@ export function formatOtherClients(meta) {
     title: "Another browser or device is attached to this session. Its keystrokes reach the same pane."
   }
 }
+
+const BUDGET_LEVELS = ["ok", "amber", "red", "capped"]
+
+function usd(n) {
+  return `$${n.toFixed(2)}`
+}
+
+// The HUD's soft-budget segment (HC T10, bd-cq6kua), built from a `usage`
+// event's `budget` block (`Wardmast.Sessions.SoftBudget.hud/3`): what this
+// coordinator session has spent today (UTC) against its daily share. `level`
+// is the server's verdict — ok, amber, red or capped — so the thresholds are
+// configured in one place and only echoed here (in `title`). Pure so it runs
+// under `node --test`. Text is "" when the event carries no budget (none
+// configured, not a coordinator session, or no price for today's turns).
+export function formatBudgetHud(payload) {
+  const budget = payload && payload.budget
+  if (!budget || typeof budget.spent_usd !== "number" || typeof budget.cap_usd !== "number") {
+    return { text: "", title: "", level: "ok" }
+  }
+
+  const level = BUDGET_LEVELS.includes(budget.level) ? budget.level : "ok"
+  const reached = level === "capped" ? " · cap reached" : ""
+  const text = `budget ${usd(budget.spent_usd)} / ${usd(budget.cap_usd)} today${reached}`
+
+  const marks = []
+  if (typeof budget.amber_usd === "number") marks.push(`amber from ${usd(budget.amber_usd)}`)
+  if (typeof budget.red_usd === "number") marks.push(`red from ${usd(budget.red_usd)}`)
+  marks.push(`stop note at ${usd(budget.cap_usd)}`)
+
+  const title = `Today's spend (UTC) against this session's daily share: ${marks.join(", ")}.`
+
+  return { text, title, level }
+}

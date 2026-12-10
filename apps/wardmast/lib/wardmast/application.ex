@@ -286,6 +286,12 @@ defmodule Wardmast.Application do
         # `:idle_ttl_ms` (default 6h), unless pinned `keep_alive`. See
         # Wardmast.Sessions.IdleReaper.
         Wardmast.Sessions.IdleReaper,
+        # Per-session soft budget (bd-cq6kua, HC T10): hears every session's
+        # spend today on `Sessions.spend_topic/0` and, at the daily cap, types
+        # one stop note into the session (and ends it, only when `auto_end` is
+        # on). Inert until `:sessions_soft_budget` names a `daily_budget_usd`,
+        # and unsubscribed in test. See Wardmast.Sessions.BudgetWatch.
+        Wardmast.Sessions.BudgetWatch,
         # Kill-after-grace policy for orphan scopes (bd-3qkbch, phase 10, §4.6
         # item 1): re-sweeps `Wardmast.Sessions.Adoption` periodically and kills
         # an orphan only once it has persisted across a full grace window —

@@ -213,7 +213,13 @@ defmodule Wardmast.Sessions.CoordinatorDefaults do
 
   defp workspace(_), do: nil
 
-  defp subject?(opts) do
+  @doc """
+  Whether launch `opts` describe a plain coordinator launch — the only kind
+  these defaults (and `Wardmast.Sessions.LaunchGate`, HC T10) govern: kind
+  `:coordinator`, Claude Code, no `:command` override, not bound to an issue.
+  """
+  @spec subject?(keyword()) :: boolean()
+  def subject?(opts) do
     Keyword.get(opts, :kind, :coordinator) == :coordinator and
       Keyword.get(opts, :provider, :claude_code) == :claude_code and
       is_nil(Keyword.get(opts, :issue_id)) and
