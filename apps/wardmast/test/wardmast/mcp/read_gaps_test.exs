@@ -20,8 +20,8 @@ defmodule Wardmast.MCP.ReadGapsTest do
   @coordinator %Scope{tier: :coordinator, workspace_id: nil}
   @secret "sk-super-secret-value-0123456789"
 
-  @account_keys ~w(budget_split deleted_at enabled id identity_source identity_verified_at inserted_at label
-                   max_concurrent merged_into_id plan provider provider_account_ref
+  @account_keys ~w(budget_split deleted_at enabled endpoint_config id identity_source identity_verified_at
+                   inserted_at label max_concurrent merged_into_id plan provider provider_account_ref
                    provider_org_ref quota_config slug updated_at)a
   @credential_keys ~w(active created_at env_var fingerprint id kind retired_at retired_at scopes)a
   @link_keys ~w(id provider provider_account_id share weight workspace_id)a

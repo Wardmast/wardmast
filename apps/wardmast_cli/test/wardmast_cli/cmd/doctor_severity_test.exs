@@ -101,6 +101,13 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
           "cryptolib" => "OpenSSL 3.5.8",
           "env_requested" => false
         }, 200}},
+      {{"get", "/api/server/db_encryption"},
+       {%{
+          "mode" => "volume",
+          "volume_attested" => true,
+          "volume" => "unknown",
+          "database" => "/x/arbiter.sqlite3"
+        }, 200}},
       {{"get", "/api/server/dashboard_auth"},
        {%{"impl" => "password", "mode" => "login", "trust_loopback" => false}, 200}},
       {{"get", "/"}, {%{}, 302}},
@@ -126,6 +133,7 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
           "capped" => true,
           "cap" => "12G"
         }, 200}},
+      {{"get", "/api/server/forge_reach"}, {%{"ca_present" => true, "hosts" => []}, 200}},
       {{"get", "/api/server/worker_trust"},
        {%{"checked" => 1, "untrusted" => [], "profile_present" => true}, 200}},
       {{"get", "/api/server/claude_credentials"}, {%{"checked" => 1, "missing" => []}, 200}},
@@ -354,6 +362,7 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
       {"/api/server/migrations", "migrations"},
       {"/api/server/bind_address", "bind_address"},
       {"/api/server/fips", "fips_mode"},
+      {"/api/server/db_encryption", "db_encryption"},
       {"/api/server/agy_write_jail", "agy_write_jail"},
       {"/api/server/agy_models", "agy_models"},
       {"/api/server/egress_jail", "egress_jail"},
@@ -364,6 +373,7 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
       {"/api/server/worker_tmp", "worker_tmp"},
       {"/api/server/worker_memory", "worker_memory"},
       {"/api/server/worker_trust", "worker_repo_trust"},
+      {"/api/server/forge_reach", "forge_reach"},
       {"/api/server/claude_credentials", "claude_worker_credentials"},
       {"/api/server/grok_auth", "grok_auth"},
       {"/api/server/provider_accounts", "provider_accounts"},
@@ -867,10 +877,10 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
     # one-shot migration check (`legacy safe_defaults key`).
     @expected_ids ~w(
       placement_nodes phoenix_reachable workspaces_exist active_workspace repos_resolved version
-      last_deploy migrations bind_address fips_mode anonymous_api dashboard_auth
+      last_deploy migrations bind_address fips_mode db_encryption anonymous_api dashboard_auth
       erlang_distribution secrets_at_rest key_backup restart_safety safe_default_categories agy_write_jail
       agy_jail_escape agy_jail_reads agy_jail_network agy_jail_keyring egress_jail
-      guardrails agy_ssh_transport tmux podman_sandbox sandbox_backend_key private_clone_records worker_tmp socket_paths worker_jail_unmask worker_memory worker_repo_trust
+      guardrails agy_ssh_transport tmux podman_sandbox sandbox_backend_key private_clone_records worker_tmp socket_paths worker_jail_unmask worker_memory worker_repo_trust forge_reach
       claude_worker_credentials grok_auth agy_models provider_accounts quota_policy
       merge_routing nodes pr_patrol data_home
     )

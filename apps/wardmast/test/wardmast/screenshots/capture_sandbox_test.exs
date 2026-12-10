@@ -26,6 +26,7 @@ defmodule Wardmast.Screenshots.CaptureSandboxTest do
   alias Wardmast.Screenshots.Capture
   alias Wardmast.Screenshots.Capture.AppProcess
   alias Wardmast.Screenshots.Capture.DepsCache
+  alias Wardmast.Screenshots.Capture.NpmCache
   alias Wardmast.Screenshots.Capture.Sandbox
   alias Wardmast.Screenshots.Capture.Sandbox.Bwrap
   alias Wardmast.Screenshots.Config
@@ -486,6 +487,184 @@ defmodule Wardmast.Screenshots.CaptureSandboxTest do
     git!(dep, ["commit", "-q", "-m", "tiny"])
     git!(dep, ["tag", "v1"])
     dep
+  end
+
+  # bd-bimkot: reproduce the `vs-9vsuet` deps_failed (`bwrap: execvp node: No such file`)
+  # path when `deps.npm` runs under bwrap without node's directory in `readonly_paths` /
+  # `env.PATH`, and verify the configured path links `assets/node_modules` read-only.
+  test "deps.npm under bwrap fails with deps_failed and names dropped PATH when node is outside readonly_paths",
+       %{tmp_dir: dir} do
+    {repo, base, head} = npm_app!(dir)
+    {_node_root, bin} = custom_node_dir!(dir)
+    plan = Path.join(dir, "screenshots.json")
+    File.write!(plan, ~s({"version": 1, "shots": [{"id": "home", "path": "/"}]}))
+
+    config =
+      struct!(Config, %{
+        ui_paths: ["routes.txt"],
+        start_cmd: "true",
+        deps: %{"mix" => false, "npm" => true, "npm_dir" => "assets"},
+        env: %{"PATH" => "#{bin}:/usr/bin:/bin"},
+        sandbox: %{"readonly_paths" => []}
+      })
+
+    assert {:error, failure} =
+             Capture.run(
+               %{
+                 task_id: "bd-npm-bwrap-fail",
+                 repo_path: repo,
+                 base_sha: base,
+                 head_sha: head,
+                 config: config,
+                 plan_path: plan,
+                 out_dir: Path.join(dir, "out")
+               },
+               sandbox: Bwrap,
+               npm_opts: [
+                 root: Path.join(dir, "npm-root"),
+                 probe_argv: ["custom-node", "-e", "true"]
+               ]
+             )
+
+    assert failure.code == :deps_failed
+    assert failure.message =~ "execvp custom-node"
+    assert failure.message =~ "screenshots.sandbox.readonly_paths"
+    assert failure.message =~ "screenshots.env.PATH"
+    assert failure.message =~ bin
+  end
+
+  @tag timeout: 300_000
+  test "deps.npm seeds and links assets/node_modules read-only into a no-network bwrap boot", %{
+    tmp_dir: dir
+  } do
+    on_exit(fn -> System.cmd("chmod", ["-R", "u+rwX", dir]) end)
+    {repo, base, head} = npm_app!(dir)
+    {node_root, bin} = custom_node_dir!(dir)
+
+    assert {:ok, cache} =
+             NpmCache.prepare(
+               %{
+                 task_id: "bd-npm-bwrap-ok",
+                 repo_path: repo,
+                 base_sha: base,
+                 head_sha: head,
+                 default_branch: "main",
+                 sandbox: Bwrap,
+                 readonly_paths: [node_root],
+                 seed_env: [{"PATH", "#{bin}:/usr/bin:/bin"}],
+                 npm_dir: "assets",
+                 npm_scripts: false,
+                 timeout_s: 120
+               },
+               root: Path.join(dir, "npm-root"),
+               probe_argv: ["custom-node", "-e", "true"]
+             )
+
+    checkout = Path.join(dir, "boot/checkout")
+    scratch = Path.join(dir, "boot/scratch")
+    File.mkdir_p!(checkout)
+    File.mkdir_p!(Path.join(scratch, "home"))
+
+    {_, 0} =
+      System.cmd("sh", ["-c", "git -C '#{repo}' archive #{head} | tar -x -C '#{checkout}'"])
+
+    assert :ok = NpmCache.link(cache, checkout)
+
+    box = %{
+      checkout: checkout,
+      scratch: scratch,
+      readonly_paths: [node_root],
+      cache_dirs: [cache.dir]
+    }
+
+    script =
+      "cat assets/node_modules/daisyui/ok.txt && echo node_path=$NODE_PATH && " <>
+        "echo routes=$(awk 'NR>1' /proc/net/route | wc -l)"
+
+    {:ok, argv} = Bwrap.command(["sh", "-c", script], box, nil)
+
+    env =
+      [
+        {"PATH", "#{bin}:#{Sandbox.path()}"},
+        {"HOME", Path.join(scratch, "home")},
+        {"LANG", "C.UTF-8"},
+        {"TMPDIR", scratch}
+      ] ++ cache.env
+
+    {:ok, pid} = AppProcess.start_link(%{argv: argv, cd: checkout, env: env})
+
+    result =
+      try do
+        AppProcess.await_exit(pid, 60_000)
+      after
+        AppProcess.stop(pid)
+      end
+
+    assert {:exited, 0, out} = result, "offline npm boot failed: #{inspect(result)}"
+    assert out =~ "from_npm_cache"
+    assert out =~ "node_path=#{cache.node_modules}"
+    assert out =~ "routes=0"
+  end
+
+  defp npm_app!(dir) do
+    repo = Path.join(dir, "npm-app")
+    forge = Path.join(dir, "npm-forge.git")
+    File.mkdir_p!(Path.join(repo, "assets"))
+    git!(dir, ["init", "-q", "--bare", "-b", "main", forge])
+    git!(dir, ["init", "-q", "-b", "main", repo])
+    git!(repo, ["config", "user.email", "t@example.com"])
+    git!(repo, ["config", "user.name", "t"])
+    git!(repo, ["remote", "add", "origin", forge])
+
+    File.write!(
+      Path.join(repo, "assets/package.json"),
+      ~s({"name":"assets","dependencies":{"daisyui":"^5"}}\n)
+    )
+
+    File.write!(
+      Path.join(repo, "assets/package-lock.json"),
+      ~s({"lockfileVersion":3,"packages":{"":{},"node_modules/daisyui":{"version":"5.0.0"}}}\n)
+    )
+
+    File.write!(Path.join(repo, "routes.txt"), "/")
+    git!(repo, ["add", "-A"])
+    git!(repo, ["commit", "-q", "-m", "base"])
+    git!(repo, ["push", "-q", "origin", "main"])
+    base = git!(repo, ["rev-parse", "HEAD"])
+    git!(repo, ["checkout", "-q", "-b", "feature"])
+    File.write!(Path.join(repo, "routes.txt"), "/\n/x")
+    git!(repo, ["commit", "-q", "-am", "head"])
+    {repo, base, git!(repo, ["rev-parse", "HEAD"])}
+  end
+
+  defp custom_node_dir!(dir) do
+    root = Path.join(dir, "custom-node")
+    bin = Path.join(root, "bin")
+    File.mkdir_p!(bin)
+
+    node_exe = Path.join(bin, "custom-node")
+
+    File.write!(node_exe, """
+    #!/bin/sh
+    echo "node=v22.1.0"
+    echo "platform=linux"
+    echo "arch=x64"
+    echo "abi=127"
+    """)
+
+    File.chmod!(node_exe, 0o755)
+
+    npm_exe = Path.join(bin, "npm")
+
+    File.write!(npm_exe, """
+    #!/bin/sh
+    test -f package-lock.json || exit 1
+    mkdir -p node_modules/daisyui
+    echo "from_npm_cache" > node_modules/daisyui/ok.txt
+    """)
+
+    File.chmod!(npm_exe, 0o755)
+    {root, bin}
   end
 
   test "a probe of the sandbox on this host passes, so status/0 says :ok" do

@@ -53,6 +53,13 @@ agent? =
       raise "WARDMAST_ROLE must be \"primary\" or \"agent\", got: #{inspect(other)}"
   end
 
+# BND-11: PEM CA bundle for a self-hosted forge (GitHub Enterprise / self-managed
+# GitLab); see `Wardmast.Forge.Trust`. ADDITIVE: Wardmast combines the system
+# trust store with this PEM (written under the data home), so supply just the CA.
+if ca = System.get_env("WARDMAST_FORGE_CA_BUNDLE") do
+  config :wardmast, forge_ca_bundle: ca
+end
+
 # Single source of truth for the SQLite DB path. Applies to all environments
 # (dev, prod) except test, which sets its own tmp path in config/test.exs.
 #

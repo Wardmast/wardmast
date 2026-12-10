@@ -106,27 +106,49 @@ export function handleTerminalKey(
 
     event.preventDefault()
 
-    Promise.resolve(clipboard.readText())
-      .then((text) => {
-        // `term.paste()`, never the stream directly. xterm applies the two
-        // transformations that make a multi-line paste work at all, and both
-        // matter when the thing on the other end is a raw-mode TUI:
-        //   - `\r\n`/`\n` -> `\r`, because a raw-mode reader takes CR, not LF,
-        //     as Enter;
-        //   - bracketed-paste markers (`ESC[200~`/`ESC[201~`) when the app has
-        //     enabled the mode, so a pasted prompt is inserted as one block
-        //     rather than submitted line by line.
-        // It then emits the result through `onData` -> `stream.send`, which
-        // chunks it: a paste is not a keystroke and a 200 KB one must not
-        // become a single socket frame.
-        if (text) term.paste(text)
-      })
-      // A refusal is reported, never swallowed: "nothing happened" is the one
-      // outcome an operator cannot debug.
-      .catch(onClipboardError)
+    pasteClipboard({ term, clipboard, onClipboardError })
 
     return false
   }
 
   return true
+}
+
+/**
+ * Read the clipboard and paste it through the terminal. The on-screen Paste
+ * button's path (HC T14), and the one `Ctrl+Shift+V` takes above.
+ *
+ * Resolves `true` when text was handed to `term.paste`, `false` when the
+ * clipboard was unavailable, refused or empty — and reports the first two
+ * through `onClipboardError`, never swallowing them.
+ */
+export function pasteClipboard({ term, clipboard, onClipboardError = () => {} }) {
+  if (!clipboard || !clipboard.readText) {
+    onClipboardError(new Error("clipboard unavailable"))
+    return Promise.resolve(false)
+  }
+
+  return Promise.resolve(clipboard.readText())
+    .then((text) => {
+      // `term.paste()`, never the stream directly. xterm applies the two
+      // transformations that make a multi-line paste work at all, and both
+      // matter when the thing on the other end is a raw-mode TUI:
+      //   - `\r\n`/`\n` -> `\r`, because a raw-mode reader takes CR, not LF,
+      //     as Enter;
+      //   - bracketed-paste markers (`ESC[200~`/`ESC[201~`) when the app has
+      //     enabled the mode, so a pasted prompt is inserted as one block
+      //     rather than submitted line by line.
+      // It then emits the result through `onData` -> `stream.send`, which
+      // chunks it: a paste is not a keystroke and a 200 KB one must not
+      // become a single socket frame.
+      if (!text) return false
+      term.paste(text)
+      return true
+    })
+    // A refusal is reported, never swallowed: "nothing happened" is the one
+    // outcome an operator cannot debug.
+    .catch((error) => {
+      onClipboardError(error)
+      return false
+    })
 }

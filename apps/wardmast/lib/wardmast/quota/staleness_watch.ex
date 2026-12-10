@@ -79,8 +79,7 @@ defmodule Wardmast.Quota.StalenessWatch do
   require Ash.Query
   require Logger
 
-  alias Wardmast.Accounts.ProviderAccount
-  alias Wardmast.Accounts.WorkspaceProviderAccount
+  alias Wardmast.Accounts.{Endpoint, ProviderAccount, WorkspaceProviderAccount}
   alias Wardmast.Messages.CoordinatorNotifier
   alias Wardmast.Quota.AnthropicQuota
   alias Wardmast.Quota.CloudProbe
@@ -187,7 +186,7 @@ defmodule Wardmast.Quota.StalenessWatch do
          accounts = group_by_account(links),
          {:ok, quotas} <- read_quotas(Map.keys(accounts)) do
       {:ok,
-       for {id, {account, workspaces}} <- accounts do
+       for {id, {account, workspaces}} <- accounts, Endpoint.oauth_account?(account) do
          %{account: account, workspaces: workspaces, quota: Map.get(quotas, id)}
        end}
     end

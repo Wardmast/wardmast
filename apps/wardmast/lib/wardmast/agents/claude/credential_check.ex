@@ -43,10 +43,14 @@ defmodule Wardmast.Agents.Claude.CredentialCheck do
   hold and escalate it like any other missing credential.
   """
 
-  alias Wardmast.Accounts.Credentials
-  alias Wardmast.Accounts.MissingCredentialError
-  alias Wardmast.Accounts.ProviderAccount
-  alias Wardmast.Accounts.Resolver
+  alias Wardmast.Accounts.{
+    Credentials,
+    Endpoint,
+    MissingCredentialError,
+    ProviderAccount,
+    Resolver
+  }
+
   alias Wardmast.Agents
   alias Wardmast.Agents.Claude.Config
   alias Wardmast.Agents.Claude.ConfigDir
@@ -94,14 +98,70 @@ defmodule Wardmast.Agents.Claude.CredentialCheck do
   def check(workspace_id) when is_binary(workspace_id), do: check(load(workspace_id))
 
   def check(workspace) do
-    case setup_token(workspace) do
-      {:ok, _token} ->
+    case endpoint_credential_status(workspace) do
+      :ok ->
         :ok
 
-      {:error, detail} ->
-        if api_key?(workspace), do: :ok, else: {:missing, missing(workspace, detail)}
+      {:error, missing_ep} ->
+        {:missing, missing_ep}
+
+      :fallback ->
+        case setup_token(workspace) do
+          {:ok, _token} ->
+            :ok
+
+          {:error, detail} ->
+            if api_key?(workspace), do: :ok, else: {:missing, missing(workspace, detail)}
+        end
     end
   end
+
+  defp endpoint_credential_status(workspace) do
+    case Endpoint.resolve_account(workspace) do
+      %ProviderAccount{} = acct -> check_account_endpoint_cred(acct, workspace)
+      nil -> :fallback
+    end
+  end
+
+  defp check_account_endpoint_cred(%ProviderAccount{endpoint_config: cfg} = acct, workspace) do
+    case Map.get(cfg || %{}, "credential_ref") do
+      ref when is_binary(ref) and ref != "" ->
+        resolve_endpoint_ref(acct, workspace)
+
+      _ ->
+        if Endpoint.kind(acct) in ["bedrock", "vertex"], do: :ok, else: :fallback
+    end
+  end
+
+  defp resolve_endpoint_ref(acct, workspace) do
+    case Endpoint.credential_env(acct, workspace: workspace) do
+      {:ok, [_ | _]} -> :ok
+      {:ok, []} -> :fallback
+      {:error, reason} -> {:error, missing_endpoint_ref(workspace, acct, reason)}
+    end
+  end
+
+  defp missing_endpoint_ref(workspace, account, reason) do
+    ws_name = workspace_label(workspace)
+    ref = get_in(account.endpoint_config, ["credential_ref"])
+    detail = Endpoint.describe_credential_error(reason)
+
+    %{
+      workspace_id: workspace_id(workspace),
+      workspace: ws_name,
+      provider: "claude",
+      reason: :endpoint_credential_ref_error,
+      summary:
+        "endpoint credential_ref #{inspect(ref)} failed for workspace #{ws_name} " <>
+          "(account claude:#{account.slug}): #{detail}",
+      fix:
+        "Ensure #{inspect(ref)} is populated on the server/workspace, or update it with " <>
+          "`arb account set claude:#{account.slug} --endpoint-credential-ref ...`."
+    }
+  end
+
+  defp workspace_label(%Workspace{name: name}) when is_binary(name), do: name
+  defp workspace_label(_), do: "(default)"
 
   @doc """
   The `arb server doctor` answer: how many workspaces run Claude (as their

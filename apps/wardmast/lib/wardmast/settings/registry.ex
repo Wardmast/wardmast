@@ -234,6 +234,15 @@ defmodule Wardmast.Settings.Registry do
           "null/true = on (the default), false = off: local runs build locally and bind-mount " <>
           "the CLIs, pull nothing, and the local image GC removes nothing. Takes effect on " <>
           "the next run. Operator-only."
+    },
+    %{
+      key: "coordinator.instructions",
+      type: "text",
+      description:
+        "Extra instructions appended to the bundled coordinator doctrine in every coordinator " <>
+          "session's generated CLAUDE.md/GEMINI.md (at most 20000 characters); a workspace " <>
+          "config `coordinator.instructions` replaces it for that workspace; null = none. " <>
+          "Takes effect on the next session launch. Operator-only."
     }
   ]
 
@@ -254,14 +263,15 @@ defmodule Wardmast.Settings.Registry do
                     nodes.registry.publish_timeout_ms
                     nodes.registry_pull_username nodes.registry_pull_password
                     worker.cli.versions worker.cli.manual worker.cli_set.hold
-                    worker.image.local_published)
+                    worker.image.local_published coordinator.instructions)
 
   # Built at compile time from the fixed schema above, so no input ever mints an
   # atom (some keys are dotted: `:"nodes.public_url"`).
   # Values that are strings whatever they look like: a password of "12345" must not
   # be unwrapped to an integer.
   @secret_mask "********"
-  @string_types ~w(registry_ref registry_user secret chart_ref cli_set_hold)
+  @string_types ~w(registry_ref registry_user secret chart_ref cli_set_hold text)
+  @max_text_chars 20_000
 
   @key_atoms Map.new(@keys, &{&1, String.to_atom(&1)})
 
@@ -377,6 +387,16 @@ defmodule Wardmast.Settings.Registry do
   defp do_cast("secret", _),
     do: {:error, "value must be a non-empty string of at most 4096 bytes, or null"}
 
+  defp do_cast("text", v) when is_binary(v) do
+    cond do
+      String.trim(v) == "" -> {:ok, nil}
+      String.length(v) > @max_text_chars -> {:error, text_error()}
+      true -> {:ok, v}
+    end
+  end
+
+  defp do_cast("text", _), do: {:error, text_error()}
+
   defp do_cast("derate_config", map) when is_map(map) do
     case DerateConfig.validate(map) do
       {:ok, normalized} -> {:ok, normalized}
@@ -425,6 +445,8 @@ defmodule Wardmast.Settings.Registry do
       {:error, "value must be a list of #{noun} (#{Enum.join(valid, ", ")}) or null"}
     end
   end
+
+  defp text_error, do: "value must be a string of at most #{@max_text_chars} characters, or null"
 
   defp unwrap(raw) when is_binary(raw) do
     case Jason.decode(String.trim(raw)) do
@@ -548,6 +570,8 @@ defmodule Wardmast.Settings.Registry do
   defp write("worker.image.local_published", v),
     do: wrap(Settings.set_worker_image_local_published(v))
 
+  defp write("coordinator.instructions", v), do: wrap(Settings.set_coordinator_instructions(v))
+
   defp wrap({:ok, updated}), do: {:ok, updated}
   defp wrap({:error, reason}), do: {:error, {:invalid, inspect(reason)}}
 
@@ -592,6 +616,8 @@ defmodule Wardmast.Settings.Registry do
   def override("worker.cli.manual"), do: Settings.worker_cli_manual()
   def override("worker.cli_set.hold"), do: Settings.worker_cli_set_hold()
   def override("worker.image.local_published"), do: Settings.worker_image_local_published()
+
+  def override("coordinator.instructions"), do: Settings.coordinator_instructions()
 
   # Write-only: a stored password reads as a mask, never as the secret or its ciphertext.
   def override("nodes.registry_password"),
@@ -638,6 +664,7 @@ defmodule Wardmast.Settings.Registry do
   def default("worker.cli.manual"), do: []
   def default("worker.cli_set.hold"), do: nil
   def default("worker.image.local_published"), do: true
+  def default("coordinator.instructions"), do: nil
   def default("nodes.allow_public_endpoint"), do: false
   def default("nodes.join_token_ttl_minutes"), do: Settings.default_join_token_ttl_minutes()
   def default("nodes.fence_after_s"), do: Wardmast.Nodes.Liveness.default_fence_after_s()

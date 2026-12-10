@@ -280,6 +280,34 @@ defmodule WardmastWeb.SessionChannelTest do
     end
   end
 
+  describe "key bar (soft keyboards, HC T14)" do
+    test "esc, tab and ctrl combos reach the pane as their control bytes", %{
+      session: session,
+      topic: topic
+    } do
+      {:ok, _reply, socket} = join_session(topic)
+
+      for key <- ~w(esc tab ctrl-c ctrl-d shift-tab) do
+        ref = push(socket, "key", %{"key" => key})
+        assert_reply ref, :ok
+      end
+
+      assert ScriptedPty.input(session.id) == <<0x1B, ?\t, 3, 4, 0x1B, ?[, ?Z>>
+    end
+
+    test "an unknown key is refused and types nothing", %{session: session, topic: topic} do
+      {:ok, _reply, socket} = join_session(topic)
+
+      ref = push(socket, "key", %{"key" => "ctrl-1"})
+      assert_reply ref, :error, %{code: "bad_key"}
+
+      ref = push(socket, "key", %{})
+      assert_reply ref, :error, %{code: "bad_key"}
+
+      assert ScriptedPty.input(session.id) == ""
+    end
+  end
+
   describe "resize and meta (AC 5)" do
     test "two clients share the stream and a resize by one metas the other", %{
       session: session,

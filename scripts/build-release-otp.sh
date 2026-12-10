@@ -311,7 +311,8 @@ if [ "$FIPS_MODE" -eq 1 ]; then
     try crypto:hash(md5, <<"fips-probe">>) of
       _ -> erlang:error(md5_must_fail_in_fips_mode)
     catch
-      error:notsup -> ok
+      error:notsup -> ok;
+      error:{notsup, _, _} -> ok
     end,
     halt().'
 fi

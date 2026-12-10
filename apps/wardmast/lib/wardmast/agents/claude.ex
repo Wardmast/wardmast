@@ -45,6 +45,7 @@ defmodule Wardmast.Agents.Claude do
 
   @behaviour Wardmast.Agents.Agent
 
+  alias Wardmast.Accounts.Endpoint
   alias Wardmast.Agents.Claude.Config
   alias Wardmast.Agents.Claude.ConfigDir
   alias Wardmast.Agents.Claude.ControlChannel
@@ -446,7 +447,8 @@ defmodule Wardmast.Agents.Claude do
     # falling back to the operator's `~/.kube/config` (a cluster-admin grant).
     # A worker that wants a cluster (a disposable kind/k3d one) still sets its
     # own `KUBECONFIG`/`--kubeconfig` on the command, which wins over this.
-    ConfigDir.env(Keyword.get(opts, :workspace)) ++ api_key_env(opts) ++ kube_env()
+    ConfigDir.env(Keyword.get(opts, :workspace)) ++
+      api_key_env(opts) ++ Endpoint.spawn_env(opts) ++ kube_env()
   end
 
   defp kube_env, do: [{"KUBECONFIG", "/dev/null"}]
@@ -593,7 +595,7 @@ defmodule Wardmast.Agents.Claude do
   defp tool_result_line?(_), do: false
 
   defp model_flag(opts) do
-    case resolve_model(opts) do
+    case resolve_model(opts) |> then(&Endpoint.map_model(opts, &1)) do
       nil -> []
       model when is_binary(model) -> ["--model", model]
     end
