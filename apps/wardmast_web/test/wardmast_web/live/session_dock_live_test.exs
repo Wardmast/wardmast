@@ -2330,4 +2330,87 @@ defmodule WardmastWeb.SessionDockLiveTest do
       assert has_element?(view, ~s(main[class*="--session-dock-page-inset"]))
     end
   end
+
+  describe "first-run intro control in the dock (HC T7, bd-bn7brt)" do
+    setup do
+      on_exit(fn -> Wardmast.Sessions.FirstRun.reset() end)
+      :ok
+    end
+
+    test "offers 'Show intro again' when first_run is cleared, and re-arms first_run on click",
+         %{conn: conn} do
+      {:ok, true} = Wardmast.Sessions.FirstRun.complete()
+      refute Wardmast.Sessions.FirstRun.first_run?()
+
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+
+      assert has_element?(dock, "#session-dock-show-intro", "Show intro again")
+      refute has_element?(dock, "#session-dock-first-run-active")
+
+      render_click(element(dock, "#session-dock-show-intro"))
+
+      assert Wardmast.Sessions.FirstRun.first_run?()
+      assert has_element?(dock, "#session-dock-first-run-active")
+      refute has_element?(dock, "#session-dock-show-intro")
+    end
+
+    test "live-updates via PubSub when the completion marker is set", %{conn: conn} do
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+
+      assert has_element?(dock, "#session-dock-first-run-active")
+
+      {:ok, true} = Wardmast.Sessions.FirstRun.complete()
+      _ = :sys.get_state(dock.pid)
+
+      assert has_element?(dock, "#session-dock-show-intro", "Show intro again")
+    end
+
+    test "skip intro sets the completion marker and clears first_run", %{conn: conn} do
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+
+      assert Wardmast.Sessions.FirstRun.first_run?()
+      render_click(element(dock, "#session-dock-dismiss-intro"))
+
+      refute Wardmast.Sessions.FirstRun.first_run?()
+      assert has_element?(dock, "#session-dock-show-intro", "Show intro again")
+    end
+
+    test "clicking 'Show intro again' makes the next launched session inject the first-run brief",
+         %{conn: conn} do
+      {:ok, _ws} =
+        Ash.create(Wardmast.Tasks.Workspace, %{
+          name: "configured-ws",
+          prefix: "cw",
+          config: %{
+            "repo_paths" => %{"app" => "/srv/example/app"},
+            "tracker" => %{"type" => "github", "config" => %{"owner" => "a", "repo" => "b"}}
+          }
+        })
+
+      _prior = launch!()
+      refute Wardmast.Sessions.FirstRun.first_run?()
+
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+      assert has_element?(dock, "#session-dock-show-intro", "Show intro again")
+
+      render_click(element(dock, "#session-dock-show-intro"))
+      assert Wardmast.Sessions.FirstRun.first_run?()
+
+      reopened = launch!()
+
+      [%{"hooks" => [hook]}] =
+        reopened.config_dir
+        |> Path.join("settings.json")
+        |> File.read!()
+        |> Jason.decode!()
+        |> get_in(["hooks", "SessionStart"])
+
+      output = System.cmd("sh", ["-c", hook["command"]]) |> elem(0) |> Jason.decode!()
+      assert output["hookSpecificOutput"]["additionalContext"] =~ "ward doctor"
+    end
+  end
 end

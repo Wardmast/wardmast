@@ -90,7 +90,9 @@ defmodule Wardmast.Agents.Claude.ConfigDir.Interactive do
           primary_checkout: String.t() | nil,
           theme: String.t(),
           extra_deny: [String.t()],
-          mcp_servers: [String.t()]
+          mcp_servers: [String.t()],
+          first_run_brief: String.t() | nil,
+          first_run: boolean() | nil
         ]
 
   @doc """
@@ -116,6 +118,9 @@ defmodule Wardmast.Agents.Claude.ConfigDir.Interactive do
       launch does not stop on "New MCP server found in this project". Defaults
       to `[Wardmast.MCP.server_name/0]`; `[]` writes no pre-approval at all,
       which is the honest answer for a session provisioned with `mcp: false`.
+    * `:first_run_brief` — state-driven first-run brief (`Wardmast.Sessions.FirstRun.brief/1`)
+      appended to the `SessionStart` hook's `additionalContext` when `first_run` is
+      active (HC T7, bd-bn7brt). Omitted (`nil`) when unset.
 
   Returns `:ok`, or `{:error, reason}` when the directory could not be
   prepared. Unlike `ConfigDir.ensure/1` a failure is **not** degradable: a
@@ -278,7 +283,7 @@ defmodule Wardmast.Agents.Claude.ConfigDir.Interactive do
           "SessionStart" => [
             %{
               "matcher" => "startup|resume|compact",
-              "hooks" => [%{"type" => "command", "command" => session_start_hook_command()}]
+              "hooks" => [%{"type" => "command", "command" => session_start_hook_command(opts)}]
             }
           ]
         })
@@ -302,16 +307,29 @@ defmodule Wardmast.Agents.Claude.ConfigDir.Interactive do
   # `$ARB_SESSION_ROOT` reaches the agent literally, for it to resolve in its
   # own shell, rather than being expanded (or mis-expanded) inside the hook's
   # own subprocess.
-  defp session_start_hook_command do
+  defp session_start_hook_command(opts) do
+    context =
+      case first_run_brief(opts) do
+        brief when is_binary(brief) and brief != "" -> @event_monitor_context <> "\n\n" <> brief
+        _ -> @event_monitor_context
+      end
+
     payload =
       Jason.encode!(%{
         "hookSpecificOutput" => %{
           "hookEventName" => "SessionStart",
-          "additionalContext" => @event_monitor_context
+          "additionalContext" => context
         }
       })
 
     "printf '%s\\n' " <> shell_quote(payload)
+  end
+
+  defp first_run_brief(opts) do
+    case Keyword.get(opts, :first_run_brief) do
+      brief when is_binary(brief) and brief != "" -> brief
+      _ -> if Keyword.get(opts, :first_run) == true, do: Wardmast.Sessions.FirstRun.brief()
+    end
   end
 
   defp shell_quote(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"

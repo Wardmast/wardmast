@@ -2152,7 +2152,7 @@
       title: "Coordinator \"prime\" briefing",
       mcp: nil,
       cli: ["arb prime"],
-      rest: ["GET /api/scheduler/status"],
+      rest: ["GET /api/scheduler/status", "GET /api/sessions/first_run"],
       status: :partial,
       absent: %{
         mcp: {:intentional, "A composite of existing calls; one fat tool would bloat context and hide per-call errors."}

@@ -894,4 +894,78 @@ defmodule Wardmast.Sessions.ProvisioningTest do
       refute "ScheduleWakeup" in deny
     end
   end
+
+  describe "first-run SessionStart brief (HC T7, bd-bn7brt)" do
+    defp session_start_context!(session) do
+      [%{"hooks" => [hook]}] = session_settings!(session)["hooks"]["SessionStart"]
+      output = System.cmd("sh", ["-c", hook["command"]]) |> elem(0) |> Jason.decode!()
+      output["hookSpecificOutput"]["additionalContext"]
+    end
+
+    test "when first_run is set, SessionStart hook output contains the first-run brief" do
+      session = launch!()
+      context = session_start_context!(session)
+
+      assert context =~ "ward doctor"
+      assert context =~ "workspace_list"
+      assert context =~ "account_list"
+      assert context =~ "ticket_create"
+      assert context =~ "dispatch"
+      assert context =~ "coordinator.first_run_completed"
+    end
+
+    test "when first_run is unset (configured workspace + prior coordinator session), hook omits the brief" do
+      {:ok, _ws} =
+        Ash.create(Wardmast.Tasks.Workspace, %{
+          name: "configured",
+          prefix: "cfg",
+          config: %{
+            "repo_paths" => %{"app" => "/srv/example/app"},
+            "tracker" => %{"type" => "github", "config" => %{"owner" => "a", "repo" => "b"}}
+          }
+        })
+
+      first = launch!()
+      assert session_start_context!(first) =~ "ward doctor"
+
+      # Second coordinator session on a configured install: first_run is unset.
+      second = launch!()
+      context = session_start_context!(second)
+
+      assert context =~ "monitor.sh"
+      refute context =~ "ward doctor"
+      refute context =~ "coordinator.first_run_completed"
+    end
+
+    test "completion marker clears first_run for launched coordinator sessions" do
+      on_exit(fn -> Wardmast.Sessions.FirstRun.reset() end)
+      {:ok, true} = Wardmast.Sessions.FirstRun.complete()
+
+      session = launch!()
+      context = session_start_context!(session)
+
+      assert context =~ "monitor.sh"
+      refute context =~ "ward doctor"
+      refute context =~ "coordinator.first_run_completed"
+    end
+
+    test "refine sessions never receive the coordinator first-run brief" do
+      {:ok, ws} =
+        Ash.create(Wardmast.Tasks.Workspace, %{name: "refine-first-run", prefix: "rf"})
+
+      {:ok, issue} =
+        Ash.create(Wardmast.Tasks.Issue, %{title: "refine issue", workspace_id: ws.id})
+
+      session =
+        launch!(
+          workspace_id: ws.id,
+          issue_id: issue.id,
+          refine: %{issue: issue, workspace: ws}
+        )
+
+      context = session_start_context!(session)
+      refute context =~ "ward doctor"
+      refute context =~ "coordinator.first_run_completed"
+    end
+  end
 end
