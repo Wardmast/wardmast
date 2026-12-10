@@ -21,35 +21,66 @@ defmodule WardmastWeb.ProvidersLive.AccountEditForm do
   use Phoenix.Component
 
   alias Wardmast.Accounts
-  alias Wardmast.Accounts.Fields
-  alias Wardmast.Accounts.ProviderAccount
+  alias Wardmast.Accounts.{Endpoint, Fields, ProviderAccount}
   alias Wardmast.Quota.Gate
   alias Wardmast.Tasks.Workspace
   alias WardmastWeb.CoreComponents.Core
   alias WardmastWeb.CoreComponents.Forms
 
   @quota_keys Fields.quota_keys()
+  @endpoint_keys ~w(endpoint_kind endpoint_base_url endpoint_region endpoint_project_id endpoint_model_map endpoint_credential_ref endpoint_credential_env_var)
 
   @field_names %{
     "max_concurrent" => "concurrency cap",
     "label" => "label",
     "plan" => "plan",
-    "enabled" => "status"
+    "enabled" => "status",
+    "endpoint_kind" => "endpoint kind",
+    "endpoint_base_url" => "endpoint base URL",
+    "endpoint_region" => "endpoint region",
+    "endpoint_project_id" => "endpoint project ID",
+    "endpoint_model_map" => "endpoint model map",
+    "endpoint_credential_ref" => "endpoint credential ref",
+    "endpoint_credential_env_var" => "endpoint credential env var"
   }
+
+  @endpoint_kind_options [
+    {"Default (anthropic_api)", "anthropic_api"},
+    {"Custom base URL (ANTHROPIC_BASE_URL)", "custom_base_url"},
+    {"AWS Bedrock (CLAUDE_CODE_USE_BEDROCK)", "bedrock"},
+    {"Google Vertex AI (CLAUDE_CODE_USE_VERTEX)", "vertex"}
+  ]
 
   @doc "The form params an account opens with."
   @spec params(ProviderAccount.t()) :: map()
   def params(%ProviderAccount{} = account) do
     quota = account.quota_config || %{}
 
+    base =
+      %{
+        "label" => account.label || "",
+        "plan" => account.plan || "",
+        "enabled" => to_string(account.enabled),
+        "max_concurrent" =>
+          if(account.max_concurrent, do: to_string(account.max_concurrent), else: "")
+      }
+      |> Map.merge(Map.new(@quota_keys, &{&1, display(Map.get(quota, &1))}))
+
+    if account.provider == :claude,
+      do: Map.merge(base, endpoint_params(account.endpoint_config || %{})),
+      else: base
+  end
+
+  defp endpoint_params(ep) do
     %{
-      "label" => account.label || "",
-      "plan" => account.plan || "",
-      "enabled" => to_string(account.enabled),
-      "max_concurrent" =>
-        if(account.max_concurrent, do: to_string(account.max_concurrent), else: "")
+      "endpoint_kind" => Map.get(ep, "kind") || "anthropic_api",
+      "endpoint_base_url" => Map.get(ep, "base_url") || "",
+      "endpoint_region" => Map.get(ep, "region") || "",
+      "endpoint_project_id" => Map.get(ep, "project_id") || "",
+      "endpoint_model_map" => display(Map.get(ep, "model_map")),
+      "endpoint_credential_ref" => Map.get(ep, "credential_ref") || "",
+      "endpoint_credential_env_var" => Map.get(ep, "credential_env_var") || ""
     }
-    |> Map.merge(Map.new(@quota_keys, &{&1, display(Map.get(quota, &1))}))
   end
 
   defp display(nil), do: ""
@@ -73,9 +104,11 @@ defmodule WardmastWeb.ProvidersLive.AccountEditForm do
     quota = Map.new(@quota_keys, &{&1, blank_to_nil(Map.get(params, &1))})
 
     {quota, window_errors} = parse_windows(quota)
+    {endpoint, endpoint_errors} = parse_endpoint(params)
 
     errors =
       window_errors
+      |> Map.merge(endpoint_errors)
       |> check_attrs(attrs)
       |> check_cap(Map.get(params, "max_concurrent"))
       |> check_quota(quota)
@@ -83,10 +116,84 @@ defmodule WardmastWeb.ProvidersLive.AccountEditForm do
     case errors do
       errors when map_size(errors) == 0 ->
         {:ok,
-         %{attrs: attrs, max_concurrent: elem(cap(params["max_concurrent"]), 1), quota: quota}}
+         %{
+           attrs: attrs,
+           max_concurrent: elem(cap(params["max_concurrent"]), 1),
+           quota: quota,
+           endpoint: endpoint
+         }}
 
       errors ->
         {:error, errors}
+    end
+  end
+
+  defp parse_endpoint(params) do
+    if Enum.any?(@endpoint_keys, &Map.has_key?(params, &1)) do
+      {model_map, map_errors} =
+        parse_key_val_pairs(
+          blank_to_nil(params["endpoint_model_map"]),
+          "endpoint_model_map",
+          "Model overrides are alias=model_id pairs, e.g. sonnet=us-gov.anthropic.claude-sonnet-4-6-v1:0."
+        )
+
+      patch = %{
+        "kind" => blank_to_nil(params["endpoint_kind"]) || "anthropic_api",
+        "base_url" => blank_to_nil(params["endpoint_base_url"]),
+        "region" => blank_to_nil(params["endpoint_region"]),
+        "project_id" => blank_to_nil(params["endpoint_project_id"]),
+        "model_map" => model_map,
+        "credential_ref" => blank_to_nil(params["endpoint_credential_ref"]),
+        "credential_env_var" => blank_to_nil(params["endpoint_credential_env_var"])
+      }
+
+      if map_size(map_errors) > 0 do
+        {patch, map_errors}
+      else
+        non_nil = Map.reject(patch, fn {_k, v} -> is_nil(v) end)
+
+        case Endpoint.validate_config(non_nil, :set) do
+          {:ok, _} ->
+            {patch, %{}}
+
+          {:error, {:invalid_endpoint_config, msg}} ->
+            {patch, %{endpoint_error_field(msg) => msg}}
+        end
+      end
+    else
+      {nil, %{}}
+    end
+  end
+
+  defp endpoint_error_field(msg) do
+    cond do
+      String.contains?(msg, "base_url") -> "endpoint_base_url"
+      String.contains?(msg, "region") -> "endpoint_region"
+      String.contains?(msg, "project_id") -> "endpoint_project_id"
+      String.contains?(msg, "credential_ref") -> "endpoint_credential_ref"
+      String.contains?(msg, "credential_env_var") -> "endpoint_credential_env_var"
+      String.contains?(msg, "model_map") -> "endpoint_model_map"
+      true -> "endpoint_kind"
+    end
+  end
+
+  defp parse_key_val_pairs(nil, _field, _msg), do: {nil, %{}}
+
+  defp parse_key_val_pairs(text, field, err_msg) do
+    pairs = text |> String.split([",", "\n"], trim: true) |> Enum.map(&String.trim/1)
+
+    parsed =
+      Enum.map(pairs, fn pair ->
+        case String.split(pair, "=", parts: 2) do
+          [k, v] -> {String.trim(k), String.trim(v)}
+          _ -> :error
+        end
+      end)
+
+    if :error in parsed do
+      {nil, %{field => err_msg}}
+    else
+      {Map.new(parsed), %{}}
     end
   end
 
@@ -169,11 +276,14 @@ defmodule WardmastWeb.ProvidersLive.AccountEditForm do
   Write a parsed edit. Returns `{:ok, account}` or `{:error, message}`.
   """
   @spec save(String.t(), map()) :: {:ok, ProviderAccount.t()} | {:error, String.t()}
-  def save(account_id, %{attrs: attrs, max_concurrent: cap, quota: quota}) do
+  def save(account_id, %{attrs: attrs, max_concurrent: cap, quota: quota} = parsed) do
     edit =
       attrs
       |> Map.put("max_concurrent", cap)
       |> Map.put("quota_config", quota)
+      |> then(fn map ->
+        if parsed[:endpoint], do: Map.put(map, "endpoint_config", parsed[:endpoint]), else: map
+      end)
 
     case Accounts.edit_account(account_id, edit) do
       {:ok, account} -> {:ok, account}
@@ -183,6 +293,7 @@ defmodule WardmastWeb.ProvidersLive.AccountEditForm do
 
   defp describe({:invalid_account, message}), do: message
   defp describe({:invalid_quota_config, message}), do: message
+  defp describe({:invalid_endpoint_config, message}), do: message
   defp describe(:not_found), do: "This account no longer exists. Reload the page."
 
   defp describe(%Ash.Error.Invalid{errors: errors}),
@@ -194,7 +305,7 @@ defmodule WardmastWeb.ProvidersLive.AccountEditForm do
   @doc "The fields an error map names, in form order, for the summary line."
   @spec error_fields(map()) :: [String.t()]
   def error_fields(errors) do
-    order = ~w(label plan enabled max_concurrent) ++ @quota_keys
+    order = ~w(label plan enabled max_concurrent) ++ @quota_keys ++ @endpoint_keys
     Enum.filter(order, &Map.has_key?(errors, &1))
   end
 
@@ -572,6 +683,78 @@ defmodule WardmastWeb.ProvidersLive.AccountEditForm do
         />
       </fieldset>
 
+      <fieldset
+        :if={@account.provider == :claude}
+        class="m-0 p-0 border-0 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-end gap-3"
+      >
+        <legend class="mb-2 text-[11px] uppercase tracking-wide text-[var(--text-label)]">
+          Model endpoint
+        </legend>
+        <.select_field
+          form={@form}
+          id={@account.id}
+          key="endpoint_kind"
+          label="Endpoint kind"
+          hint="kind"
+          options={endpoint_kind_options()}
+          errors={@errors}
+        />
+        <.field
+          form={@form}
+          id={@account.id}
+          key="endpoint_base_url"
+          label="Base URL"
+          hint="custom / gateway"
+          errors={@errors}
+          placeholder="https://gw.corp.internal"
+        />
+        <.field
+          form={@form}
+          id={@account.id}
+          key="endpoint_region"
+          label="Region"
+          hint="bedrock / vertex"
+          errors={@errors}
+          placeholder="us-gov-west-1"
+        />
+        <.field
+          form={@form}
+          id={@account.id}
+          key="endpoint_project_id"
+          label="Project ID"
+          hint="vertex"
+          errors={@errors}
+          placeholder="gcp-project-id"
+        />
+        <.field
+          form={@form}
+          id={@account.id}
+          key="endpoint_credential_ref"
+          label="Credential pointer"
+          hint="env: / secret: / aws-sm: / file:"
+          errors={@errors}
+          placeholder="env:ANTHROPIC_API_KEY"
+        />
+        <.field
+          form={@form}
+          id={@account.id}
+          key="endpoint_credential_env_var"
+          label="Credential env var"
+          hint="optional override"
+          errors={@errors}
+          placeholder="AWS_BEARER_TOKEN_BEDROCK"
+        />
+        <.field
+          form={@form}
+          id={@account.id}
+          key="endpoint_model_map"
+          label="Model map"
+          hint="alias=model_id pairs"
+          errors={@errors}
+          placeholder="sonnet=anthropic.claude-sonnet-4-6"
+        />
+      </fieldset>
+
       <p
         :if={@account.provider == :grok}
         id={"edit-form-#{@account.id}-grok-note"}
@@ -621,6 +804,7 @@ defmodule WardmastWeb.ProvidersLive.AccountEditForm do
   defp spend_window_options, do: @spend_window_options
   defp spend_mode_options, do: @spend_mode_options
   defp spend_metered_options, do: @spend_metered_options
+  defp endpoint_kind_options, do: @endpoint_kind_options
 
   attr :form, :any, required: true
   attr :id, :string, required: true

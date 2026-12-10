@@ -64,7 +64,12 @@ defmodule Wardmast.Loop.Discovery.ClaudeInvoker do
     try do
       File.write!(prompt_file, prompt)
       shell = Enum.map_join(argv(path, opts), " ", &sh_quote/1) <> " < " <> sh_quote(prompt_file)
-      extras = ConfigDir.env(Keyword.get(opts, :workspace_id)) ++ extra_env(opts)
+
+      extras =
+        ConfigDir.env(Keyword.get(opts, :workspace_id)) ++
+          Wardmast.Accounts.Endpoint.spawn_env(Keyword.get(opts, :workspace_id)) ++
+          extra_env(opts)
+
       env = SpawnEnv.cmd_env(extras, "claude")
 
       case Timeout.cmd("sh", ["-c", shell], timeout_s(),

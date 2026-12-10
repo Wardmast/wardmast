@@ -229,6 +229,9 @@ defmodule Wardmast.Worker.ReleaseEnvGuardTest do
     # session's read-only grounding checkout. Same classification as
     # `reviews/checkout.ex`, which does the same thing for a PR head.
     "apps/wardmast/lib/wardmast/sessions/repo_checkout.ex" => :pure_tool,
+    # bd-c18nyt: the first-run readiness panel reads `loginctl show-user` via
+    # `ReleaseEnv.cmd/3`.
+    "apps/wardmast/lib/wardmast/sessions/readiness.ex" => :scrubbed,
     # bd-19qve3: git only (rev-parse / cat-file / grep against a commit) to
     # verify a shared memory's citations. Reads committed trees; runs no hooks.
     "apps/wardmast/lib/wardmast/sessions/memory/staleness.ex" => :pure_tool,
