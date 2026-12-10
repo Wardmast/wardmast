@@ -11,6 +11,7 @@ defmodule Wardmast.Worker.ReviewGateScreenshotsTest do
 
   use Wardmast.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Wardmast.LifecycleFixtures, only: [put_state!: 2]
 
   alias Wardmast.Screenshots.Capture.Failure
@@ -235,6 +236,34 @@ defmodule Wardmast.Worker.ReviewGateScreenshotsTest do
       stop_gate(gate)
     end
 
+    # bd-bimkot: the reason reached the reviewer, the record and the coordinator, never the ticket:
+    # the ticket of a review that went ahead without screenshots now says why, on its thread.
+    test "says on the ticket's thread why the review has no screenshots", ctx do
+      failure =
+        Failure.new(
+          :shot_failed,
+          "home: page.goto: net::ERR_EMPTY_RESPONSE at http://127.0.0.1:30001/ (at the head); " <>
+            "host probe GET / via the relay: connection refused",
+          role: "after"
+        )
+
+      rig = rig(ctx, new_ws(@screenshots), "feature/shots-thread")
+      gate = start_gate(rig, ctx, screenshot_capture: fn _i, _o -> {:error, failure} end)
+
+      wait_until(fn -> passes(rig) == 1 end)
+
+      assert [note] =
+               rig.task.id
+               |> Wardmast.Messages.Message.thread(workspace_id: rig.ws.id)
+               |> Enum.filter(&(&1.subject =~ "UI screenshots"))
+
+      assert note.subject == "Round 1: no UI screenshots (shot_failed)"
+      assert note.body =~ "ERR_EMPTY_RESPONSE"
+      assert note.body =~ "host probe GET / via the relay: connection refused"
+      assert note.body =~ "at the head"
+      stop_gate(gate)
+    end
+
     test "a second ticket of the repo failing the same way refreshes the one alert", ctx do
       failure = Failure.new(:deps_failed, "fetching the Mix deps for the capture failed: x")
       capture = fn _i, _o -> {:error, failure} end
@@ -439,6 +468,152 @@ defmodule Wardmast.Worker.ReviewGateScreenshotsTest do
       wait_until(fn -> passes(rig) == 1 end)
       refute_received :capture_called
       refute :sys.get_state(gate).current_prompt =~ "UI SCREENSHOTS"
+      stop_gate(gate)
+    end
+  end
+
+  # bd-bimkot: the merged #1780 fix produced no capture, no log line and no record for UI runs.
+  # A config the gate cannot resolve (or a run it cannot read a checkout for) used to be a silent
+  # `:skip`; now the reviewer, the journal, the lifecycle record and the coordinator all hear why.
+  describe "a screenshot-enabled repo whose config does not resolve (bd-bimkot)" do
+    alias Wardmast.Alerts
+    alias Wardmast.Screenshots.Captures
+
+    test "is not a silent skip: the reviewer, the log, the record and an alert all say why",
+         ctx do
+      Process.put(:test_pid, self())
+      # Passes the save-time `validate_partial/2` (no required keys), fails the full `resolve/2`.
+      rig = rig(ctx, new_ws(%{"ui_paths" => ["**/*.txt"]}), "feature/shots-invalid")
+
+      log =
+        capture_log(fn ->
+          gate =
+            start_gate(rig, ctx,
+              screenshot_capture: fn _i, _o ->
+                send(ctx_pid(), :capture_called)
+                {:skipped, :no_ui_paths}
+              end
+            )
+
+          wait_until(fn -> passes(rig) == 1 end)
+          send(self(), {:gate, gate})
+        end)
+
+      assert_received {:gate, gate}
+      refute_received :capture_called
+
+      prompt = :sys.get_state(gate).current_prompt
+
+      assert prompt =~
+               "No screenshots: capture failed: the screenshots config for trib/repo does not validate"
+
+      assert prompt =~ "start_cmd is required"
+
+      assert log =~ rig.task.id
+      assert log =~ "does not validate"
+
+      assert [row] = Captures.list(rig.task.id)
+      assert row.state == "failed"
+      assert row.failure_code == "config_invalid"
+
+      assert [alert] = Alerts.active(kind: :screenshot_capture_failed)
+      assert alert.detail =~ "does not validate"
+
+      assert [note] =
+               rig.task.id
+               |> Wardmast.Messages.Message.thread(workspace_id: rig.ws.id)
+               |> Enum.filter(&(&1.subject =~ "UI screenshots"))
+
+      assert note.subject == "Round 1: no UI screenshots (config_invalid)"
+      assert note.body =~ "start_cmd is required"
+
+      # Not parked: the worker did nothing wrong, and the review goes on without the pairs.
+      assert Ash.get!(Issue, rig.task.id).attention_cause == nil
+      stop_gate(gate)
+    end
+  end
+
+  # bd-bimkot: after #1780 the journal had no capture line at all for UI runs, so nobody could
+  # tell a capture that never started from one that skipped or died. Every decision leaves one.
+  describe "the journal (bd-bimkot)" do
+    setup do
+      Logger.put_module_level(ReviewGate, :info)
+      on_exit(fn -> Logger.delete_module_level(ReviewGate) end)
+    end
+
+    test "says a capture started, for which head, and how it ended", ctx do
+      Process.put(:test_pid, self())
+      rig = rig(ctx, new_ws(@screenshots), "feature/shots-log-run")
+
+      capture = fn input, _opts ->
+        send(ctx_pid(), {:captured, input.head_sha, input.base_sha})
+        {:skipped, :no_ui_paths}
+      end
+
+      log =
+        capture_log([level: :info], fn ->
+          gate = start_gate(rig, ctx, screenshot_capture: capture)
+          wait_until(fn -> passes(rig) == 1 end)
+          send(self(), {:gate, gate})
+        end)
+
+      assert_received {:gate, gate}
+      assert_received {:captured, head, base}
+      head = String.slice(head, 0, 12)
+
+      assert log =~
+               "ReviewGate: capturing UI screenshots for task=#{rig.task.id} repo=trib/repo " <>
+                 "at #{head} (base #{String.slice(base, 0, 12)}"
+
+      assert log =~
+               "ReviewGate: screenshot capture for task=#{rig.task.id} at #{head}: skipped: " <>
+                 "the change touches none of the repo's ui_paths"
+
+      stop_gate(gate)
+    end
+
+    test "says why a repo gets no capture at all", ctx do
+      rig = rig(ctx, new_ws(nil), "feature/shots-log-none")
+
+      log =
+        capture_log([level: :info], fn ->
+          gate = start_gate(rig, ctx, [])
+          wait_until(fn -> passes(rig) == 1 end)
+          send(self(), {:gate, gate})
+        end)
+
+      assert_received {:gate, gate}
+
+      assert log =~
+               "ReviewGate: no UI screenshots for task=#{rig.task.id} repo=trib/repo: no " <>
+                 "screenshots config"
+
+      stop_gate(gate)
+    end
+
+    test "says a capture task died, and why", ctx do
+      Process.put(:test_pid, self())
+      rig = rig(ctx, new_ws(@screenshots), "feature/shots-log-died")
+
+      capture = fn _input, _opts ->
+        send(ctx_pid(), {:capture_started, self()})
+        Process.sleep(:infinity)
+      end
+
+      log =
+        capture_log(fn ->
+          gate = start_gate(rig, ctx, screenshot_capture: capture)
+          assert_receive {:capture_started, task}, Wardmast.Test.Timing.scale(15_000)
+          Process.exit(task, :kill)
+          wait_until(fn -> passes(rig) == 1 end)
+          send(self(), {:gate, gate})
+        end)
+
+      assert_received {:gate, gate}
+
+      assert log =~
+               ~r/ReviewGate: screenshot capture for task=#{rig.task.id} at \S+: failed \(shot_failed\): the capture task died: :killed/
+
       stop_gate(gate)
     end
   end

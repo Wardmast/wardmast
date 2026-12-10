@@ -190,8 +190,9 @@ defmodule Wardmast.Screenshots.Config do
   """
   @spec resolve(term(), String.t() | nil) :: {:ok, t()} | :none | {:error, [String.t()]}
   def resolve(%{config: %{"worker" => %{} = worker}}, repo) do
+    # The repo-merged `worker` block, so the fallback reads the repo's own `preview` (bd-bimkot).
     case SeedPaths.effective(worker, repo) do
-      %{"screenshots" => %{} = block} -> resolve_block(block, worker)
+      %{"screenshots" => %{} = block} = effective -> resolve_block(block, effective)
       _ -> :none
     end
   end
