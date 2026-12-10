@@ -196,6 +196,37 @@ defmodule WardmastWeb.SessionDockLiveTest do
       refute has_element?(dock, "#session-dock-roster-list")
     end
 
+    test "the empty roster carries the readiness checklist, with a fix for what is missing",
+         %{conn: conn} do
+      put_env(:readiness_opts,
+        os: {:unix, :linux},
+        service_installed?: fn -> true end,
+        linger: fn -> :enabled end,
+        find_executable: fn name -> if name != "tmux", do: name end
+      )
+
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+      render_async(dock)
+
+      assert has_element?(dock, "#session-dock-roster-empty")
+      assert has_element?(dock, "#session-dock-readiness")
+      assert has_element?(dock, ~s(#session-dock-readiness-item-tmux[data-status="fail"]))
+      assert has_element?(dock, "#session-dock-readiness-fix-tmux", "Install tmux")
+      assert has_element?(dock, ~s(#session-dock-readiness-item-account[data-status="pass"]))
+    end
+
+    test "a roster with sessions does not show the checklist", %{conn: conn} do
+      put_env(:readiness_opts, find_executable: fn _ -> nil end)
+      launch!()
+
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+      render_async(dock)
+
+      refute has_element?(dock, "#session-dock-readiness")
+    end
+
     test "picks up a session launched after the dock mounted", %{conn: conn} do
       {_view, dock} = dock(conn)
       later = launch!()
