@@ -132,6 +132,9 @@ defmodule WardmastWeb.Api.ServerController do
 
   def fips(conn, _params), do: json(conn, Wardmast.Fips.status())
 
+  # BND-8: SC-28 posture for `arb doctor` — database-file and volume encryption.
+  def db_encryption(conn, _params), do: json(conn, Wardmast.DbEncryption.status())
+
   def worker_jail_unmask(conn, _params) do
     paths =
       :wardmast
