@@ -93,7 +93,7 @@ defmodule Wardmast.NodeAgent.PodChannel.Cert do
     dn = dn(@ca_cn)
 
     der =
-      sign(dn, key, dn, key, not_before, not_after, [
+      sign(dn, key, dn, key, :self, not_before, not_after, [
         ext(
           extnID: {2, 5, 29, 19},
           critical: true,
@@ -119,7 +119,7 @@ defmodule Wardmast.NodeAgent.PodChannel.Cert do
         for(ip <- ips, do: {:iPAddress, ip_list(ip)})
 
     der =
-      sign(dn(first), key, issuer_dn(ca), ca.key, not_before, not_after, [
+      sign(dn(first), key, issuer_dn(ca), ca.key, ski_of(ca), not_before, not_after, [
         ext(
           extnID: {2, 5, 29, 19},
           critical: true,
@@ -143,7 +143,7 @@ defmodule Wardmast.NodeAgent.PodChannel.Cert do
     eku = if Keyword.get(opts, :eku) == :server, do: @eku_server, else: @eku_client
 
     der =
-      sign(dn(run, bridge), key, issuer_dn(ca), ca.key, not_before, not_after, [
+      sign(dn(run, bridge), key, issuer_dn(ca), ca.key, ski_of(ca), not_before, not_after, [
         ext(
           extnID: {2, 5, 29, 19},
           critical: true,
@@ -230,6 +230,15 @@ defmodule Wardmast.NodeAgent.PodChannel.Cert do
 
   defp issuer_dn(%{der: der}), do: der |> tbs_of() |> tbs(:subject)
 
+  # The SubjectKeyIdentifier value stored in a CA certificate, read from the
+  # certificate itself.
+  defp ski_of(%{der: der}) do
+    case for ext(extnID: {2, 5, 29, 14}, extnValue: v) <- tbs(tbs_of(der), :extensions), do: v do
+      [ski | _] when is_binary(ski) -> ski
+      _ -> raise ArgumentError, "CA certificate has no SubjectKeyIdentifier extension"
+    end
+  end
+
   defp gen_key, do: :public_key.generate_key({:namedCurve, :secp256r1})
 
   defp name(parts),
@@ -256,21 +265,29 @@ defmodule Wardmast.NodeAgent.PodChannel.Cert do
   defp time(%DateTime{} = dt),
     do: {:generalTime, dt |> Calendar.strftime("%Y%m%d%H%M%SZ") |> String.to_charlist()}
 
-  defp sign(subject, subject_key, issuer, issuer_key, not_before, not_after, extensions) do
+  # `issuer_ski` is the issuing CA certificate's stored SubjectKeyIdentifier value
+  # (`ski_of/1`), or `:self` for a self-signed CA. The AuthorityKeyIdentifier is
+  # always that stored value, never recomputed from the CA key: a CA minted by an
+  # older release keeps its SHA-1 SKI, and a recomputed (SHA-256) AKID would not
+  # match it, so OpenSSL could not find the issuer (bd-5py0ey).
+  defp sign(subject, subject_key, issuer, issuer_key, issuer_ski, not_before, not_after, extra) do
+    subject_ski = keyid(subject_key)
+    authority_ski = if issuer_ski == :self, do: subject_ski, else: issuer_ski
+
     exts =
       [
-        ext(extnID: {2, 5, 29, 14}, critical: false, extnValue: keyid(subject_key)),
+        ext(extnID: {2, 5, 29, 14}, critical: false, extnValue: subject_ski),
         ext(
           extnID: {2, 5, 29, 35},
           critical: false,
           extnValue:
             akid(
-              keyIdentifier: keyid(issuer_key),
+              keyIdentifier: authority_ski,
               authorityCertIssuer: :asn1_NOVALUE,
               authorityCertSerialNumber: :asn1_NOVALUE
             )
         )
-      ] ++ extensions
+      ] ++ extra
 
     body =
       tbs(
