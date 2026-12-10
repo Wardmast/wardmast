@@ -45,6 +45,7 @@ defmodule Wardmast.Sessions.Instructions do
   alias Wardmast.Agents.Gemini.ConfigDir, as: AgyConfigDir
   alias Wardmast.Config.Paths
   alias Wardmast.Doctrine
+  alias Wardmast.Doctrine.Overlay
   alias Wardmast.MCP.RefinePolicy
   alias Wardmast.Sessions.Layout
   alias Wardmast.Sessions.RefineDoctrine
@@ -72,6 +73,10 @@ defmodule Wardmast.Sessions.Instructions do
       for display and to resolve `Wardmast.Sessions.RefineDoctrine`'s
       per-workspace override). Absent `:refine`, `render/2` produces exactly
       the coordinator-session instructions above — the pre-refine behavior.
+    * `:overlay` — the operator's extra coordinator instructions to append
+      (bd-bz5tbn), `nil` for none. Absent, it resolves from the session's
+      workspace override, else the installation setting
+      (`Wardmast.Doctrine.Overlay.resolve/1`). Coordinator variant only.
     * `:pair` — a map here switches this to the **pair variant** (bd-7p6a9o),
       ahead of `:refine`: `:issue` (the bound ticket, required), `:worktree`
       (default: the session's cwd), `:branch` and `:target_branch`. Its
@@ -81,9 +86,17 @@ defmodule Wardmast.Sessions.Instructions do
   @spec render(Session.t(), keyword()) :: String.t()
   def render(%Session{} = session, opts \\ []) do
     case {Keyword.get(opts, :pair), Keyword.get(opts, :refine)} do
-      {pair, _refine} when is_map(pair) -> render_pair(session, pair, opts)
-      {nil, nil} -> render_coordinator(session, opts)
-      {nil, refine} -> render_refine(session, refine, opts)
+      {pair, _refine} when is_map(pair) ->
+        render_pair(session, pair, opts)
+
+      {nil, nil} ->
+        overlay =
+          Keyword.get_lazy(opts, :overlay, fn -> Overlay.resolve(session.workspace_id) end)
+
+        session |> render_coordinator(opts) |> Overlay.append(overlay)
+
+      {nil, refine} ->
+        render_refine(session, refine, opts)
     end
   end
 

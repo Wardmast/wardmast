@@ -266,6 +266,37 @@ defmodule WardmastCli.Cmd.SettingsSecretTest do
     assert_received {:patched, %{"value" => "from-stdin"}}
   end
 
+  # bd-bz5tbn: the coordinator instructions overlay is free text, never JSON.
+  test "coordinator.instructions sends the words as one literal string" do
+    stub_patch()
+
+    {_out, _err, 0} =
+      capture(fn -> Settings.run(["set", "coordinator.instructions", "Escalate", "P0s", "5"]) end)
+
+    assert_received {:patched,
+                     %{"key" => "coordinator.instructions", "value" => "Escalate P0s 5"}}
+  end
+
+  test "coordinator.instructions: a lone numeric word stays a string; null clears" do
+    stub_patch()
+    {_out, _err, 0} = capture(fn -> Settings.run(["set", "coordinator.instructions", "5"]) end)
+    assert_received {:patched, %{"value" => "5"}}
+
+    {_out, _err, 0} = capture(fn -> Settings.run(["unset", "coordinator.instructions"]) end)
+    assert_received {:patched, %{"value" => nil}}
+  end
+
+  test "coordinator.instructions reads --file", %{tmp_dir: dir} do
+    stub_patch()
+    path = Path.join(dir, "overlay.md")
+    File.write!(path, "line one\nline two\n")
+
+    {_out, _err, 0} =
+      capture(fn -> Settings.run(["set", "coordinator.instructions", "--file", path]) end)
+
+    assert_received {:patched, %{"value" => "line one\nline two"}}
+  end
+
   test "an ordinary key still parses JSON" do
     stub_patch()
     {_out, _err, 0} = capture(fn -> Settings.run(["set", "nodes.registry_insecure", "true"]) end)
