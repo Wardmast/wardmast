@@ -12,10 +12,14 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
   | the change edits `mix.lock` (`deps_changed`, bd-3glf2a: the offline deps cache only trusts a default-branch lockfile) | proceeds; the reviewer is told why there are none. Nothing was booted |
   | a **worker fault**: no manifest, an invalid manifest, a named route that errors | sends the change back to the worker with an instruction (`{:send_back, findings}`) |
   | a failure the **change itself caused** (bd-ur1zty): its app does not boot at the head, which the base's did, and not for a service | parks (`{:escalate, message}`: `screenshot_capture_failed`) and does **not** loop the worker |
-  | an **infrastructure fault**: the deps cache, a service, the base's own boot, no Chromium, the checkout or diff failed, the budget ran out | **proceeds** (bd-ur1zty): the reviewer's brief says `No screenshots: capture failed: <reason>`; the gate raises one soft `ScreenshotAlert` per repo and cause. A failed capture never fails a merge |
+  | an **infrastructure fault**: the deps cache, a service, the base's own boot, no Chromium, the checkout or diff failed, the budget ran out | **proceeds** (bd-ur1zty): the reviewer's brief says `No screenshots: capture failed: <reason>`; the gate raises one soft `ScreenshotAlert` per repo and cause and puts the reason on the ticket's thread (bd-bimkot). A failed capture never fails a merge |
 
-  A repo with no `screenshots` config (or one that does not validate, or a gate with no worktree)
-  is `:skip`: the gate behaves exactly as it did before this step existed.
+  Only a repo with no `screenshots` config (or `enabled: false`) is `:skip`: the gate behaves
+  exactly as it did before this step existed. A configured repo the gate cannot capture for is
+  `{:unavailable, failure}` (bd-bimkot), routed like the infrastructure fault above:
+  `:config_invalid` (the block does not validate once merged and inherited from `preview`) or
+  `:no_checkout` (no worktree, head or merge-base to read). Both used to be the same silent
+  `:skip`, which is how a screenshot-enabled repo went without captures with nothing logged.
 
   `plan/2` and `route/1` are pure; `run/2` is what the gate runs in a task, because a capture boots the
   app twice and can take minutes.
@@ -71,9 +75,11 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
   @doc """
   Whether (and how) to run the step for `state` in `workspace`.
 
-  `:skip` leaves the gate as it was; `{:cached, outcome}` reuses the outcome already read for this
-  head; `{:run, job}` is a capture to run with `run/2`; `{:reuse, outcome, meta}` keeps the set
-  captured at an earlier head instead of taking a new one (see below).
+  `:skip` leaves the gate as it was (no `screenshots` config for the repo); `{:unavailable,
+  failure}` is a configured repo the gate cannot capture for (see the moduledoc);
+  `{:cached, outcome}` reuses the outcome already read for this head; `{:run, job}` is a capture
+  to run with `run/2`; `{:reuse, outcome, meta}` keeps the set captured at an earlier head
+  instead of taking a new one (see below).
 
   `history` is `Wardmast.Screenshots.Captures.history/1` (`nil` = no lifecycle rules, the
   pre-bd-8qj1sa behaviour). With it, for a head not yet checked:
@@ -90,15 +96,31 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
   """
   @spec plan(map(), term(), Captures.history() | nil) ::
           :skip
+          | {:unavailable, Failure.t()}
           | {:cached, outcome()}
           | {:reuse, outcome(), map()}
           | {:run, job()}
   def plan(state, workspace, history \\ nil)
 
-  def plan(%{worktree_path: wt} = state, workspace, history) when is_binary(wt) do
-    with {:ok, %Config{} = config} <- Config.resolve(workspace, Map.get(state, :repo)),
-         head when is_binary(head) <- Map.get(state, :head_sha),
-         base when is_binary(base) <- Map.get(state, :base_sha) do
+  # bd-bimkot: only a repo with no `screenshots` config (or `enabled: false`) is skipped. A config
+  # that does not validate, or a gate with no worktree, head or merge-base, used to be the same
+  # silent `:skip`, so a screenshot-enabled repo could go without captures with nothing logged,
+  # recorded or told to anyone. Each is now `{:unavailable, failure}`: an infrastructure failure
+  # the gate logs, records, alerts on and puts in the reviewer's brief.
+  def plan(%{} = state, workspace, history) do
+    case Config.resolve(workspace, Map.get(state, :repo)) do
+      {:ok, %Config{} = config} -> plan_configured(state, workspace, config, history)
+      {:error, errors} -> {:unavailable, config_invalid(state, errors)}
+      :none -> :skip
+    end
+  end
+
+  def plan(_state, _workspace, _history), do: :skip
+
+  defp plan_configured(state, workspace, config, history) do
+    with {:ok, _worktree} <- checkout_of(state),
+         {:ok, head} <- head_of(state),
+         {:ok, base} <- base_of(state) do
       case Map.get(state, :screenshot_checked) do
         %{head_sha: ^head, outcome: outcome} ->
           {:cached, outcome}
@@ -109,11 +131,55 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
           |> with_delivery(state, workspace, config)
       end
     else
-      _ -> :skip
+      {:error, message} -> {:unavailable, Failure.new(:no_checkout, message)}
     end
   end
 
-  def plan(_state, _workspace, _history), do: :skip
+  defp checkout_of(state) do
+    case Map.get(state, :worktree_path) do
+      wt when is_binary(wt) and wt != "" ->
+        {:ok, wt}
+
+      _ ->
+        {:error,
+         "the ReviewGate has no worktree for this run, so it cannot read the change to capture"}
+    end
+  end
+
+  defp head_of(state) do
+    case Map.get(state, :head_sha) do
+      head when is_binary(head) and head != "" ->
+        {:ok, head}
+
+      _ ->
+        {:error,
+         "the ReviewGate could not resolve the head commit in #{state.worktree_path}, so there " <>
+           "is nothing to capture"}
+    end
+  end
+
+  defp base_of(state) do
+    case Map.get(state, :base_sha) do
+      base when is_binary(base) and base != "" ->
+        {:ok, base}
+
+      _ ->
+        target = Map.get(state, :target_branch) || "main"
+
+        {:error,
+         "the ReviewGate could not resolve the merge-base of the head against origin/#{target} " <>
+           "in #{state.worktree_path}, so there is no before side to capture"}
+    end
+  end
+
+  defp config_invalid(state, errors) do
+    Failure.new(
+      :config_invalid,
+      "the screenshots config for #{Map.get(state, :repo) || "(unknown repo)"} does not " <>
+        "validate, so no capture was attempted: #{Enum.join(errors, "; ")}",
+      detail: errors
+    )
+  end
 
   # bd-2al7ft: where a successful capture's output goes (`Screenshots.Delivery`): the PR's
   # description (when the gate has a PR and a merger adapter for the repo) and the ticket.
@@ -241,14 +307,49 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGate do
     outcome
   rescue
     e ->
+      # bd-bimkot: the reviewer and the record get the message; the journal gets where it broke.
+      Logger.warning(
+        "ScreenshotGate #{Map.get(input, :task_id)}: the capture crashed: " <>
+          "#{Exception.message(e)}\n" <> Exception.format_stacktrace(__STACKTRACE__)
+      )
+
       {:error,
        Failure.new(:shot_failed, "the capture crashed: #{Exception.message(e)}",
          detail: Exception.message(e)
        )}
   catch
     :exit, reason ->
+      Logger.warning(
+        "ScreenshotGate #{Map.get(input, :task_id)}: the capture exited: #{inspect(reason)}"
+      )
+
       {:error, Failure.new(:shot_failed, "the capture exited: #{inspect(reason)}")}
   end
+
+  @doc """
+  One line saying what a capture outcome came to, for the ReviewGate's journal (bd-bimkot): the
+  pair count, a skip's reason, or a failure's code, side and message.
+  """
+  @spec describe_outcome(term()) :: String.t()
+  def describe_outcome({:ok, %{} = result}),
+    do: "captured #{length(Map.get(result, :pairs) || [])} pair(s)"
+
+  def describe_outcome({:skipped, :no_ui_paths}),
+    do: "skipped: the change touches none of the repo's ui_paths"
+
+  def describe_outcome({:skipped, {kind, why}}), do: "skipped (#{kind}): #{text(why)}"
+  def describe_outcome({:skipped, kind}), do: "skipped: #{text(kind)}"
+
+  def describe_outcome({:error, %Failure{} = f}) do
+    tag = [f.code, f.role] |> Enum.reject(&is_nil/1) |> Enum.join(", ")
+    "failed (#{tag}): #{f.message}"
+  end
+
+  def describe_outcome(other), do: "ended with #{inspect(other)}"
+
+  defp text(v) when is_binary(v), do: v
+  defp text(v) when is_atom(v) or is_integer(v), do: to_string(v)
+  defp text(v), do: inspect(v)
 
   # bd-2al7ft: a capture that produced pairs publishes them (`Screenshots.Delivery`: the scan gate,
   # image checks, caps, the PR table and the ticket's attachments). The outcome is the capture's

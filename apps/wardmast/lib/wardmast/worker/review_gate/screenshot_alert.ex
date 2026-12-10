@@ -23,7 +23,7 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotAlert do
 
   @kind :screenshot_capture_failed
   @causes ~w(deps_failed services_failed boot_failed app_not_ready checkout_failed diff_failed
-             shot_failed budget_exceeded)
+             shot_failed budget_exceeded config_invalid no_checkout)
 
   @doc "The alert kind."
   @spec kind() :: :screenshot_capture_failed
