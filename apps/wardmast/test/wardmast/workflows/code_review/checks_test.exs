@@ -338,4 +338,44 @@ defmodule Wardmast.Workflows.CodeReview.ChecksTest do
       refute Transcript.exists?(record_id)
     end
   end
+
+  describe "enterprise endpoint env & redaction" do
+    test "build_invoke_env/1 resolves secret: credential_ref for a workspace's Claude account" do
+      {:ok, ws} =
+        Ash.create(Workspace, %{
+          name: "checks-ep-ws-#{System.unique_integer([:positive])}",
+          secrets: %{"review_gw_key" => "review-secret-val"}
+        })
+
+      {:ok, acct} =
+        Wardmast.Accounts.create_account(%{
+          "provider" => "claude",
+          "slug" => "checks-ep-#{System.unique_integer([:positive])}",
+          "endpoint_config" => %{
+            "kind" => "custom_base_url",
+            "base_url" => "https://review-gw.corp.internal",
+            "credential_ref" => "secret:review_gw_key",
+            "credential_env_var" => "CORP_GATEWAY_KEY"
+          }
+        })
+
+      {:ok, _} = Wardmast.Accounts.attach_workspace(ws.id, :claude, acct.id)
+
+      env = Map.new(Checks.build_invoke_env(ws))
+      assert env["ANTHROPIC_BASE_URL"] == "https://review-gw.corp.internal"
+      assert env["CORP_GATEWAY_KEY"] == "review-secret-val"
+
+      record_id = "review-ep-redact-#{System.unique_integer([:positive])}"
+
+      Application.put_env(:wardmast, :code_review_invoker, fn _prompt, _state ->
+        {:ok, ~s({"findings": []}), %{},
+         ~s({"type":"result","result":"leak review-secret-val"}\n)}
+      end)
+
+      assert {:ok, [], %{}} = Checks.run(@diff, %{review_record_id: record_id, workspace: ws})
+      {:ok, lines} = Transcript.read_lines(record_id)
+      refute Enum.any?(lines, &(&1 =~ "review-secret-val"))
+      assert Enum.any?(lines, &(&1 =~ "[REDACTED]"))
+    end
+  end
 end

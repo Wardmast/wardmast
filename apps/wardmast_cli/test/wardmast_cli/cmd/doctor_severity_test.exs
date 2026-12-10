@@ -133,6 +133,7 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
           "capped" => true,
           "cap" => "12G"
         }, 200}},
+      {{"get", "/api/server/forge_reach"}, {%{"ca_present" => true, "hosts" => []}, 200}},
       {{"get", "/api/server/worker_trust"},
        {%{"checked" => 1, "untrusted" => [], "profile_present" => true}, 200}},
       {{"get", "/api/server/claude_credentials"}, {%{"checked" => 1, "missing" => []}, 200}},
@@ -372,6 +373,7 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
       {"/api/server/worker_tmp", "worker_tmp"},
       {"/api/server/worker_memory", "worker_memory"},
       {"/api/server/worker_trust", "worker_repo_trust"},
+      {"/api/server/forge_reach", "forge_reach"},
       {"/api/server/claude_credentials", "claude_worker_credentials"},
       {"/api/server/grok_auth", "grok_auth"},
       {"/api/server/provider_accounts", "provider_accounts"},
@@ -878,7 +880,7 @@ defmodule WardmastCli.Cmd.DoctorSeverityTest do
       last_deploy migrations bind_address fips_mode db_encryption anonymous_api dashboard_auth
       erlang_distribution secrets_at_rest key_backup restart_safety safe_default_categories agy_write_jail
       agy_jail_escape agy_jail_reads agy_jail_network agy_jail_keyring egress_jail
-      guardrails agy_ssh_transport tmux podman_sandbox sandbox_backend_key private_clone_records worker_tmp socket_paths worker_jail_unmask worker_memory worker_repo_trust
+      guardrails agy_ssh_transport tmux podman_sandbox sandbox_backend_key private_clone_records worker_tmp socket_paths worker_jail_unmask worker_memory worker_repo_trust forge_reach
       claude_worker_credentials grok_auth agy_models provider_accounts quota_policy
       merge_routing nodes pr_patrol data_home
     )

@@ -34,6 +34,12 @@ defmodule Wardmast.Sessions.LaunchProviders do
   the chosen account's login dir, and a missing or lapsed one is refused at
   launch with the fix (`Wardmast.Sessions.AccountCredentials`, bd-oqkeso).
 
+  **Hidden** — `hidden/2` is the other half of `list/2`: every registered
+  provider `list/2` left out, with the cause(s) (`:no_account`, `:cli_missing`),
+  a plain-language `reason` and the `fix`. The first-run readiness panel
+  (`Wardmast.Sessions.Readiness`) shows it, so a provider missing from the form
+  is explained rather than silently omitted (bd-c18nyt).
+
   Test seams (`opts`, all optional): `:find_executable` (1-arity, default the
   `:sessions_find_executable` app env, else `System.find_executable/1`),
   `:auth_hold` / `:watchdog` (server names or pids) and `:write_confinement`
@@ -60,6 +66,14 @@ defmodule Wardmast.Sessions.LaunchProviders do
           reason: String.t() | nil
         }
 
+  @type hidden :: %{
+          provider: String.t(),
+          label: String.t(),
+          causes: [:no_account | :cli_missing, ...],
+          reason: String.t(),
+          fix: String.t()
+        }
+
   @doc """
   The providers to offer for a launch bound to `workspace_id` (`nil` for
   cross-workspace), in registry order. See the moduledoc.
@@ -83,6 +97,39 @@ defmodule Wardmast.Sessions.LaunchProviders do
   end
 
   @doc """
+  The providers `list/2` leaves out for a launch bound to `workspace_id`, in
+  registry order, each with why (see the moduledoc). Together with `list/2` it
+  covers every registered provider.
+  """
+  @spec hidden(String.t() | nil, keyword()) :: [hidden()]
+  def hidden(workspace_id \\ nil, opts \\ []) do
+    for key <- Session.providers(),
+        adapter = Provider.adapter(key),
+        causes = hidden_causes(adapter, workspace_id, opts),
+        causes != [] do
+      label = label(adapter, key)
+      executable = optional(adapter, :executable)
+
+      %{
+        provider: Atom.to_string(key),
+        label: label,
+        causes: causes,
+        reason: hidden_reason(label, executable, causes),
+        fix: hidden_fix(label, executable, causes)
+      }
+    end
+  end
+
+  @doc """
+  Where `executable` resolves on the PATH the launch form checks — the same
+  lookup (`opts[:find_executable]`, else the `:sessions_find_executable` app
+  env, else `System.find_executable/1`), so a caller probing another binary
+  (tmux) answers the way the form does.
+  """
+  @spec find_executable(String.t(), keyword()) :: String.t() | nil
+  def find_executable(executable, opts \\ []), do: finder(opts).(executable)
+
+  @doc """
   The provider a fresh form pre-selects: `claude_code` when it is enabled,
   else the first enabled one, else `nil` (nothing can launch).
   """
@@ -104,8 +151,33 @@ defmodule Wardmast.Sessions.LaunchProviders do
 
   # ---- offered -------------------------------------------------------------
 
-  defp offered?(adapter, workspace_id, opts),
-    do: account_configured?(adapter, workspace_id) and cli_present?(adapter, opts)
+  defp offered?(adapter, workspace_id, opts), do: hidden_causes(adapter, workspace_id, opts) == []
+
+  defp hidden_causes(adapter, workspace_id, opts) do
+    if(account_configured?(adapter, workspace_id), do: [], else: [:no_account]) ++
+      if(cli_present?(adapter, opts), do: [], else: [:cli_missing])
+  end
+
+  defp hidden_reason(label, executable, causes) do
+    parts =
+      Enum.map(causes, fn
+        :no_account -> "no connected account"
+        :cli_missing -> "`#{executable}` is not on the server's PATH"
+      end)
+
+    "#{label} is not offered: " <> Enum.join(parts, " and ")
+  end
+
+  defp hidden_fix(label, executable, causes) do
+    Enum.map_join(causes, " ", fn
+      :no_account ->
+        "Connect a #{label} account on the Providers page (/providers)."
+
+      :cli_missing ->
+        "Install `#{executable}` so it is on the server's PATH (install commands are on " <>
+          "the Providers page), then restart Wardmast if you changed the PATH."
+    end)
+  end
 
   defp account_configured?(adapter, workspace_id) do
     case optional(adapter, :account_provider) do

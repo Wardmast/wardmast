@@ -32,6 +32,31 @@ defmodule Wardmast.GitHub.LimiterTest do
     name
   end
 
+  describe "base url per token" do
+    test "the resolver targets the token's registered GHE base, not api.github.com" do
+      test_pid = self()
+
+      srv =
+        start_limiter(
+          probe: true,
+          resolver_fun: fn _token, base ->
+            send(test_pid, {:resolve_base, base})
+            :error
+          end
+        )
+
+      Limiter.put_base_url("ghe-token", "https://ghe.corp/api/v3/", srv)
+
+      Limiter.gate(
+        "ghe-token",
+        fn -> {:ok, %Req.Response{status: 200, headers: %{}, body: %{}}} end,
+        srv
+      )
+
+      assert_receive {:resolve_base, "https://ghe.corp/api/v3"}
+    end
+  end
+
   describe "acquire/3 priority classes" do
     test "foreground is always allowed, even with zero headroom and an active secondary backoff" do
       srv = start_limiter(background_headroom: 1000, secondary_cooldown_ms: 120_000)

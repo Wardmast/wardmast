@@ -110,6 +110,7 @@ defmodule Wardmast.Settings.Installation do
     :worker_cli_manual,
     :worker_cli_set_hold,
     :worker_image_local_published,
+    :coordinator_instructions,
     :dashboard_dismissed_update_version,
     :dashboard_dismissed_deploy,
     :first_run_wizard,
@@ -440,6 +441,13 @@ defmodule Wardmast.Settings.Installation do
       allow_nil? true
 
       description "worker.image.local_published: local runs take the published image (SI-L); nil/true = on, false = off (local build and CLI bind mounts, local image GC idle)."
+    end
+
+    attribute :coordinator_instructions, :string do
+      public? true
+      allow_nil? true
+
+      description "coordinator.instructions: extra coordinator instructions appended to the bundled doctrine (bd-bz5tbn); nil = none."
     end
 
     attribute :crash_reporting_enabled, :boolean do

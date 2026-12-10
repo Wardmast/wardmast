@@ -45,6 +45,7 @@ defmodule Wardmast.Accounts.Serializer do
       max_concurrent: account.max_concurrent,
       budget_split: account.budget_split,
       quota_config: account.quota_config || %{},
+      endpoint_config: account.endpoint_config || %{},
       enabled: account.enabled,
       merged_into_id: account.merged_into_id,
       deleted_at: iso(account.deleted_at),

@@ -110,6 +110,25 @@ defmodule WardmastCli.Cmd.Settings do
     patch(key, value, mode)
   end
 
+  # A free-text key (`Registry`'s "text" type, e.g. the coordinator instructions
+  # overlay) is always a string — "5" or `"quoted"` is the literal text — and
+  # takes `-` (stdin) or `--file` for anything longer than an argv line. A bare
+  # `null` clears it.
+  @text_keys ["coordinator.instructions"]
+
+  defp set([key | rest], opts, mode) when key in @text_keys do
+    value =
+      case {rest, opts[:file]} do
+        {[], file} when is_binary(file) -> SecretInput.from_file!(file, "--file")
+        {["-"], nil} -> SecretInput.from_stdin!()
+        {["null"], nil} -> nil
+        {[_ | _] = words, nil} -> Enum.join(words, " ")
+        _ -> Output.die("settings set #{key} takes text, - (stdin), or --file <path>")
+      end
+
+    patch(key, value, mode)
+  end
+
   defp set([key, raw], _opts, mode), do: patch(key, parse(raw), mode)
 
   defp set([key | rest], _opts, mode) when rest != [],
