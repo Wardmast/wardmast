@@ -848,9 +848,12 @@ defmodule WardmastWeb.SessionDockLive do
     sessions = Sessions.list()
 
     receive do
-      {:EXIT, _view, _reason} -> exit(:shutdown)
+      {:EXIT, _view, _reason} ->
+        exit(:shutdown)
     after
-      0 -> {sessions, SessionIndexLive.workspaces(), FirstRun.first_run?()}
+      0 ->
+        workspaces = SessionIndexLive.workspaces()
+        {sessions, workspaces, FirstRun.first_run?(workspaces: workspaces)}
     end
   end
 

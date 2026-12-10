@@ -126,6 +126,33 @@ defmodule Wardmast.Sessions.FirstRunTest do
       assert state.has_tracker?
       assert state.has_prior_coordinator_session?
     end
+
+    test "accepts preloaded :workspaces without querying workspaces again" do
+      ws = create_workspace!(%{config: Map.merge(repo_config(), tracker_config())})
+      create_session!()
+
+      ref = make_ref()
+      parent = self()
+
+      :telemetry.attach(
+        ref,
+        [:wardmast, :repo, :query],
+        fn _event, _m, meta, _c -> send(parent, {:query, ref, meta.source}) end,
+        nil
+      )
+
+      state =
+        try do
+          FirstRun.state(workspaces: [ws])
+        after
+          :telemetry.detach(ref)
+        end
+
+      refute state.first_run?
+      assert state.has_workspace?
+      assert state.workspace_count == 1
+      refute_receive {:query, ^ref, "workspaces"}
+    end
   end
 
   describe "completion marker and show again" do

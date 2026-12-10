@@ -79,10 +79,17 @@ defmodule Wardmast.Sessions.FirstRun do
       being provisioned) excluded when checking for a prior coordinator session.
     * `:can_dispatch` — whether the target session has dispatch enabled
       (defaults to `false`).
+    * `:workspaces` — pre-loaded `Wardmast.Tasks.Workspace` structs to reuse
+      when the caller already read them (avoids a duplicate workspace query).
   """
   @spec state(keyword()) :: state()
   def state(opts \\ []) do
-    workspaces = Workspace |> Ash.Query.sort(name: :asc) |> Ash.read!()
+    workspaces =
+      case Keyword.fetch(opts, :workspaces) do
+        {:ok, list} when is_list(list) -> list
+        _ -> Workspace |> Ash.Query.sort(name: :asc) |> Ash.read!()
+      end
+
     ws_summaries = Enum.map(workspaces, &workspace_summary/1)
     repo_count = count_repos(ws_summaries)
 
@@ -128,7 +135,13 @@ defmodule Wardmast.Sessions.FirstRun do
 
   @doc "Whether `first_run` is currently active."
   @spec first_run?(keyword()) :: boolean()
-  def first_run?(opts \\ []), do: state(opts).first_run?
+  def first_run?(opts \\ []) do
+    case Settings.coordinator_first_run_completed() do
+      true -> false
+      false -> true
+      nil -> state(opts).first_run?
+    end
+  end
 
   @doc "Mark the first-run coordinator intro complete (`coordinator.first_run_completed = true`)."
   @spec complete() :: {:ok, boolean()} | {:error, term()}
