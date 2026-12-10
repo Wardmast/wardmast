@@ -1125,36 +1125,53 @@ defmodule Wardmast.Agents.SecurityPolicy do
 
   @doc """
   Apply any explicit `sandbox.families.<family>` override onto `policy` for
-  `family` (canonical family atom or provider alias). Returns `policy` unchanged
-  when `family` is `nil` or has no override.
+  `family` (canonical family atom or provider alias). When `policy` was
+  already scoped to another family and `family` is `nil` or has no override,
+  restores the pre-override `inherited_sandbox` view.
   """
   @spec for_family(t(), atom() | String.t() | nil) :: t()
   def for_family(%__MODULE__{sandbox: sandbox} = policy, family) do
     case normalize_family(family) do
       nil ->
-        policy
+        unscope_family(policy)
 
       canonical ->
-        case Map.get(families(policy), canonical) do
-          %{} = override when map_size(override) > 0 ->
-            inherited =
-              Map.get(sandbox, :inherited_sandbox) ||
-                Map.take(sandbox, [:backend, :local_backend, :review_backend])
+        if Map.get(sandbox, :applied_family) == canonical do
+          policy
+        else
+          case Map.get(families(policy), canonical) do
+            %{} = override when map_size(override) > 0 ->
+              inherited =
+                Map.get(sandbox, :inherited_sandbox) ||
+                  Map.take(sandbox, [:backend, :local_backend, :review_backend])
 
-            updated =
-              sandbox
-              |> Map.merge(inherited)
-              |> Map.put(:inherited_sandbox, inherited)
-              |> Map.put(:applied_family, canonical)
-              |> Map.merge(override)
+              updated =
+                sandbox
+                |> Map.merge(inherited)
+                |> Map.put(:inherited_sandbox, inherited)
+                |> Map.put(:applied_family, canonical)
+                |> Map.merge(override)
 
-            %{policy | sandbox: updated}
+              %{policy | sandbox: updated}
 
-          _ ->
-            policy
+            _ ->
+              unscope_family(policy)
+          end
         end
     end
   end
+
+  defp unscope_family(%__MODULE__{sandbox: %{inherited_sandbox: inherited} = sandbox} = policy)
+       when is_map(inherited) do
+    updated =
+      sandbox
+      |> Map.merge(inherited)
+      |> Map.drop([:inherited_sandbox, :applied_family])
+
+    %{policy | sandbox: updated}
+  end
+
+  defp unscope_family(policy), do: policy
 
   @doc """
   `for_family/2` for a `(provider, model)` subject, classifying via
@@ -1246,10 +1263,13 @@ defmodule Wardmast.Agents.SecurityPolicy do
   is `:podman`. What decides the checkout layout a reviewer is given
   (`Wardmast.Worker.GitLayout.for_review_policy/1`).
 
-  When `provider` is passed, `sandbox_backend == :podman` only counts when
-  `provider` has a review container wrap point (`claude` or `codex`); any other
-  provider (e.g. `agy` with `review_backend: :bwrap`) only runs in a container
-  when `review_backend` itself is `:podman`.
+  When `provider` is passed and a family override is active (`applied_family`),
+  `sandbox_backend == :podman` only counts when `provider` has a review
+  container wrap point (`claude` or `codex`); any other provider (e.g. `agy`
+  with `review_backend: :bwrap`) only runs in a container when `review_backend`
+  itself is `:podman`. Without a family override, the legacy rule
+  (`:podman in [sandbox_backend(policy), review_backend(policy)]`) applies
+  unchanged.
   """
   @spec review_container?(t(), atom() | String.t() | nil) :: boolean()
   def review_container?(policy, provider \\ nil)
@@ -1257,9 +1277,13 @@ defmodule Wardmast.Agents.SecurityPolicy do
   def review_container?(%__MODULE__{} = policy, nil),
     do: :podman in [sandbox_backend(policy), review_backend(policy)]
 
-  def review_container?(%__MODULE__{} = policy, provider) do
-    review_backend(policy) == :podman or
-      (sandbox_backend(policy) == :podman and container_provider?(provider))
+  def review_container?(%__MODULE__{sandbox: sandbox} = policy, provider) do
+    if Map.has_key?(sandbox, :applied_family) do
+      review_backend(policy) == :podman or
+        (sandbox_backend(policy) == :podman and container_provider?(provider))
+    else
+      :podman in [sandbox_backend(policy), review_backend(policy)]
+    end
   end
 
   @doc "The resolved `sandbox.egress` of `policy` (`:open` when unset)."

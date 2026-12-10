@@ -141,5 +141,25 @@ defmodule Wardmast.Worker.GitLayoutTest do
       assert GitLayout.for_checkout(vstim, nil, nil, provider: :gemini) == :linked_worktree
       assert GitLayout.for_checkout(vstim, nil, nil, provider: :claude) == :private_clone
     end
+
+    test "no-override podman/bwrap review layout is unchanged for non-container reviewers, while family review_backend override applies" do
+      no_override = ws(%{"sandbox" => %{"backend" => "podman", "review_backend" => "bwrap"}})
+
+      assert GitLayout.for_review_workspace(no_override, nil, nil) == :private_clone
+      assert GitLayout.for_review_workspace(no_override, nil, :gemini) == :private_clone
+      assert GitLayout.for_review_workspace(no_override, nil, :claude) == :private_clone
+
+      google_bwrap_review =
+        ws(%{
+          "sandbox" => %{
+            "backend" => "podman",
+            "review_backend" => "podman",
+            "families" => %{"google" => %{"review_backend" => "bwrap"}}
+          }
+        })
+
+      assert GitLayout.for_review_workspace(google_bwrap_review, nil, :gemini) == :linked_worktree
+      assert GitLayout.for_review_workspace(google_bwrap_review, nil, :claude) == :private_clone
+    end
   end
 end

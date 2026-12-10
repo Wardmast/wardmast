@@ -1444,5 +1444,77 @@ defmodule Wardmast.Agents.SecurityPolicyTest do
       summary = ws |> SecurityPolicy.resolve() |> SecurityPolicy.summary()
       assert summary["sandbox"]["families"] == %{"google" => %{"local_backend" => "bwrap"}}
     end
+
+    test "re-scoping a scoped policy to an un-overridden family or nil restores the inherited sandbox" do
+      ws =
+        family_ws(%{
+          "sandbox" => %{
+            "backend" => "auto",
+            "local_backend" => "podman",
+            "review_backend" => "podman",
+            "families" => %{
+              "google" => %{"local_backend" => "bwrap", "review_backend" => "bwrap"}
+            }
+          }
+        })
+
+      policy = SecurityPolicy.resolve(ws)
+
+      claude =
+        policy
+        |> SecurityPolicy.for_subject(:agy)
+        |> SecurityPolicy.for_subject(:claude)
+
+      assert SecurityPolicy.sandbox_backend(claude) == :podman
+      assert SecurityPolicy.local_backend(claude) == :podman
+      assert SecurityPolicy.review_backend(claude) == :podman
+      refute Map.has_key?(claude.sandbox, :applied_family)
+      refute Map.has_key?(claude.sandbox, :inherited_sandbox)
+
+      unscoped = policy |> SecurityPolicy.for_subject(:agy) |> SecurityPolicy.for_family(nil)
+      assert SecurityPolicy.sandbox_backend(unscoped) == :podman
+      refute Map.has_key?(unscoped.sandbox, :applied_family)
+
+      # Re-scoping a concretized policy to the same overridden family preserves concrete :backend.
+      concretized_google =
+        policy
+        |> SecurityPolicy.for_subject(:agy)
+        |> SecurityPolicy.concretize(:local)
+
+      assert SecurityPolicy.sandbox_backend(concretized_google) == :bwrap
+      assert SecurityPolicy.configured_backend(concretized_google) == :bwrap
+
+      rescoped_google = SecurityPolicy.for_subject(concretized_google, :gemini)
+      assert SecurityPolicy.configured_backend(rescoped_google) == :bwrap
+      assert SecurityPolicy.sandbox_backend(rescoped_google) == :bwrap
+    end
+
+    test "review_container?/2 preserves no-override layout and only uses provider check when a family override applies" do
+      no_override =
+        SecurityPolicy.resolve(
+          family_ws(%{"sandbox" => %{"backend" => "podman", "review_backend" => "bwrap"}})
+        )
+
+      assert SecurityPolicy.review_container?(no_override, nil)
+      assert SecurityPolicy.review_container?(no_override, :gemini)
+      assert SecurityPolicy.review_container?(no_override, :claude)
+
+      with_override =
+        SecurityPolicy.resolve(
+          family_ws(%{
+            "sandbox" => %{
+              "backend" => "podman",
+              "review_backend" => "podman",
+              "families" => %{"google" => %{"review_backend" => "bwrap"}}
+            }
+          })
+        )
+
+      gemini_policy = SecurityPolicy.for_subject(with_override, :gemini)
+      claude_policy = SecurityPolicy.for_subject(with_override, :claude)
+
+      refute SecurityPolicy.review_container?(gemini_policy, :gemini)
+      assert SecurityPolicy.review_container?(claude_policy, :claude)
+    end
   end
 end

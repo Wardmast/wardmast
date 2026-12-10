@@ -1415,9 +1415,11 @@ defmodule Wardmast.Agents.ProviderRouting do
     do: SecurityPolicy.for_subject(policy, provider, model)
 
   defp scope_policy_if_unscoped(%SecurityPolicy{sandbox: sandbox} = policy, provider, model) do
-    if Map.has_key?(sandbox, :applied_family),
+    target_family = SecurityPolicy.family_for_subject(provider, model)
+
+    if Map.get(sandbox, :applied_family) == target_family,
       do: policy,
-      else: SecurityPolicy.for_subject(policy, provider, model)
+      else: SecurityPolicy.for_family(policy, target_family)
   end
 
   # bd-57uzkl: a hard gate after availability and before quota (design §6.1).

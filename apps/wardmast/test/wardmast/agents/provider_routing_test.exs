@@ -456,6 +456,63 @@ defmodule Wardmast.Agents.ProviderRoutingTest do
       assert :ok = ProviderRouting.ensure_sandbox_backend(:gemini, task!(ws_vstim), ws_vstim)
     end
 
+    test "a google-scoped policy in routing context still evaluates claude and non-container providers under podman" do
+      ws =
+        workspace!(%{
+          "routing" => %{"provider_selection" => "most_quota"},
+          "agent" => %{
+            "type" => ["gemini", "claude"],
+            "security" => %{
+              "permissions" => %{"mode" => "strict"},
+              "sandbox" => %{
+                "backend" => "podman",
+                "families" => %{"google" => %{"backend" => "bwrap"}}
+              }
+            }
+          }
+        })
+
+      agy = account!(:antigravity, "default-agy")
+      claude = account!(:claude, "fallback-claude")
+      allow!(ws, agy, 1)
+      allow!(ws, claude, 2)
+
+      google_scoped =
+        ws
+        |> SecurityPolicy.resolve()
+        |> SecurityPolicy.for_subject(:gemini)
+
+      confinement = fn adapter, policy ->
+        send(
+          self(),
+          {:checked_confinement, adapter.provider(), SecurityPolicy.sandbox_backend(policy)}
+        )
+
+        if SecurityPolicy.sandbox_backend(policy) == :podman,
+          do: :container,
+          else: :none
+      end
+
+      decision =
+        ProviderRouting.evaluate(
+          ws,
+          task!(ws),
+          opts([{agy, agy_quota(10.0, 10.0)}, {claude, claude_quota(10.0)}],
+            security: google_scoped,
+            write_confinement: confinement
+          )
+        )
+
+      assert_received {:checked_confinement, "claude", :podman}
+      assert_received {:checked_confinement, "gemini", :bwrap}
+      assert claude.slug in slugs(decision["candidates"])
+      assert reasons(decision)[agy.slug] == "write_confinement_none"
+
+      # A provider with no container path is still refused under podman, not treated as bwrap.
+      assert ProviderRouting.backend_refusal(google_scoped, :ollama, ws) ==
+               "ollama: not supported by sandbox.backend podman"
+    end
+
     test "the pre-routing resolution of a pass swaps a gemini default for an allowed provider" do
       ws = workspace!()
       ws = %{ws | config: Map.put(ws.config || %{}, "agent", %{"type" => ["gemini", "claude"]})}
