@@ -1380,6 +1380,86 @@ The two items §7.7 left open are done:
     renderer `arb usage events` uses, which now also prints `session=…` so
     the drill-down is legible without cross-referencing.
 
+### 7.10 Status — HC T10 shipped: per-session soft budget and the quota launch gate (bd-cq6kua)
+
+bd-63wggf G4 / §3.3. A new actor on the live usage stream (§7.9) and on
+`Wardmast.Quota`. Everything below applies only to a **plain coordinator
+session** — kind `:coordinator`, Claude Code, no `:command` override, not bound
+to an issue (`CoordinatorDefaults.subject?/1`, T9's scope); pair, refine and
+login sessions are never budgeted, noted, ended or gated by it.
+
+**The budget is a daily share, configured once.** `config :wardmast,
+:sessions_soft_budget` (`Wardmast.Sessions.SoftBudget`):
+
+| key | default | meaning |
+|---|---|---|
+| `daily_budget_usd` | `nil` (off) | the installation's daily spend allowance for coordinator sessions |
+| `session_share` | `1.0` | each session's fraction of it — the cap is `daily_budget_usd × session_share` |
+| `amber_at` / `red_at` | `0.5` / `0.8` | HUD thresholds, fractions of the cap (amber is clamped to ≤ red; out-of-range reads as the default) |
+| `auto_end` | `false` | end the session after the stop note (below) |
+| `auto_end_grace_ms` | `120_000` | how long after the note the session is ended |
+| `enabled` | `true` | the `BudgetWatch` actor (off in `config/test.exs`; tests start their own) |
+
+"Spent" is **today's (UTC) spend from the session's own transcript** —
+`ClaudeSessionFile.read_totals/2`'s per-day split, so a session that has run
+since yesterday is measured on today's turns only.
+
+**HUD thresholds.** Each live `usage` event (`Sessions.Stream`, ~2s while
+attached) carries a `budget` block — `level` (`ok` / `amber` / `red` /
+`capped`), `spent_usd`, `cap_usd`, `amber_usd`, `red_usd` — or `nil` when no
+budget is configured, the session is not a coordinator, or today's turns
+carry no price. The dock's status strip renders it as `budget $12.40 / $20.00
+today`, coloured by the server's level (`formatBudgetHud` in
+`session_dock.mjs`), so the thresholds live in one place.
+
+**At the cap: a stop note, and auto-end only when enabled (D4).** Acting on a
+live agent is the high-risk part, so the policy is deliberately narrow:
+
+  * Below the cap nothing acts — the HUD is display only.
+  * At the cap `Wardmast.Sessions.BudgetWatch` types **one** stop note into
+    the pane (`Terminal.send_input/3`): what was spent, against which share,
+    and "finish or park what is in flight, write a short handoff, then stop
+    and wait for the operator". The text and its Enter are two writes,
+    `submit_delay_ms` (500 ms) apart, because a TUI that reads one burst of
+    text-plus-CR can take it for a paste and leave the note unsubmitted
+    (`Wardmast.Integration.BudgetWatchTmuxTest` checks it against a real
+    tmux pane). One per session per UTC day, persisted as
+    `sessions.budget_noted_at`, so neither a reader restart nor a server
+    restart repeats it.
+  * Only with `auto_end: true` is the session then ended — after
+    `auto_end_grace_ms`, through `Sessions.kill/2` with an `end_reason`
+    naming the budget, and the note says so in advance. `keep_alive` does not
+    exempt a session: auto-end is an operator's explicit opt-in.
+
+Spend reaches the watch on `Sessions.spend_topic/0` from two places: the live
+reader (only while a browser is attached) and the 5-minute `UsageIngest`
+sweep, which sums today's spend over every transcript of every non-ended
+coordinator session — so an unattended session is still noted.
+
+**Quota-aware launch gate.** `Wardmast.Sessions.LaunchGate`, called by
+`Sessions.launch/1` (a relaunch is a launch) before anything is created. It
+reads the account the session will spend from — the launch's `:account`, else
+the workspace's Claude link, else the install-wide account (`Resolver.
+install_account_id/1`, the hop `UsageIngest` meters a workspace-less session
+under, read without minting) — and asks `Quota.Gate.gating_window/3` under
+that account's gate policy: **"near its limit" is the same verdict that holds
+worker dispatch**, not a second definition. `config :wardmast,
+:sessions_launch_gate, policy:`
+
+  * `:warn` (default) — the launch goes ahead; the warning is logged, kept on
+    `sessions.launch_warning`, toasted on `/sessions` (launch and relaunch)
+    and shown as a dismissible notice in the session's dock window.
+  * `:refuse` — `{:error, {:quota_near_limit, details}}`; the launch surfaces
+    say why and how to change the policy.
+  * `:off` — no check.
+
+No snapshot, or an error reading one, fails open, as the dispatch gate does.
+
+**Left deliberately.** The budget is app config, not a Settings page or a
+per-workspace value; the stop note is plain text typed into the pane rather
+than an MCP message; and the gate reads the 5h/7d verdict only — a launch is
+not refused on its own projected spend.
+
 ## 8. Auth modes and Remote Control (AC 10)
 
 ### 8.1 The two modes both already exist

@@ -149,6 +149,8 @@ defmodule Wardmast.Sessions.UsageIngest do
 
   alias Wardmast.Accounts.Resolver
   alias Wardmast.Config.Paths
+  alias Wardmast.Sessions
+  alias Wardmast.Sessions.SoftBudget
   alias Wardmast.Usage.ClaudeSessionFile
   alias Wardmast.Usage.Event
 
@@ -186,10 +188,22 @@ defmodule Wardmast.Sessions.UsageIngest do
       filtered to non-ended. Passing this explicitly (as `mark_ended/2` does,
       with a single already-ended session) skips that status filter — the
       caller has already decided which sessions it wants read.
+    * `:soft_budget` — keyword overrides for `Wardmast.Sessions.SoftBudget`'s
+      config (tests).
 
   Returns `{:ok, report}`. Individual file failures are counted in
   `:errors` and logged rather than aborting the sweep — one unreadable JSONL
   must not stop the rest of the fleet's metering.
+
+  ## Soft-budget reports (bd-cq6kua, HC T10)
+
+  The same pass is the soft-budget watch's input for a session nobody is
+  attached to: when a daily budget is configured, each running hosted
+  session the budget governs (`Wardmast.Sessions.SoftBudget.applies?/1`) has
+  its spend **today** — summed over all its transcripts, so a rolled-over
+  session counts whole — reported with `Wardmast.Sessions.report_spend/2`.
+  Every pass reports, rows written or not: a session that went quiet after
+  its stop note still has to be heard for an auto-end to come due.
   """
   @spec ingest(keyword()) :: {:ok, report()}
   def ingest(opts \\ []) when is_list(opts) do
@@ -197,7 +211,7 @@ defmodule Wardmast.Sessions.UsageIngest do
 
     sessions =
       Keyword.get_lazy(opts, :sessions, fn ->
-        Enum.reject(Wardmast.Sessions.list(), &(&1.status == :ended))
+        Enum.reject(Sessions.list(), &(&1.status == :ended))
       end)
 
     files_with_ws =
@@ -205,20 +219,37 @@ defmodule Wardmast.Sessions.UsageIngest do
          Enum.flat_map(sessions, &browser_session_files_with_ws/1))
       |> Enum.uniq_by(&elem(&1, 0))
 
-    report =
+    {report, spend} =
       files_with_ws
-      |> Enum.reduce(%{files: 0, rows_written: 0, errors: 0}, fn {path, attribution}, acc ->
-        %{rows: rows, errors: errors} = ingest_file(path, attribution)
+      |> Enum.reduce({%{files: 0, rows_written: 0, errors: 0}, %{}}, fn {path, attribution},
+                                                                        {acc, spend} ->
+        %{rows: rows, errors: errors} = result = ingest_file(path, attribution)
 
-        %{
-          acc
-          | files: acc.files + 1,
-            rows_written: acc.rows_written + rows,
-            errors: acc.errors + errors
-        }
+        {%{
+           acc
+           | files: acc.files + 1,
+             rows_written: acc.rows_written + rows,
+             errors: acc.errors + errors
+         }, add_spend(spend, attribution, result)}
       end)
 
+    report_budget_spend(spend, SoftBudget.config(Keyword.get(opts, :soft_budget, [])))
     {:ok, report}
+  end
+
+  # A session's spend today is the sum over its transcripts (a rollover leaves
+  # the old file beside the new one; `read_totals/2`'s `:session_id` guard
+  # keeps their lines disjoint). An unpriced file adds nothing.
+  defp add_spend(spend, %{budget_session_id: id}, %{today_usd: usd})
+       when is_binary(id) and is_number(usd),
+       do: Map.update(spend, id, usd, &(&1 + usd))
+
+  defp add_spend(spend, _attribution, _result), do: spend
+
+  defp report_budget_spend(spend, budget) do
+    if SoftBudget.cap_usd(budget) != nil do
+      Enum.each(spend, fn {session_id, usd} -> Sessions.report_spend(session_id, usd) end)
+    end
   end
 
   # ---- one file ----------------------------------------------------------
@@ -251,7 +282,7 @@ defmodule Wardmast.Sessions.UsageIngest do
   # CLI names the middle directory after the project path, not the session.
   defp browser_session_files_with_ws(%{config_dir: config_dir} = session)
        when is_binary(config_dir) and config_dir != "" do
-    attribution = attribution(session)
+    attribution = session |> attribution() |> put_budget_session(session)
 
     [config_dir, "projects", "*", "*.jsonl"]
     |> Path.join()
@@ -262,6 +293,19 @@ defmodule Wardmast.Sessions.UsageIngest do
 
   defp browser_session_files_with_ws(_session), do: []
 
+  # bd-cq6kua: which hosted session's soft budget this file's spend today counts
+  # against — a running session the budget governs, and only one with an id
+  # (a coordinator dir's file belongs to no `Wardmast.Sessions.Session`).
+  defp put_budget_session(attribution, session) do
+    with id when is_binary(id) <- Map.get(session, :id),
+         true <- Map.get(session, :status) != :ended,
+         true <- SoftBudget.applies?(session) do
+      Map.put(attribution, :budget_session_id, id)
+    else
+      _ -> attribution
+    end
+  end
+
   defp ingest_file(path, attribution) do
     session_id = Path.basename(path, ".jsonl")
 
@@ -269,7 +313,9 @@ defmodule Wardmast.Sessions.UsageIngest do
     # read is deliberately cumulative and the ledger provides the watermark.
     case ClaudeSessionFile.read_totals(path, session_id: session_id) do
       {:ok, totals} ->
-        write_deltas(session_id, totals, path, attribution)
+        session_id
+        |> write_deltas(totals, path, attribution)
+        |> Map.put(:today_usd, SoftBudget.spent_today(totals))
 
       {:error, reason} ->
         Logger.warning("Sessions.UsageIngest: cannot read #{path}: #{inspect(reason)}")

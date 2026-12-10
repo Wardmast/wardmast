@@ -1216,6 +1216,146 @@ defmodule Wardmast.Sessions.StreamTest do
     end
   end
 
+  # bd-cq6kua (HC T10): the soft budget rides the same `usage` event — the HUD
+  # turns amber, then red, as the session's spend today crosses the configured
+  # thresholds — and the same read is reported to `Sessions.BudgetWatch`.
+  describe "soft-budget HUD (HC T10)" do
+    defp today_turn(sid, msg_id) do
+      at = DateTime.utc_now() |> DateTime.to_iso8601()
+
+      ~s({"type":"assistant","timestamp":"#{at}","sessionId":"#{sid}","message":{"id":"#{msg_id}","model":"claude-opus-5","usage":{"input_tokens":10,"output_tokens":5}}})
+    end
+
+    # The CLI's own cumulative cost for one process segment (`startTime`), so
+    # the spend is exactly the figure the test names.
+    defp cost_state(sid, cost, start_ms) do
+      ~s({"type":"cost-state","sessionId":"#{sid}","totalCostUSD":#{cost},"startTime":#{start_ms},"modelUsage":{"claude-opus-5":{"costUSD":#{cost}}}})
+    end
+
+    defp append_jsonl(path, lines),
+      do: File.write!(path, Enum.map_join(lines, "", &(&1 <> "\n")), [:append])
+
+    test "crossing amber, then red, changes the budget state the HUD gets", %{
+      id: id,
+      opts: opts,
+      tmp_dir: tmp_dir
+    } do
+      sid = "prov-#{id}"
+      {session, path} = usage_session(id, tmp_dir, sid)
+      start_ms = System.system_time(:millisecond)
+
+      write_jsonl(path, [today_turn(sid, "m1"), cost_state(sid, 12.0, start_ms)])
+
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Sessions.usage_topic(id))
+
+      {:ok, _attached} =
+        attach(session, opts, usage_poll_interval_ms: 5, soft_budget: [daily_budget_usd: 20.0])
+
+      assert_receive {:session_usage, ^id, %{budget: amber}}, 1_000
+      assert amber.level == "amber"
+      assert amber.spent_usd == 12.0
+      assert amber.cap_usd == 20.0
+      assert amber.amber_usd == 10.0
+      assert amber.red_usd == 16.0
+
+      append_jsonl(path, [today_turn(sid, "m2"), cost_state(sid, 17.0, start_ms)])
+
+      assert_receive {:session_usage, ^id, %{budget: %{level: "red", spent_usd: 17.0}}}, 1_000
+    end
+
+    test "the thresholds the HUD is held to are the configured ones", %{
+      id: id,
+      opts: opts,
+      tmp_dir: tmp_dir
+    } do
+      sid = "prov-#{id}"
+      {session, path} = usage_session(id, tmp_dir, sid)
+
+      write_jsonl(path, [
+        today_turn(sid, "m1"),
+        cost_state(sid, 12.0, System.system_time(:millisecond))
+      ])
+
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Sessions.usage_topic(id))
+
+      {:ok, _attached} =
+        attach(session, opts,
+          usage_poll_interval_ms: 5,
+          soft_budget: [daily_budget_usd: 20.0, amber_at: 0.25, red_at: 0.5]
+        )
+
+      assert_receive {:session_usage, ^id, %{budget: %{level: "red", red_usd: 10.0}}}, 1_000
+    end
+
+    test "with no budget configured the event carries none", %{
+      id: id,
+      opts: opts,
+      tmp_dir: tmp_dir
+    } do
+      sid = "prov-#{id}"
+      {session, path} = usage_session(id, tmp_dir, sid)
+
+      write_jsonl(path, [
+        today_turn(sid, "m1"),
+        cost_state(sid, 12.0, System.system_time(:millisecond))
+      ])
+
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Sessions.usage_topic(id))
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Sessions.spend_topic())
+      {:ok, _attached} = attach(session, opts, usage_poll_interval_ms: 5)
+
+      assert_receive {:session_usage, ^id, payload}, 1_000
+      assert payload.budget == nil
+      refute_receive {:session_spend, ^id, _spent}, 50
+    end
+
+    test "today's spend is reported to the budget watch", %{
+      id: id,
+      opts: opts,
+      tmp_dir: tmp_dir
+    } do
+      sid = "prov-#{id}"
+      {session, path} = usage_session(id, tmp_dir, sid)
+
+      write_jsonl(path, [
+        today_turn(sid, "m1"),
+        cost_state(sid, 12.0, System.system_time(:millisecond))
+      ])
+
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Sessions.spend_topic())
+
+      {:ok, _attached} =
+        attach(session, opts, usage_poll_interval_ms: 5, soft_budget: [daily_budget_usd: 20.0])
+
+      assert_receive {:session_spend, ^id, 12.0}, 1_000
+    end
+
+    test "a session the budget does not apply to gets no budget and reports nothing", %{
+      id: id,
+      opts: opts,
+      tmp_dir: tmp_dir
+    } do
+      sid = "prov-#{id}"
+      {session, path} = usage_session(id, tmp_dir, sid)
+      session = %{session | kind: :pair, issue_id: "bd-pair"}
+
+      write_jsonl(path, [
+        today_turn(sid, "m1"),
+        cost_state(sid, 12.0, System.system_time(:millisecond))
+      ])
+
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Sessions.usage_topic(id))
+      Phoenix.PubSub.subscribe(Wardmast.PubSub, Sessions.spend_topic())
+
+      {:ok, _attached} =
+        attach(session, opts, usage_poll_interval_ms: 5, soft_budget: [daily_budget_usd: 20.0])
+
+      assert_receive {:session_usage, ^id, payload}, 1_000
+      assert payload.budget == nil
+      refute_receive {:session_spend, ^id, _spent}, 50
+    end
+  end
+
   # -- helpers ----------------------------------------------------------------
 
   # A client that forwards everything it is sent back to the test, so a second

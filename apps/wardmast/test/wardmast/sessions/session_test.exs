@@ -129,7 +129,7 @@ defmodule Wardmast.Sessions.SessionTest do
     # migration is hand-written with no committed `resource_snapshots` entry
     # (see its moduledoc for why), so nothing else would notice the two
     # drifting apart. Asserted against the live schema rather than the DSL.
-    test "has exactly the columns RFC §7.4 item 4, phase 3, phase 10 and HC T12 name, and no others" do
+    test "has exactly the columns RFC §7.4 item 4, phase 3, phase 10, HC T10 and HC T12 name, and no others" do
       columns =
         Repo.query!("PRAGMA table_info(sessions)").rows
         |> Enum.map(fn [_cid, name, _type, notnull, _default, pk] ->
@@ -137,9 +137,12 @@ defmodule Wardmast.Sessions.SessionTest do
         end)
         |> Enum.sort()
 
+      # HC T10 (bd-cq6kua) added `budget_noted_at` (the once-a-day soft-budget
+      # stop note) and `launch_warning` (the quota launch gate's warning).
       assert columns == [
                {"auth_mode", true, false},
                {"bridge_status", false, false},
+               {"budget_noted_at", false, false},
                {"can_dispatch", true, false},
                {"config_dir", false, false},
                {"cwd", true, false},
@@ -152,6 +155,7 @@ defmodule Wardmast.Sessions.SessionTest do
                {"kind", true, false},
                {"last_client_at", false, false},
                {"last_turn_at", false, false},
+               {"launch_warning", false, false},
                {"login_account", false, false},
                {"mcp_token_revoked_at", false, false},
                {"name", false, false},

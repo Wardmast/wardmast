@@ -66,6 +66,20 @@ defmodule WardmastWeb.SessionIndexLiveTest do
     end)
   end
 
+  # bd-cq6kua (HC T10): a `claude:default` snapshot 92% into its 5h window,
+  # past the default 85% ceiling — what Quota reports as near the limit.
+  defp near_quota_limit! do
+    {:ok, account} = Accounts.get_account("claude:default")
+
+    Ash.create!(Wardmast.Quota.AnthropicQuota, %{
+      provider_account_id: account.id,
+      provider: "claude",
+      captured_at: DateTime.utc_now() |> DateTime.truncate(:second),
+      status_5h: "allowed",
+      utilization_5h: 0.92
+    })
+  end
+
   defp create_event!(attrs) do
     base = %{
       task_id: nil,
@@ -501,6 +515,50 @@ defmodule WardmastWeb.SessionIndexLiveTest do
 
       assert html =~ "Could not launch"
       assert has_element?(view, "#launch-session")
+    end
+
+    # bd-cq6kua (HC T10): the quota-aware launch gate, from the launch button.
+    test "near the account's quota limit the launch goes ahead under warn, and says so",
+         %{conn: conn} do
+      near_quota_limit!()
+      {:ok, view, _html} = live_sessions!(conn)
+
+      view |> form("#launch-session-form") |> render_submit()
+
+      assert [session] = Sessions.list()
+      assert session.launch_warning =~ "near its quota limit"
+      assert_push_event(view, "session-dock:open", %{id: opened})
+      assert opened == session.id
+
+      assert has_element?(
+               view,
+               "#toast-error",
+               "Launched, but the Claude account is near its quota limit"
+             )
+    end
+
+    test "under the refuse policy a launch near the limit is refused with the reason",
+         %{conn: conn} do
+      put_env(:sessions_launch_gate, policy: :refuse)
+      near_quota_limit!()
+      {:ok, view, _html} = live_sessions!(conn)
+
+      view |> form("#launch-session-form") |> render_submit()
+
+      assert Sessions.list() == []
+      assert has_element?(view, "#toast-error", "Could not launch a session")
+      assert has_element?(view, "#toast-error", "near its quota limit")
+      assert has_element?(view, "#toast-error", ":sessions_launch_gate")
+    end
+
+    test "with no quota pressure the launch carries no warning", %{conn: conn} do
+      {:ok, view, _html} = live_sessions!(conn)
+
+      view |> form("#launch-session-form") |> render_submit()
+
+      assert [session] = Sessions.list()
+      assert session.launch_warning == nil
+      refute has_element?(view, "#toast-error")
     end
   end
 
@@ -1401,6 +1459,26 @@ defmodule WardmastWeb.SessionIndexLiveTest do
       assert has_element?(view, "#session-#{child.id}-resume-note[data-resume-mode=cold]")
       assert html =~ "Relaunched cold"
       assert html =~ sid
+    end
+
+    # bd-cq6kua (HC T10): a relaunch is a launch, so the quota gate sees it too.
+    test "a relaunch near the account's quota limit carries the launch warning", %{conn: conn} do
+      {ended, _sid} = ended_session!(true)
+      near_quota_limit!()
+
+      {:ok, view, _html} = live_sessions!(conn)
+      view |> element("#relaunch-session-#{ended.id}") |> render_click()
+      _ = render_async(view, WardmastWeb.Test.Timing.scale(2_000))
+
+      child = child_of!(ended.id)
+      assert child.launch_warning =~ "near its quota limit"
+      assert has_element?(view, "#toast-error", "Relaunched.")
+
+      assert has_element?(
+               view,
+               "#toast-error",
+               "Note: the Claude account is near its quota limit"
+             )
     end
   end
 end
