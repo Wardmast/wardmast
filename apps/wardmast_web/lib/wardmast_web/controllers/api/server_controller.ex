@@ -219,6 +219,7 @@ defmodule WardmastWeb.Api.ServerController do
     json(conn, %{
       checked: checked,
       accounts: Wardmast.Accounts.CredentialHealth.report(:claude),
+      endpoints: Wardmast.Accounts.Endpoint.doctor_report(),
       missing:
         Enum.map(missing, fn m ->
           %{

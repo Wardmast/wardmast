@@ -286,6 +286,9 @@ defmodule WardmastWeb.Api.AccountController do
   defp friendly({:error, {:invalid_quota_config, message}}),
     do: {:error, {:invalid, message}}
 
+  defp friendly({:error, {:invalid_endpoint_config, message}}),
+    do: {:error, {:invalid, message}}
+
   defp friendly({:error, {:invalid_account, message}}),
     do: {:error, {:invalid, message}}
 

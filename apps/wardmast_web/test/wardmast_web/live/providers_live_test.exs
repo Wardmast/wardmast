@@ -666,4 +666,37 @@ defmodule WardmastWeb.ProvidersLiveTest do
       assert render(view) =~ "Providers"
     end
   end
+
+  describe "Claude endpoint edit form" do
+    test "edits and validates endpoint_config on a Claude account", %{conn: conn} do
+      account = account!(:claude, "ep-ui")
+      {:ok, view, _html} = live_providers(conn)
+
+      view |> element("#account-#{account.id}-edit-button") |> render_click()
+
+      assert has_element?(view, "#edit-#{account.id}-endpoint_kind")
+
+      view
+      |> form("#edit-form-#{account.id}", %{
+        "edit" => %{
+          "endpoint_kind" => "bedrock",
+          "endpoint_region" => "us-gov-west-1",
+          "endpoint_model_map" => "sonnet=us-gov.anthropic.claude-sonnet-4-6-v1:0",
+          "endpoint_credential_ref" => "env:GOV_BEDROCK_TOKEN"
+        }
+      })
+      |> render_submit()
+
+      render_async(view, @async_timeout)
+
+      {:ok, reloaded} = Accounts.get_account(account.id)
+      assert reloaded.endpoint_config["kind"] == "bedrock"
+      assert reloaded.endpoint_config["region"] == "us-gov-west-1"
+      assert reloaded.endpoint_config["credential_ref"] == "env:GOV_BEDROCK_TOKEN"
+
+      assert reloaded.endpoint_config["model_map"] == %{
+               "sonnet" => "us-gov.anthropic.claude-sonnet-4-6-v1:0"
+             }
+    end
+  end
 end

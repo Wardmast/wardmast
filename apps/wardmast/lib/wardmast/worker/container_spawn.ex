@@ -150,6 +150,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
   """
 
   alias Wardmast.Accounts.Credentials
+  alias Wardmast.Accounts.Endpoint
   alias Wardmast.Agents.Claude.ConfigDir
   alias Wardmast.Agents.Codex.AuthSync
   alias Wardmast.Agents.Codex.ConfigDir, as: CodexConfigDir
@@ -244,6 +245,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
           required(:prompt_paths) => [String.t()],
           required(:network) => keyword(),
           required(:env) => [{String.t(), String.t()}],
+          optional(:credential_env_vars) => [String.t()],
           optional(:codex_auth) => {Path.t(), Path.t()} | nil,
           optional(:temp_dir) => Path.t() | nil,
           optional(:pod) => String.t() | nil,
@@ -379,10 +381,12 @@ defmodule Wardmast.Worker.ContainerSpawn do
          network: network,
          env:
            Wardmast.Forge.Trust.worker_env() ++
+             endpoint_env(provider, opts) ++
              container_env(spec, Keyword.get(opts, :git_material)) ++
              GitCredential.container_env(Keyword.get(opts, :git_material)) ++
              if(services, do: services.env, else: []) ++
              research_env(research_dir) ++ agy_env(agy_key),
+         credential_env_vars: endpoint_credential_vars(provider, opts),
          git_secrets: git_secrets,
          pod: services && services.pod,
          deps_cache: deps_cache,
@@ -867,7 +871,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
       arb_token: Keyword.get(opts, :arb_token),
       safe_defaults_exclude: policy.permissions.safe_defaults_exclude,
       worktree: worktree,
-      infra: Map.fetch!(@egress_infra, provider),
+      infra: egress_infra(provider, opts),
       tunnels: SecurityPolicy.egress_tunnels(policy) ++ projection.tunnels,
       grants: Withholding.grants(Keyword.get(opts, :task_id), projection)
     ]
@@ -904,6 +908,21 @@ defmodule Wardmast.Worker.ContainerSpawn do
   # that variable alone.
   defp container_env(spec, material),
     do: Jail.network_env(spec) ++ Jail.ssh_command(ssh_base(material), spec) ++ arb_host()
+
+  defp egress_infra("claude", opts), do: Endpoint.egress_infra(opts)
+  defp egress_infra(provider, _opts), do: Map.fetch!(@egress_infra, provider)
+
+  defp endpoint_env("claude", opts), do: Endpoint.spawn_env(opts)
+  defp endpoint_env(_provider, _opts), do: []
+
+  defp endpoint_credential_vars("claude", opts) do
+    case Endpoint.credential_env_var(opts) do
+      var when is_binary(var) and var != "" -> [var]
+      _ -> []
+    end
+  end
+
+  defp endpoint_credential_vars(_provider, _opts), do: []
 
   defp ssh_base(%GitCredential.Material{kind: :deploy_key}),
     do: GitCredential.ssh_command(GitCredential.podman_key_path())
@@ -1199,7 +1218,10 @@ defmodule Wardmast.Worker.ContainerSpawn do
          tmp_dir: tmp_dir,
          prompt_paths: prompt_paths(Keyword.get(opts, :argv)),
          network: network,
-         env: container_env(spec, nil) ++ git.env ++ services.env ++ agy_remote_env(agy_key),
+         env:
+           endpoint_env(provider, opts) ++
+             container_env(spec, nil) ++ git.env ++ services.env ++ agy_remote_env(agy_key),
+         credential_env_vars: endpoint_credential_vars(provider, opts),
          services: services.presets,
          limits: remote_limits(node),
          task_id: Keyword.get(opts, :task_id)
@@ -1875,7 +1897,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
         port_args
         |> remote_env_pairs(request)
         |> withhold(Map.get(request, :withheld, []), request.task_id)
-        |> split_env()
+        |> split_env(Map.get(request, :credential_env_vars, []))
 
       worktree_files = Map.get(request, :worktree_files, %{})
       worktree_secrets = Map.get(request, :worktree_secrets, %{})
@@ -2015,16 +2037,27 @@ defmodule Wardmast.Worker.ContainerSpawn do
   # every provider account's credential (`WorkerEnv.secret_values/1`), the
   # credentials this spawn carries, and the run's MCP token. A list that cannot be
   # read means no seed, never an unredacted one.
-  @credential_env ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY OPENAI_API_KEY ARB_TOKEN)
+  @credential_env ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN AWS_BEARER_TOKEN_BEDROCK OPENAI_API_KEY ARB_TOKEN)
 
   defp transcript_secrets(request, port_args) do
+    cred_names =
+      Enum.uniq(
+        @credential_env ++
+          Map.get(request, :credential_env_vars, []) ++
+          Endpoint.configured_credential_env_vars()
+      )
+
     spawn_env =
-      for {name, value} <- Map.get(port_args, :env, []),
-          name in @credential_env,
-          is_binary(value),
+      for {name, value} <- Map.get(port_args, :env, []) ++ Map.get(request, :env, []),
+          name in cred_names,
+          is_binary(value) and value != "",
           do: value
 
-    own_env = for name <- @credential_env, value = System.get_env(name), do: value
+    own_env =
+      for name <- cred_names,
+          value = System.get_env(name),
+          is_binary(value) and value != "",
+          do: value
 
     {:ok,
      WorkerEnv.secret_values(request.task_id) ++
@@ -2280,7 +2313,11 @@ defmodule Wardmast.Worker.ContainerSpawn do
   end
 
   defp opts(request, port_args, offline?) do
-    {inherit, literal} = split_env(env_pairs(port_args, request, offline?))
+    {inherit, literal} =
+      split_env(
+        env_pairs(port_args, request, offline?),
+        Map.get(request, :credential_env_vars, [])
+      )
 
     base = [
       worktree: request.mounts[:worktree],
@@ -2337,9 +2374,17 @@ defmodule Wardmast.Worker.ContainerSpawn do
   end
 
   defp inherit_pairs(port_args, request, offline?),
-    do: port_args |> env_pairs(request, offline?) |> split_env() |> elem(0)
+    do:
+      port_args
+      |> env_pairs(request, offline?)
+      |> split_env(Map.get(request, :credential_env_vars, []))
+      |> elem(0)
 
-  defp split_env(pairs), do: Enum.split_with(pairs, fn {name, _} -> not client_name?(name) end)
+  defp split_env(pairs, cred_vars) do
+    Enum.split_with(pairs, fn {name, _} ->
+      name in cred_vars or not client_name?(name)
+    end)
+  end
 
   defp client_name?(name),
     do: name in @client_names or Enum.any?(@client_prefixes, &String.starts_with?(name, &1))
