@@ -237,6 +237,14 @@ defmodule Wardmast.Trackers.GitHub.Config do
     end
   end
 
+  @doc "The web root of the active forge (see `Wardmast.Forge.Trust.web_base/1`)."
+  @spec active_web_base() :: String.t()
+  def active_web_base do
+    Wardmast.Forge.Trust.web_base(%{
+      base_url: stringy(Map.get(active_raw(), "base_url")) || @default_base_url
+    })
+  end
+
   # ---- Internals ----------------------------------------------------------
 
   defp active_raw do

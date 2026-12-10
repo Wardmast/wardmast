@@ -1004,6 +1004,152 @@ defmodule WardmastWeb.SessionIndexLiveTest do
     end
   end
 
+  describe "the first-run readiness panel (bd-c18nyt)" do
+    alias Wardmast.Tasks.Workspace
+
+    # Everything the host can offer, unless a test says otherwise. `:readiness_opts`
+    # is `Wardmast.Sessions.Readiness`'s app-env seam: the LiveView's own
+    # process cannot see a test-process stub.
+    defp readiness_env(extra \\ []) do
+      put_env(
+        :readiness_opts,
+        Keyword.merge(
+          [os: {:unix, :linux}, service_installed?: fn -> true end, linger: fn -> :enabled end],
+          extra
+        )
+      )
+    end
+
+    defp workspace!, do: Ash.create!(Workspace, %{name: "ready-ws", prefix: "rdy"})
+
+    @items [:tmux, :provider_cli, :account, :workspace, :boot_start]
+
+    test "all-pass: every item reads pass, no fix text, and the panel says ready", %{conn: conn} do
+      workspace!()
+      readiness_env()
+
+      {:ok, view, _html} = live_sessions!(conn)
+
+      assert has_element?(view, ~s(#sessions-readiness[data-ready="true"]))
+
+      for id <- @items do
+        assert has_element?(view, ~s(#sessions-readiness-item-#{id}[data-status="pass"])),
+               "#{id} should pass"
+
+        refute has_element?(view, "#sessions-readiness-fix-#{id}")
+      end
+
+      refute has_element?(view, "#sessions-readiness-hidden")
+    end
+
+    test "tmux missing: the item fails and shows the install fix", %{conn: conn} do
+      workspace!()
+      readiness_env(find_executable: fn name -> if name != "tmux", do: name end)
+
+      {:ok, view, _html} = live_sessions!(conn)
+
+      assert has_element?(view, ~s(#sessions-readiness[data-ready="false"]))
+      assert has_element?(view, ~s(#sessions-readiness-item-tmux[data-status="fail"]))
+      assert has_element?(view, "#sessions-readiness-fix-tmux", "Install tmux")
+      assert has_element?(view, ~s(#sessions-readiness-item-account[data-status="pass"]))
+    end
+
+    test "no provider CLI: the item fails with the PATH fix, and every provider is explained",
+         %{conn: conn} do
+      workspace!()
+      readiness_env(find_executable: fn name -> if name == "tmux", do: name end)
+
+      {:ok, view, _html} = live_sessions!(conn)
+
+      assert has_element?(view, ~s(#sessions-readiness-item-provider_cli[data-status="fail"]))
+      assert has_element?(view, "#sessions-readiness-fix-provider_cli", "PATH")
+      assert has_element?(view, "#sessions-readiness-hidden-claude_code", "`claude`")
+      assert has_element?(view, "#sessions-readiness-hidden-agy", "`agy`")
+    end
+
+    test "no account: the item fails with a pointer to /providers", %{conn: conn} do
+      workspace!()
+      readiness_env()
+      delete_account!("claude:default")
+      delete_account!("antigravity:default")
+
+      {:ok, view, _html} = live_sessions!(conn)
+
+      assert has_element?(view, ~s(#sessions-readiness-item-account[data-status="fail"]))
+      assert has_element?(view, "#sessions-readiness-fix-account", "/providers")
+    end
+
+    test "no workspace: the item fails with a pointer to the first-run wizard", %{conn: conn} do
+      readiness_env()
+
+      {:ok, view, _html} = live_sessions!(conn)
+
+      assert has_element?(view, ~s(#sessions-readiness-item-workspace[data-status="fail"]))
+      assert has_element?(view, "#sessions-readiness-fix-workspace", "/welcome")
+    end
+
+    test "login-independent start off: a warning, not a blocker, with the linger fix",
+         %{conn: conn} do
+      workspace!()
+      readiness_env(linger: fn -> :disabled end)
+
+      {:ok, view, _html} = live_sessions!(conn)
+
+      assert has_element?(view, ~s(#sessions-readiness-item-boot_start[data-status="warn"]))
+      assert has_element?(view, "#sessions-readiness-fix-boot_start", "enable-linger")
+      assert has_element?(view, ~s(#sessions-readiness[data-ready="true"]))
+    end
+
+    test "a provider hidden from the launch form is explained, not silently omitted",
+         %{conn: conn} do
+      workspace!()
+      readiness_env()
+      delete_account!("antigravity:default")
+
+      {:ok, view, _html} = live_sessions!(conn)
+
+      refute has_element?(view, ~s(#launch-session-provider option[value="agy"]))
+      assert has_element?(view, "#sessions-readiness-hidden-agy", "no connected account")
+      assert has_element?(view, "#sessions-readiness-hidden-agy", "/providers")
+      refute has_element?(view, "#sessions-readiness-hidden-claude_code")
+    end
+
+    test "re-check re-reads the host", %{conn: conn} do
+      readiness_env()
+
+      {:ok, view, _html} = live_sessions!(conn)
+      assert has_element?(view, ~s(#sessions-readiness-item-workspace[data-status="fail"]))
+
+      workspace!()
+      view |> element("#sessions-readiness-recheck") |> render_click()
+      render_async(view)
+
+      assert has_element?(view, ~s(#sessions-readiness-item-workspace[data-status="pass"]))
+    end
+
+    test "with sessions listed the panel stays out of the way while nothing blocks",
+         %{conn: conn} do
+      workspace!()
+      readiness_env()
+      launch!()
+
+      {:ok, view, _html} = live_sessions!(conn)
+
+      refute has_element?(view, "#sessions-empty")
+      refute has_element?(view, "#sessions-readiness")
+    end
+
+    test "with sessions listed a blocking failure still shows the panel", %{conn: conn} do
+      readiness_env()
+      launch!()
+
+      {:ok, view, _html} = live_sessions!(conn)
+
+      assert has_element?(view, "#sessions-list")
+      assert has_element?(view, ~s(#sessions-readiness-item-workspace[data-status="fail"]))
+    end
+  end
+
   describe "which providers the launch form offers (bd-8qoxst)" do
     # A provider whose accounts are all soft-deleted is not offered.
     defp delete_account!(ref), do: {:ok, _} = Accounts.delete_account(ref)

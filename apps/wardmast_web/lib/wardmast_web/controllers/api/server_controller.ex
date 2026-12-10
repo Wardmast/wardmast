@@ -219,6 +219,7 @@ defmodule WardmastWeb.Api.ServerController do
     json(conn, %{
       checked: checked,
       accounts: Wardmast.Accounts.CredentialHealth.report(:claude),
+      endpoints: Wardmast.Accounts.Endpoint.doctor_report(),
       missing:
         Enum.map(missing, fn m ->
           %{
@@ -254,6 +255,9 @@ defmodule WardmastWeb.Api.ServerController do
   def worker_memory(conn, _params), do: json(conn, MemoryDiagnosis.run())
 
   def worker_trust(conn, _params), do: json(conn, Wardmast.Doctor.WorkerTrust.report())
+
+  # BND-11: is each configured self-hosted forge reachable with the forge CA bundle?
+  def forge_reach(conn, _params), do: json(conn, Wardmast.Doctor.ForgeReach.report())
 
   def tmux(conn, _params), do: json(conn, LoginRunner.tmux_diagnosis())
 

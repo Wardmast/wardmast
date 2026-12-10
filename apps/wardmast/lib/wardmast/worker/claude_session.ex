@@ -91,6 +91,7 @@ defmodule Wardmast.Worker.ClaudeSession do
   overrides this.
   """
 
+  alias Wardmast.Accounts.Endpoint
   alias Wardmast.Agents.Claude.ConfigDir
   alias Wardmast.Agents.Claude.Security
   alias Wardmast.Agents.Gemini.RereadDetector
@@ -296,7 +297,7 @@ defmodule Wardmast.Worker.ClaudeSession do
       # this, a worker that runs `env` or whose error output quotes its
       # environment would emit the long-TTL token verbatim into
       # worker_runs.output_lines / the dashboard stream / OutputLog.
-      redact_values = redact_values ++ credential_env_values(opts) ++ git.redact
+      redact_values = redact_values ++ credential_env_values(opts, task_id) ++ git.redact
 
       session_config =
         build_session_config(task_id, Keyword.get(opts, :topic),
@@ -457,6 +458,8 @@ defmodule Wardmast.Worker.ClaudeSession do
                [
                  :arb_token,
                  :workspace,
+                 :account,
+                 :account_id,
                  :repo,
                  :image,
                  :podman,
@@ -537,6 +540,8 @@ defmodule Wardmast.Worker.ClaudeSession do
                  [
                    :arb_token,
                    :workspace,
+                   :account,
+                   :account_id,
                    :repo,
                    :base_branch,
                    :image,
@@ -2754,14 +2759,27 @@ defmodule Wardmast.Worker.ClaudeSession do
   # redaction list separately. Only known credential var names are scrubbed
   # here; non-secret pairs (`CLAUDE_CONFIG_DIR`, `ANTHROPIC_BASE_URL`) are
   # left alone.
-  @credential_env_keys ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY OPENAI_API_KEY)
+  @credential_env_keys ~w(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN AWS_BEARER_TOKEN_BEDROCK OPENAI_API_KEY)
 
-  defp credential_env_values(opts) do
+  defp credential_env_values(opts, task_id) do
+    target =
+      if Endpoint.resolve_account(opts) != nil do
+        opts
+      else
+        Wardmast.Worker.WorkerEnv.workspace_for(task_id)
+      end
+
+    cred_keys =
+      (@credential_env_keys ++
+         List.wrap(Endpoint.credential_env_var(target)) ++
+         Endpoint.configured_credential_env_vars())
+      |> Enum.uniq()
+
     from_opts =
       case Keyword.fetch(opts, :env) do
         {:ok, list} when is_list(list) ->
           for {key, value} <- list,
-              key in @credential_env_keys,
+              key in cred_keys,
               is_binary(value) and value != "",
               do: value
 
@@ -2770,12 +2788,14 @@ defmodule Wardmast.Worker.ClaudeSession do
       end
 
     from_os =
-      for key <- @credential_env_keys,
+      for key <- cred_keys,
           value = System.get_env(key),
-          value != "",
+          is_binary(value) and value != "",
           do: value
 
-    Enum.uniq(from_opts ++ from_os)
+    from_endpoint = Endpoint.resolved_credential_values(target)
+
+    Enum.uniq(from_opts ++ from_os ++ from_endpoint)
   end
 
   # When the caller passes an explicit `:env` (the workspace-aware Dispatch /
