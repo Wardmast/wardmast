@@ -67,3 +67,7 @@ When `Wardmast.Fips.enabled?/0` is true:
 | `WardmastCli.Cmd.ReleaseDeploy.AppUpdate` | SHA-256 digest + Ed25519 signature verification | **Approved** (OpenSSL 3.5+ FIPS Ed25519 / SHA-256). |
 | `Wardmast.Worker.GitCredential` (GitHub App JWT) | RS256 (`:public_key.sign(..., :sha256, key)`) | **Approved**. |
 | Non-security hashes / fingerprints / IDs | `:crypto.hash(:sha256, ...)` and `:crypto.strong_rand_bytes/1` | **Approved / Non-security** — All direct `:crypto.hash/2` calls in `apps/` use `:sha256`. `Bandit.WebSocket.Handshake` uses SHA-1 solely for RFC 6455 `Sec-WebSocket-Accept` protocol framing (permitted by OpenSSL 3 FIPS). |
+
+## Database encryption at rest (SQLCipher)
+
+`docs/database-encryption.md` covers full-database encryption (BND-8): SQLCipher's cipher suite (AES-256-CBC, HMAC-SHA512, PBKDF2-HMAC-SHA512) is OpenSSL-provided and approved, so it can run on this build's FIPS provider when its libcrypto is the same OpenSSL 3.5.x line; that has **not** been exercised under the FIPS provider yet (see the "FIPS (BND-7) compatibility" section there). `GET /api/server/db_encryption` reports `fips_mode` beside the cipher.
