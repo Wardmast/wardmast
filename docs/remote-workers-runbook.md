@@ -385,6 +385,30 @@ locally, a private clone resumes as one. A repo can pin `podman` over a workspac
 but cannot set `bwrap` back. Each run's `routing_decision.placement.sandbox_backend` says
 which it got and why (`arb worker show <task>`).
 
+### Per-model-family backend overrides
+
+**agy on the subscription keyring = bwrap override.** To keep `claude`/`codex` on
+`podman` while routing `agy` (`google`) through `bwrap` on the primary's keyring login
+without a Vertex service-account key:
+
+```sh
+arb config set agent.security.sandbox.families.google.local_backend bwrap
+arb config set agent.security.sandbox.families.google.review_backend bwrap
+```
+
+Accepted family keys are `anthropic`, `openai`, `google`, `xai`, `local` (or provider
+aliases `claude`, `codex`, `gemini`, `agy`, `antigravity`, `grok`, `ollama`). With that
+override in place:
+
+* `agy` author runs, fix/conflict passes, reviewers and revise passes are eligible (no
+  `sandbox_backend` drop) and stay local under `bwrap` even when `worker.placement` is
+  `remote_only`, instead of holding for a podman-capable node.
+* Un-overridden families (`anthropic`, `openai`) keep their generic `podman`/`auto` + repo
+  pin most-restrictive-wins resolution.
+* `arb server doctor` (`sandbox_family_overrides`) and the run's `placement_note`
+  (`family_override: google -> bwrap (overrides podman)`) show whenever a family override
+  decided the backend.
+
 ## 4. Drain, revoke, upgrade, remove
 
 | Goal | Command | Effect |

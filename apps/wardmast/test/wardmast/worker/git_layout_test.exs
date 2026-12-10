@@ -118,5 +118,28 @@ defmodule Wardmast.Worker.GitLayoutTest do
       assert GitLayout.concretize(policy, clone).sandbox.backend == :podman
       assert GitLayout.concretize(policy, nil).sandbox.backend == :bwrap
     end
+
+    test "family overrides select per-family layouts for implementer, review, and checkout passes" do
+      vstim =
+        ws(%{
+          "sandbox" => %{
+            "backend" => "auto",
+            "local_backend" => "podman",
+            "review_backend" => "podman",
+            "families" => %{
+              "google" => %{"local_backend" => "bwrap", "review_backend" => "bwrap"}
+            }
+          }
+        })
+
+      assert GitLayout.for_workspace(vstim, nil, %{}, :gemini) == :linked_worktree
+      assert GitLayout.for_workspace(vstim, nil, %{}, :claude) == :private_clone
+
+      assert GitLayout.for_review_workspace(vstim, nil, :gemini) == :linked_worktree
+      assert GitLayout.for_review_workspace(vstim, nil, :claude) == :private_clone
+
+      assert GitLayout.for_checkout(vstim, nil, nil, provider: :gemini) == :linked_worktree
+      assert GitLayout.for_checkout(vstim, nil, nil, provider: :claude) == :private_clone
+    end
   end
 end

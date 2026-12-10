@@ -276,6 +276,7 @@ defmodule Wardmast.Agents.SecurityPolicy do
   inherited value rather than raising.
   """
 
+  alias Wardmast.Agents.ModelFamily
   alias Wardmast.Tasks.RepoConfig
   alias Wardmast.Worker.Egress.Policy, as: EgressPolicy
 
@@ -287,6 +288,12 @@ defmodule Wardmast.Agents.SecurityPolicy do
   @type egress :: :open | :allowlist | :none
   @type sandbox_backend :: :bwrap | :podman
   @type configured_backend :: sandbox_backend() | :auto
+  @type family :: ModelFamily.family()
+  @type family_override :: %{
+          optional(:backend) => configured_backend(),
+          optional(:review_backend) => sandbox_backend(),
+          optional(:local_backend) => sandbox_backend()
+        }
   @type egress_class :: :infra | :toolchain | :extras | :grants
 
   @type t :: %__MODULE__{
@@ -307,7 +314,8 @@ defmodule Wardmast.Agents.SecurityPolicy do
             allow_hosts: [String.t()],
             backend: configured_backend(),
             review_backend: sandbox_backend(),
-            local_backend: sandbox_backend()
+            local_backend: sandbox_backend(),
+            families: %{optional(family()) => family_override()}
           }
         }
 
@@ -323,6 +331,21 @@ defmodule Wardmast.Agents.SecurityPolicy do
   # `review_backend` and `local_backend` name a concrete sandbox: there is no placement
   # step to resolve an `:auto` for them.
   @valid_concrete_backends [:bwrap, :podman]
+  @valid_families [:anthropic, :openai, :google, :xai, :local]
+  @family_aliases %{
+    "anthropic" => :anthropic,
+    "claude" => :anthropic,
+    "openai" => :openai,
+    "codex" => :openai,
+    "google" => :google,
+    "gemini" => :google,
+    "agy" => :google,
+    "antigravity" => :google,
+    "xai" => :xai,
+    "grok" => :xai,
+    "local" => :local,
+    "ollama" => :local
+  }
   # Design §4.4: which host classes each level can reach.
   @egress_classes %{
     open: [:infra, :toolchain, :extras, :grants],
@@ -425,6 +448,36 @@ defmodule Wardmast.Agents.SecurityPolicy do
   @spec valid_local_backends() :: [sandbox_backend()]
   def valid_local_backends, do: @valid_concrete_backends
 
+  @doc "Canonical model family atoms accepted by `sandbox.families`."
+  @spec valid_families() :: [family()]
+  def valid_families, do: @valid_families
+
+  @doc "Every key (canonical family name or provider alias) accepted under `sandbox.families`."
+  @spec valid_family_keys() :: [String.t()]
+  def valid_family_keys, do: @family_aliases |> Map.keys() |> Enum.sort()
+
+  @doc """
+  Normalize a canonical model family name or provider alias (`claude`, `codex`,
+  `gemini`, `agy`, `antigravity`, `grok`, `ollama`) to its canonical `t:family/0`
+  atom, or `nil` when unknown.
+  """
+  @spec normalize_family(atom() | String.t() | nil) :: family() | nil
+  def normalize_family(nil), do: nil
+  def normalize_family(f) when is_atom(f), do: Map.get(@family_aliases, Atom.to_string(f))
+  def normalize_family(f) when is_binary(f), do: Map.get(@family_aliases, f)
+  def normalize_family(_), do: nil
+
+  @doc """
+  The canonical model family for a `(provider, model)` subject, using
+  `Wardmast.Agents.ModelFamily.classify/2` with provider-alias fallback.
+  """
+  @spec family_for_subject(atom() | String.t() | nil, String.t() | nil) :: family() | nil
+  def family_for_subject(nil, _model), do: nil
+
+  def family_for_subject(provider, model) do
+    ModelFamily.classify(provider, model).family || normalize_family(provider)
+  end
+
   @doc "Valid `sandbox.egress` atoms, loosest first."
   @spec valid_egress_levels() :: [egress()]
   def valid_egress_levels, do: @valid_egress
@@ -474,7 +527,8 @@ defmodule Wardmast.Agents.SecurityPolicy do
         allow_hosts: [],
         backend: :bwrap,
         review_backend: :bwrap,
-        local_backend: :bwrap
+        local_backend: :bwrap,
+        families: %{}
       }
     }
   end
@@ -773,7 +827,13 @@ defmodule Wardmast.Agents.SecurityPolicy do
   end
 
   defp merge_sandbox(base, raw) do
-    %{
+    raw_generic = %{
+      backend: parse_backend(get(raw, :backend), @valid_sandbox_backends),
+      review_backend: parse_backend(get(raw, :review_backend), @valid_concrete_backends),
+      local_backend: parse_backend(get(raw, :local_backend), @valid_concrete_backends)
+    }
+
+    merged = %{
       enabled: parse_bool(get(raw, :enabled), base.enabled),
       filesystem: parse_filesystem(get(raw, :filesystem), base.filesystem),
       network: parse_bool(get(raw, :network), base.network),
@@ -796,22 +856,109 @@ defmodule Wardmast.Agents.SecurityPolicy do
       backend:
         merge_backend(
           Map.get(base, :backend, :bwrap),
-          get(raw, :backend),
+          raw_generic.backend,
           @valid_sandbox_backends
         ),
       review_backend:
         merge_backend(
           Map.get(base, :review_backend, :bwrap),
-          get(raw, :review_backend),
+          raw_generic.review_backend,
           @valid_concrete_backends
         ),
       local_backend:
         merge_backend(
           Map.get(base, :local_backend, :bwrap),
-          get(raw, :local_backend),
+          raw_generic.local_backend,
           @valid_concrete_backends
+        ),
+      families:
+        merge_families(
+          Map.get(base, :families, %{}),
+          parse_families(sub_map(raw, :families)),
+          raw_generic
         )
     }
+
+    case Map.get(base, :inherited_sandbox) do
+      %{} = inherited -> Map.put(merged, :inherited_sandbox, inherited)
+      _ -> merged
+    end
+  end
+
+  defp merge_families(base_families, layer_families, _raw_generic)
+       when map_size(base_families) == 0 and map_size(layer_families) == 0,
+       do: %{}
+
+  defp merge_families(base_families, layer_families, raw_generic) do
+    (Map.keys(base_families) ++ Map.keys(layer_families))
+    |> Enum.uniq()
+    |> Enum.reduce(%{}, fn family, acc ->
+      base_f = Map.get(base_families, family, %{})
+      layer_f = Map.get(layer_families, family, %{})
+      merged = merge_family_override(base_f, layer_f, raw_generic)
+      if map_size(merged) == 0, do: acc, else: Map.put(acc, family, merged)
+    end)
+  end
+
+  defp merge_family_override(base_f, layer_f, raw_generic) do
+    for key <- [:backend, :review_backend, :local_backend],
+        val =
+          merge_family_key(
+            Map.get(base_f, key),
+            Map.get(layer_f, key),
+            Map.get(raw_generic, key),
+            key
+          ),
+        not is_nil(val),
+        into: %{},
+        do: {key, val}
+  end
+
+  # An explicit family override in this layer replaces the generic backend for that family
+  # (allowing `bwrap` over `podman` / `auto`), while still merging most-restrictive-wins
+  # against an earlier layer's explicit override for the same family. When this layer sets a
+  # generic backend (e.g. a repo pin) without re-overriding the family, it tightens any
+  # inherited family override by most-restrictive-wins too.
+  defp merge_family_key(base_val, layer_val, _generic_val, key) when not is_nil(layer_val) do
+    if is_nil(base_val),
+      do: layer_val,
+      else: merge_backend(base_val, layer_val, valid_for_backend_key(key))
+  end
+
+  defp merge_family_key(base_val, nil, generic_val, key)
+       when not is_nil(base_val) and not is_nil(generic_val) do
+    merge_backend(base_val, generic_val, valid_for_backend_key(key))
+  end
+
+  defp merge_family_key(nil, nil, _generic_val, _key), do: nil
+
+  defp merge_family_key(base_val, nil, nil, _key), do: base_val
+
+  defp valid_for_backend_key(:backend), do: @valid_sandbox_backends
+  defp valid_for_backend_key(:review_backend), do: @valid_concrete_backends
+  defp valid_for_backend_key(:local_backend), do: @valid_concrete_backends
+
+  defp parse_families(raw) when is_map(raw) do
+    Enum.reduce(raw, %{}, fn {key, value}, acc ->
+      with family when not is_nil(family) <- normalize_family(key),
+           true <- is_map(value) do
+        parsed = parse_family_override(value)
+
+        if map_size(parsed) == 0,
+          do: acc,
+          else: Map.update(acc, family, parsed, &merge_family_override(&1, parsed, %{}))
+      else
+        _ -> acc
+      end
+    end)
+  end
+
+  defp parse_family_override(raw) do
+    for key <- [:backend, :review_backend, :local_backend],
+        parsed = parse_backend(get(raw, key), valid_for_backend_key(key)),
+        not is_nil(parsed),
+        into: %{},
+        do: {key, parsed}
   end
 
   # Most restrictive wins: the later of the two in `@valid_sandbox_backends`.
@@ -972,6 +1119,87 @@ defmodule Wardmast.Agents.SecurityPolicy do
     end
   end
 
+  @doc "The resolved `sandbox.families` map of per-family backend overrides."
+  @spec families(t()) :: %{optional(family()) => family_override()}
+  def families(%__MODULE__{sandbox: sandbox}), do: Map.get(sandbox, :families, %{})
+
+  @doc """
+  Apply any explicit `sandbox.families.<family>` override onto `policy` for
+  `family` (canonical family atom or provider alias). Returns `policy` unchanged
+  when `family` is `nil` or has no override.
+  """
+  @spec for_family(t(), atom() | String.t() | nil) :: t()
+  def for_family(%__MODULE__{sandbox: sandbox} = policy, family) do
+    case normalize_family(family) do
+      nil ->
+        policy
+
+      canonical ->
+        case Map.get(families(policy), canonical) do
+          %{} = override when map_size(override) > 0 ->
+            inherited =
+              Map.get(sandbox, :inherited_sandbox) ||
+                Map.take(sandbox, [:backend, :local_backend, :review_backend])
+
+            updated =
+              sandbox
+              |> Map.merge(inherited)
+              |> Map.put(:inherited_sandbox, inherited)
+              |> Map.put(:applied_family, canonical)
+              |> Map.merge(override)
+
+            %{policy | sandbox: updated}
+
+          _ ->
+            policy
+        end
+    end
+  end
+
+  @doc """
+  `for_family/2` for a `(provider, model)` subject, classifying via
+  `Wardmast.Agents.ModelFamily.classify/2`.
+  """
+  @spec for_subject(t(), atom() | String.t() | nil, String.t() | nil) :: t()
+  def for_subject(%__MODULE__{} = policy, provider, model \\ nil) do
+    for_family(policy, family_for_subject(provider, model))
+  end
+
+  @doc """
+  Returns `%{family:, key:, backend:, inherited:}` when `policy` carries an
+  explicit `sandbox.families.<family>.<key>` override, else `nil`. Works on
+  both the un-scoped policy and a policy already scoped by `for_family/2`.
+  """
+  @spec family_override_decision(
+          t(),
+          atom() | String.t() | nil,
+          :backend | :local_backend | :review_backend
+        ) ::
+          %{
+            family: family(),
+            key: :backend | :local_backend | :review_backend,
+            backend: configured_backend(),
+            inherited: configured_backend()
+          }
+          | nil
+  def family_override_decision(%__MODULE__{sandbox: sandbox} = policy, family, key)
+      when key in [:backend, :local_backend, :review_backend] do
+    with canonical when not is_nil(canonical) <- normalize_family(family),
+         %{} = override <- Map.get(families(policy), canonical),
+         {:ok, backend} <- Map.fetch(override, key) do
+      inherited_map = Map.get(sandbox, :inherited_sandbox) || sandbox
+
+      %{
+        family: canonical,
+        key: key,
+        backend: backend,
+        inherited: Map.get(inherited_map, key, :bwrap)
+      }
+    else
+      _ -> nil
+    end
+  end
+
   @doc "The resolved `sandbox.review_backend` of `policy` (`:bwrap` when unset)."
   @spec review_backend(t()) :: sandbox_backend()
   def review_backend(%__MODULE__{sandbox: sandbox}), do: Map.get(sandbox, :review_backend, :bwrap)
@@ -1017,10 +1245,22 @@ defmodule Wardmast.Agents.SecurityPolicy do
   Whether a review spawn under `policy` may run in a container: either backend
   is `:podman`. What decides the checkout layout a reviewer is given
   (`Wardmast.Worker.GitLayout.for_review_policy/1`).
+
+  When `provider` is passed, `sandbox_backend == :podman` only counts when
+  `provider` has a review container wrap point (`claude` or `codex`); any other
+  provider (e.g. `agy` with `review_backend: :bwrap`) only runs in a container
+  when `review_backend` itself is `:podman`.
   """
-  @spec review_container?(t()) :: boolean()
-  def review_container?(%__MODULE__{} = policy),
+  @spec review_container?(t(), atom() | String.t() | nil) :: boolean()
+  def review_container?(policy, provider \\ nil)
+
+  def review_container?(%__MODULE__{} = policy, nil),
     do: :podman in [sandbox_backend(policy), review_backend(policy)]
+
+  def review_container?(%__MODULE__{} = policy, provider) do
+    review_backend(policy) == :podman or
+      (sandbox_backend(policy) == :podman and container_provider?(provider))
+  end
 
   @doc "The resolved `sandbox.egress` of `policy` (`:open` when unset)."
   @spec egress(t()) :: egress()
@@ -1083,7 +1323,8 @@ defmodule Wardmast.Agents.SecurityPolicy do
         "allow_hosts" => Map.get(p.sandbox, :allow_hosts, []),
         "backend" => p |> configured_backend() |> Atom.to_string(),
         "review_backend" => p |> review_backend() |> Atom.to_string(),
-        "local_backend" => p |> local_backend() |> Atom.to_string()
+        "local_backend" => p |> local_backend() |> Atom.to_string(),
+        "families" => summarize_families(families(p))
       }
     }
   end
@@ -1103,6 +1344,7 @@ defmodule Wardmast.Agents.SecurityPolicy do
       egress_part(egress(p)),
       backend_part(configured_backend(p), local_backend(p)),
       review_backend_part(review_backend(p)),
+      families_part(families(p)),
       "#{deny_count} #{if deny_count == 1, do: "deny", else: "denies"}"
     ]
     |> Enum.reject(&is_nil/1)
@@ -1145,6 +1387,30 @@ defmodule Wardmast.Agents.SecurityPolicy do
 
   defp review_backend_part(:bwrap), do: nil
   defp review_backend_part(backend), do: "review-sandbox=#{backend}"
+
+  defp families_part(families) when map_size(families) == 0, do: nil
+
+  defp families_part(families) do
+    desc =
+      families
+      |> Enum.sort_by(fn {fam, _} -> Atom.to_string(fam) end)
+      |> Enum.map_join(", ", fn {fam, map} ->
+        keys =
+          [:backend, :local_backend, :review_backend]
+          |> Enum.filter(&Map.has_key?(map, &1))
+          |> Enum.map_join("/", &"#{&1}=#{map[&1]}")
+
+        "#{fam}(#{keys})"
+      end)
+
+    "families=#{desc}"
+  end
+
+  defp summarize_families(families) do
+    Map.new(families, fn {fam, map} ->
+      {Atom.to_string(fam), Map.new(map, fn {k, v} -> {Atom.to_string(k), Atom.to_string(v)} end)}
+    end)
+  end
 
   defp egress_part(:open), do: nil
   defp egress_part(level), do: "egress=#{level}"

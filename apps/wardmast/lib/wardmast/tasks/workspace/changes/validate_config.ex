@@ -1184,9 +1184,77 @@ defmodule Wardmast.Tasks.Workspace.Changes.ValidateConfig do
     |> validate_sandbox_backend(Map.get(sandbox, "backend"), "backend", label)
     |> validate_sandbox_backend(Map.get(sandbox, "review_backend"), "review_backend", label)
     |> validate_sandbox_backend(Map.get(sandbox, "local_backend"), "local_backend", label)
+    |> validate_sandbox_families(Map.get(sandbox, "families"), label)
   end
 
   defp validate_sandbox_egress(changeset, _block, _label), do: changeset
+
+  defp validate_sandbox_families(changeset, nil, _label), do: changeset
+
+  defp validate_sandbox_families(changeset, families, label) when is_map(families) do
+    valid_keys = Wardmast.Agents.SecurityPolicy.valid_family_keys()
+
+    families
+    |> Enum.sort_by(fn {k, _} -> to_string(k) end)
+    |> Enum.reduce(changeset, fn {family, override}, cs ->
+      cond do
+        Wardmast.Agents.SecurityPolicy.normalize_family(family) == nil ->
+          Changeset.add_error(cs,
+            field: :config,
+            message:
+              "#{label}.sandbox.families.#{family} is not a known model family " <>
+                "(must be one of #{Enum.join(valid_keys, ", ")})"
+          )
+
+        not is_map(override) ->
+          Changeset.add_error(cs,
+            field: :config,
+            message:
+              "#{label}.sandbox.families.#{family} must be a map; got: #{inspect(override)}"
+          )
+
+        true ->
+          fam_label = "#{label}.sandbox.families.#{family}"
+
+          cs
+          |> validate_family_backend(Map.get(override, "backend"), "backend", fam_label)
+          |> validate_family_backend(
+            Map.get(override, "review_backend"),
+            "review_backend",
+            fam_label
+          )
+          |> validate_family_backend(
+            Map.get(override, "local_backend"),
+            "local_backend",
+            fam_label
+          )
+      end
+    end)
+  end
+
+  defp validate_sandbox_families(changeset, other, label) do
+    Changeset.add_error(changeset,
+      field: :config,
+      message: "#{label}.sandbox.families must be a map; got: #{inspect(other)}"
+    )
+  end
+
+  defp validate_family_backend(changeset, nil, _key, _label), do: changeset
+
+  defp validate_family_backend(changeset, backend, key, fam_label) do
+    valid = valid_backends(key)
+
+    if is_binary(backend) and backend in Enum.map(valid, &Atom.to_string/1) do
+      changeset
+    else
+      Changeset.add_error(changeset,
+        field: :config,
+        message:
+          "#{fam_label}.#{key} must be one of #{Enum.map_join(valid, ", ", &Atom.to_string/1)}; " <>
+            "got: #{inspect(backend)}"
+      )
+    end
+  end
 
   defp validate_egress_level(changeset, nil, _label), do: changeset
 

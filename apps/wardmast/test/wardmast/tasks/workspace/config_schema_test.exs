@@ -32,6 +32,14 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchemaTest do
              Enum.map(Wardmast.Agents.SecurityPolicy.valid_filesystems(), &Atom.to_string/1)
   end
 
+  test "sandbox backends and families match Wardmast.Agents.SecurityPolicy" do
+    assert ConfigSchema.sandbox_backends() ==
+             Enum.map(Wardmast.Agents.SecurityPolicy.valid_sandbox_backends(), &Atom.to_string/1)
+
+    assert ConfigSchema.sandbox_families() ==
+             Enum.map(Wardmast.Agents.SecurityPolicy.valid_families(), &Atom.to_string/1)
+  end
+
   test "safe-default categories match Wardmast.Agents.SecurityPolicy.safe_default_categories/0" do
     assert ConfigSchema.safe_default_categories() ==
              Enum.map(Wardmast.Agents.SecurityPolicy.safe_default_categories(), &Atom.to_string/1)
@@ -106,8 +114,20 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchemaTest do
     assert ConfigSchema.suggest_path("sandbox.review_backend") ==
              "agent.security.sandbox.review_backend"
 
+    assert ConfigSchema.suggest_path("sandbox.families.google.local_backend") ==
+             "agent.security.sandbox.families.google.local_backend"
+
     assert ConfigSchema.suggest_path("permissions.mode") == "agent.security.permissions.mode"
     assert ConfigSchema.suggest_path("totally_unknown") == nil
+  end
+
+  test "documents sandbox.families overrides and the agy keyring operator note" do
+    text = ConfigSchema.render()
+    assert text =~ "sandbox.families"
+    assert text =~ "agy on the subscription keyring = bwrap override"
+    assert text =~ "anthropic"
+    assert text =~ "openai"
+    assert text =~ "google"
   end
 
   test "known_top_level_keys/0 covers every top-level key the reference documents" do

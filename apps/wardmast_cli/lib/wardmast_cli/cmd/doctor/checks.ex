@@ -103,6 +103,7 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
        plain(&check_agy_ssh_transport/0)},
       {"egress_jail", :sandboxes, nil, :egress, &check_egress_jail/1},
       {"podman_sandbox", :sandboxes, nil, :podman, &check_podman_sandbox/1},
+      {"sandbox_family_overrides", :sandboxes, nil, :always, &check_sandbox_family_overrides/1},
       {"sandbox_backend_key", :sandboxes, nil, :always, plain(&SandboxKey.check/0)},
       {"private_clone_records", :sandboxes, nil, :always, plain(&check_private_clone_records/0)},
       {"worker_tmp", :sandboxes, nil, :always, plain(&check_worker_tmp/0)},
@@ -2726,6 +2727,46 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
             "#{w["mode"]}; worker.placement_nodes #{allow}; effective nodes: #{set}"
           )
         end
+    end
+  end
+
+  @doc """
+  bd-28qpm9: surfaces active `agent.security.sandbox.families.<family>.*`
+  overrides so operators see when a family override decides the backend instead
+  of the workspace default or repo pin.
+  """
+  @spec check_sandbox_family_overrides(Scope.t()) :: Result.t()
+  def check_sandbox_family_overrides(%Scope{sandbox_family_overrides: rows}) do
+    case List.wrap(rows) do
+      [] ->
+        %Result{
+          name: "sandbox family overrides",
+          status: :na,
+          detail: "no workspace sets sandbox.families overrides",
+          blocks_readiness: false
+        }
+
+      overrides ->
+        entries =
+          Enum.map_join(overrides, "; ", fn row ->
+            pairs =
+              row["overrides"]
+              |> Kernel.||(%{})
+              |> Enum.sort_by(&elem(&1, 0))
+              |> Enum.map_join(", ", fn {k, v} ->
+                inherited = get_in(row, ["inherited", k]) || "bwrap"
+                "#{k}=#{v} (overrides #{inherited})"
+              end)
+
+            "#{row["workspace"]}[#{row["scope"]}].#{row["family"]}: #{pairs}"
+          end)
+
+        %Result{
+          name: "sandbox family overrides",
+          status: :ok,
+          detail: entries,
+          blocks_readiness: false
+        }
     end
   end
 

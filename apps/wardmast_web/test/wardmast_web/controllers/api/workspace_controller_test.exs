@@ -627,4 +627,61 @@ defmodule WardmastWeb.Api.WorkspaceControllerTest do
       assert %{"error" => %{"type" => "not_found"}} = json_response(conn, 404)
     end
   end
+
+  describe "security_posture with sandbox.families" do
+    test "scopes write_confinement and egress_confinement to the workspace adapter's family", %{
+      conn: conn
+    } do
+      {:ok, plain_podman} =
+        Ash.create(Workspace, %{
+          name: "plain-podman-#{System.unique_integer([:positive])}",
+          prefix: "pp",
+          config: %{
+            "agent" => %{
+              "type" => "gemini",
+              "security" => %{
+                "sandbox" => %{"backend" => "podman", "egress" => "allowlist"}
+              }
+            }
+          }
+        })
+
+      {:ok, ws} =
+        Ash.create(Workspace, %{
+          name: "fam-posture-#{System.unique_integer([:positive])}",
+          prefix: "fp",
+          config: %{
+            "agent" => %{
+              "type" => "gemini",
+              "security" => %{
+                "sandbox" => %{
+                  "backend" => "podman",
+                  "egress" => "allowlist",
+                  "families" => %{"google" => %{"backend" => "bwrap"}}
+                }
+              }
+            }
+          }
+        })
+
+      plain_posture =
+        conn
+        |> get(~p"/api/workspaces/#{plain_podman.id}")
+        |> json_response(200)
+        |> Map.fetch!("security_posture")
+
+      posture =
+        conn
+        |> get(~p"/api/workspaces/#{ws.id}")
+        |> json_response(200)
+        |> Map.fetch!("security_posture")
+
+      assert plain_posture["egress_confinement"] == "os_jail"
+      assert posture["sandbox"]["families"]["google"]["backend"] == "bwrap"
+      assert posture["sandbox"]["backend"] == "podman"
+      # Under bwrap (host jail unavailable in test env), gemini reports bwrap
+      # confinement rather than podman container egress confinement.
+      assert posture["egress_confinement"] == "none"
+    end
+  end
 end

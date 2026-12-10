@@ -29,6 +29,7 @@ defmodule WardmastWeb.Api.WorkspaceJSON do
   def data(%Workspace{} = ws) do
     adapter = Agents.for_workspace(ws)
     policy = SecurityPolicy.resolve(ws)
+    subject_policy = SecurityPolicy.for_subject(policy, adapter.provider(), nil)
 
     %{
       id: ws.id,
@@ -74,11 +75,11 @@ defmodule WardmastWeb.Api.WorkspaceJSON do
         |> Map.merge(%{
           "provider" => adapter.provider(),
           "policy_enforced" => security_enforced?(adapter),
-          "write_confinement" => Agents.write_confinement(adapter, policy),
-          "write_jail_warning" => Agents.write_jail_warning(adapter, policy),
+          "write_confinement" => Agents.write_confinement(adapter, subject_policy),
+          "write_jail_warning" => Agents.write_jail_warning(adapter, subject_policy),
           # G11 (bd-anwb0u): can this adapter confine network egress here, and
           # what tier does each attached subject resolve to.
-          "egress_confinement" => Agents.egress_confinement(adapter, policy),
+          "egress_confinement" => Agents.egress_confinement(adapter, subject_policy),
           "guardrails" => Wardmast.Guardrails.Report.posture(ws),
           "repos" => repo_security_postures(ws, adapter)
         }),
@@ -99,7 +100,10 @@ defmodule WardmastWeb.Api.WorkspaceJSON do
     |> case do
       repos when is_map(repos) ->
         Map.new(repos, fn {repo, _override} ->
-          repo_policy = SecurityPolicy.resolve(ws, %{}, repo)
+          repo_policy =
+            ws
+            |> SecurityPolicy.resolve(%{}, repo)
+            |> SecurityPolicy.for_subject(adapter.provider(), nil)
 
           {repo,
            %{

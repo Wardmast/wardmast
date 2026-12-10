@@ -399,4 +399,45 @@ defmodule Wardmast.Worker.ReviewGateCrossFamilyTest do
       refute Ash.get!(Issue, task.id).notes =~ "implementer:"
     end
   end
+
+  describe "sandbox.families per-model-family overrides (bd-28qpm9)" do
+    test "with review_backend podman and families.google.review_backend bwrap, cross-family routes claude impl to agy reviewer",
+         %{repo: repo, stub_dir: stub_dir, log: log} do
+      stub_approve(stub_dir, "agy", log)
+      stub_approve(stub_dir, "claude", log)
+      prepend_path(stub_dir)
+
+      ws =
+        Ash.create!(Workspace, %{
+          name: "xfam-fam-#{System.unique_integer([:positive])}",
+          prefix: "xff",
+          config: %{
+            "review" => %{"required" => true, "rounds" => 1},
+            "review_agent" => %{"type" => ["claude", "gemini"], "cross_family" => true},
+            "agent" => %{
+              "security" => %{
+                "sandbox" => %{
+                  "backend" => "auto",
+                  "review_backend" => "podman",
+                  "families" => %{
+                    "google" => %{"review_backend" => "bwrap"}
+                  }
+                }
+              }
+            }
+          }
+        })
+
+      task = new_task(ws, "anthropic")
+
+      run_gate(task, repo, "feature/xf-fam-agy-bwrap")
+      wait_until(fn -> merge_commit_count(repo) == 1 end, 10_000)
+
+      assert calls(log) == ["agy"]
+      assert [round] = review_rounds(task.id)
+      assert round.reviewer_provider == "gemini"
+      assert round.reviewer_family == "google"
+      assert round.same_family_fallback == false
+    end
+  end
 end

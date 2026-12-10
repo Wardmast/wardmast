@@ -243,7 +243,7 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
          {:ok, node} <- place_pass(task, context, provider, args),
          {:ok, node} <- ensure_node_image(node, task, context, args),
          :ok <- host_fetch(context, host_git?(context, provider)),
-         {:ok, worktree_path} <- create_worktree(context, node),
+         {:ok, worktree_path} <- create_worktree(context, node, provider),
          {:ok, node, seed} <- seed_node(node, worktree_path, context),
          {:ok, worker_pid} <-
            start_worker(task, context, worktree_path, provider, {fallback_reason, decision}, %{
@@ -276,7 +276,12 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
       kind: :conflict_pass,
       provider: provider,
       layout:
-        GitLayout.for_checkout(workspace, context.repo, Worktree.worktree_path(context.branch)),
+        GitLayout.for_checkout(
+          workspace,
+          context.repo,
+          Worktree.worktree_path(context.branch),
+          provider: provider
+        ),
       workspace: workspace,
       workspace_id: task.workspace_id,
       clone_path: Worktree.worktree_path(context.branch),
@@ -637,12 +642,13 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
   #
   # bd-4wy1w1: in the git layout its sandbox needs — a private clone under a
   # container backend (`Wardmast.Worker.GitLayout`).
-  defp create_worktree(%{repo_path: repo_path, branch: branch} = context, node) do
+  defp create_worktree(%{repo_path: repo_path, branch: branch} = context, node, provider) do
     layout =
       GitLayout.for_checkout(
         context.workspace,
         context.repo,
-        Worktree.worktree_path(branch)
+        Worktree.worktree_path(branch),
+        provider: provider
       )
 
     # The home clone of a run placed on a node is thin (no deps seeding): the node's
@@ -864,10 +870,11 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
         prompt = prompt_for(context)
 
         agent_opts = agent_opts(opts, context, worktree_path, mcp_opts)
+        argv_opts = pass_argv_security(agent_opts, context, provider)
 
-        case adapter.default_argv(prompt, agent_opts) do
+        case adapter.default_argv(prompt, argv_opts) do
           {:ok, argv} ->
-            env = safe_spawn_env(adapter, agent_opts)
+            env = safe_spawn_env(adapter, argv_opts)
 
             opts
             |> Keyword.put(:command, argv)
@@ -880,6 +887,19 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
             |> Keyword.put(:prompt, prompt)
             |> Keyword.put(:provider, Atom.to_string(provider))
         end
+    end
+  end
+
+  defp pass_argv_security(agent_opts, context, provider) do
+    if Keyword.has_key?(agent_opts, :security) or is_nil(context.workspace) do
+      agent_opts
+    else
+      policy =
+        context.workspace
+        |> Wardmast.Agents.SecurityPolicy.resolve(%{}, context.repo)
+        |> Wardmast.Agents.SecurityPolicy.for_subject(provider, nil)
+
+      Keyword.put(agent_opts, :security, policy)
     end
   end
 

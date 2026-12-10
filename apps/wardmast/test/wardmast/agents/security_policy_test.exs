@@ -25,7 +25,8 @@ defmodule Wardmast.Agents.SecurityPolicyTest do
                allow_hosts: [],
                backend: :bwrap,
                review_backend: :bwrap,
-               local_backend: :bwrap
+               local_backend: :bwrap,
+               families: %{}
              }
     end
 
@@ -1227,6 +1228,221 @@ defmodule Wardmast.Agents.SecurityPolicyTest do
       {mode, _source} = SecurityPolicy.mode_source(ws, override, "device")
 
       assert resolved.permissions.mode == mode
+    end
+  end
+
+  describe "sandbox.families per-model-family overrides (bd-28qpm9)" do
+    defp family_ws(security, repos \\ nil) do
+      security = if repos, do: Map.put(security, "repos", repos), else: security
+      %Workspace{config: %{"agent" => %{"security" => security}}}
+    end
+
+    test "canonical family names and provider aliases normalize cleanly" do
+      for {key, canonical} <- [
+            {"anthropic", :anthropic},
+            {"claude", :anthropic},
+            {"openai", :openai},
+            {"codex", :openai},
+            {"google", :google},
+            {"gemini", :google},
+            {"agy", :google},
+            {"antigravity", :google}
+          ] do
+        assert SecurityPolicy.normalize_family(key) == canonical
+      end
+
+      assert SecurityPolicy.normalize_family("unknown") == nil
+    end
+
+    test "explicit family override picks bwrap for google while claude and codex stay podman" do
+      ws =
+        family_ws(%{
+          "sandbox" => %{
+            "backend" => "auto",
+            "local_backend" => "podman",
+            "review_backend" => "podman",
+            "families" => %{
+              "google" => %{
+                "local_backend" => "bwrap",
+                "review_backend" => "bwrap"
+              }
+            }
+          }
+        })
+
+      policy = SecurityPolicy.resolve(ws)
+
+      google = SecurityPolicy.for_family(policy, :google)
+      assert SecurityPolicy.configured_backend(google) == :auto
+      assert SecurityPolicy.local_backend(google) == :bwrap
+      assert SecurityPolicy.sandbox_backend(google) == :bwrap
+      assert SecurityPolicy.review_backend(google) == :bwrap
+
+      for other <- [:anthropic, :openai] do
+        other_policy = SecurityPolicy.for_family(policy, other)
+        assert SecurityPolicy.configured_backend(other_policy) == :auto
+        assert SecurityPolicy.local_backend(other_policy) == :podman
+        assert SecurityPolicy.sandbox_backend(other_policy) == :podman
+        assert SecurityPolicy.review_backend(other_policy) == :podman
+      end
+    end
+
+    test "accepts provider aliases in sandbox.families config (agy/gemini/antigravity/claude/codex)" do
+      ws =
+        family_ws(%{
+          "sandbox" => %{
+            "backend" => "podman",
+            "review_backend" => "podman",
+            "families" => %{
+              "agy" => %{"backend" => "bwrap", "review_backend" => "bwrap"},
+              "codex" => %{"review_backend" => "bwrap"}
+            }
+          }
+        })
+
+      policy = SecurityPolicy.resolve(ws)
+
+      google = SecurityPolicy.for_subject(policy, :gemini, "gemini-3.8-flash-high")
+      assert SecurityPolicy.sandbox_backend(google) == :bwrap
+      assert SecurityPolicy.review_backend(google) == :bwrap
+
+      openai = SecurityPolicy.for_subject(policy, :codex, "gpt-5.4")
+      assert SecurityPolicy.sandbox_backend(openai) == :podman
+      assert SecurityPolicy.review_backend(openai) == :bwrap
+
+      anthropic = SecurityPolicy.for_subject(policy, :claude, nil)
+      assert SecurityPolicy.sandbox_backend(anthropic) == :podman
+      assert SecurityPolicy.review_backend(anthropic) == :podman
+    end
+
+    test "most-restrictive-wins still applies to un-overridden families and across layers" do
+      ws =
+        family_ws(
+          %{
+            "sandbox" => %{
+              "backend" => "podman",
+              "families" => %{
+                "google" => %{"backend" => "bwrap"}
+              }
+            }
+          },
+          %{
+            # Repo does not touch backend -> workspace family override survives.
+            "docs" => %{"sandbox" => %{"egress" => "none"}},
+            # Repo pins generic backend: podman -> tightens google too unless repo re-overrides.
+            "payments" => %{"sandbox" => %{"backend" => "podman"}},
+            # Repo pins generic backend: podman AND explicitly keeps google on bwrap.
+            "mixed" => %{
+              "sandbox" => %{
+                "backend" => "podman",
+                "families" => %{"google" => %{"backend" => "bwrap"}}
+              }
+            },
+            # Repo cannot loosen an un-overridden family (claude) back to bwrap.
+            "loosen" => %{"sandbox" => %{"backend" => "bwrap"}}
+          }
+        )
+
+      docs_google =
+        ws |> SecurityPolicy.resolve(%{}, "docs") |> SecurityPolicy.for_family(:google)
+
+      assert SecurityPolicy.sandbox_backend(docs_google) == :bwrap
+      assert SecurityPolicy.egress(docs_google) == :none
+
+      payments_google =
+        ws |> SecurityPolicy.resolve(%{}, "payments") |> SecurityPolicy.for_family(:google)
+
+      assert SecurityPolicy.sandbox_backend(payments_google) == :podman
+
+      mixed_google =
+        ws |> SecurityPolicy.resolve(%{}, "mixed") |> SecurityPolicy.for_family(:google)
+
+      assert SecurityPolicy.sandbox_backend(mixed_google) == :bwrap
+
+      mixed_claude =
+        ws |> SecurityPolicy.resolve(%{}, "mixed") |> SecurityPolicy.for_family(:anthropic)
+
+      assert SecurityPolicy.sandbox_backend(mixed_claude) == :podman
+
+      loosen_claude =
+        ws |> SecurityPolicy.resolve(%{}, "loosen") |> SecurityPolicy.for_family(:anthropic)
+
+      assert SecurityPolicy.sandbox_backend(loosen_claude) == :podman
+    end
+
+    test "workspace family podman override cannot be loosened to bwrap by a repo family override" do
+      ws =
+        family_ws(
+          %{
+            "sandbox" => %{
+              "backend" => "bwrap",
+              "families" => %{"google" => %{"backend" => "podman"}}
+            }
+          },
+          %{
+            "tonic" => %{"sandbox" => %{"families" => %{"google" => %{"backend" => "bwrap"}}}}
+          }
+        )
+
+      resolved = ws |> SecurityPolicy.resolve(%{}, "tonic") |> SecurityPolicy.for_family(:google)
+      assert SecurityPolicy.sandbox_backend(resolved) == :podman
+    end
+
+    test "dispatch permission override preserves sandbox.families" do
+      ws =
+        family_ws(%{
+          "sandbox" => %{
+            "backend" => "podman",
+            "families" => %{"google" => %{"backend" => "bwrap"}}
+          }
+        })
+
+      p =
+        ws
+        |> SecurityPolicy.resolve(%{"permissions" => %{"deny" => ["Edit", "Write"]}})
+        |> SecurityPolicy.for_family(:google)
+
+      assert SecurityPolicy.sandbox_backend(p) == :bwrap
+      assert "Edit" in p.permissions.deny
+    end
+
+    test "family_override_decision/3 reports when a family override decided the backend" do
+      ws =
+        family_ws(%{
+          "sandbox" => %{
+            "backend" => "auto",
+            "local_backend" => "podman",
+            "review_backend" => "podman",
+            "families" => %{
+              "google" => %{"local_backend" => "bwrap", "review_backend" => "bwrap"}
+            }
+          }
+        })
+
+      policy = SecurityPolicy.resolve(ws)
+
+      assert %{family: :google, key: :local_backend, backend: :bwrap, inherited: :podman} =
+               SecurityPolicy.family_override_decision(policy, :google, :local_backend)
+
+      assert %{family: :google, key: :review_backend, backend: :bwrap, inherited: :podman} =
+               SecurityPolicy.family_override_decision(policy, :google, :review_backend)
+
+      assert SecurityPolicy.family_override_decision(policy, :anthropic, :local_backend) == nil
+      assert SecurityPolicy.family_override_decision(policy, :google, :backend) == nil
+    end
+
+    test "summary/1 exposes normalized family overrides" do
+      ws =
+        family_ws(%{
+          "sandbox" => %{
+            "backend" => "auto",
+            "local_backend" => "podman",
+            "families" => %{"agy" => %{"local_backend" => "bwrap"}}
+          }
+        })
+
+      summary = ws |> SecurityPolicy.resolve() |> SecurityPolicy.summary()
+      assert summary["sandbox"]["families"] == %{"google" => %{"local_backend" => "bwrap"}}
     end
   end
 end

@@ -285,6 +285,48 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictPassRemoteTest do
     end
   end
 
+  describe "sandbox.families per-model-family overrides (bd-28qpm9)" do
+    test "families.google.backend bwrap under remote_only runs agy conflict pass locally on bwrap without holding",
+         ctx do
+      ws =
+        Ash.update!(
+          ctx.ws,
+          %{
+            config: %{
+              "worker" => %{"placement" => "remote_only"},
+              "agent" => %{
+                "type" => "gemini",
+                "security" => %{
+                  "sandbox" => %{
+                    "backend" => "podman",
+                    "families" => %{"google" => %{"backend" => "bwrap"}}
+                  }
+                }
+              }
+            }
+          },
+          action: :update
+        )
+
+      {:ok, %{worker_pid: pid, worktree_path: wt}} =
+        ConflictResolver.resolve(%{
+          task_id: ctx.issue.id,
+          workspace_id: ws.id,
+          repo_path: ctx.repo,
+          repo: "test/repo",
+          start_claude: false,
+          placement_opts: [nodes: [node_row()], remote_available?: true],
+          slot_admitted: true
+        })
+
+      on_exit(fn -> stop_quietly(pid) end)
+      assert Wardmast.Worker.GitLayout.existing(wt) == :linked_worktree
+      refute Map.has_key?(Worker.state(pid).meta, :placed_node_id)
+      assert Wardmast.Worker.ContainerSpawn.pass_policy(ws, "test/repo", :gemini, wt) == nil
+      assert Wardmast.Worker.ContainerSpawn.pass_policy(ws, "test/repo", :claude, wt) != nil
+    end
+  end
+
   # ---- fixtures -------------------------------------------------------------
 
   defp workspace(placement) do

@@ -894,9 +894,12 @@ defmodule Wardmast.Worker.Dispatch do
   defp podman_policy(opts) do
     case Keyword.get(opts, :resolved_policy) do
       {_repo, %SecurityPolicy{} = policy} ->
-        if policy |> concretize_auto(opts) |> ContainerSpawn.podman?(),
-          do: :ok,
-          else: {:error, :not_podman}
+        if policy
+           |> scope_opts_policy(nil, opts)
+           |> concretize_auto(opts)
+           |> ContainerSpawn.podman?(),
+           do: :ok,
+           else: {:error, :not_podman}
 
       _ ->
         {:error, :no_policy}
@@ -2407,12 +2410,26 @@ defmodule Wardmast.Worker.Dispatch do
     with %SecurityPolicy{} <- policy,
          nil <- caller_override(opts),
          provider = quota_gate_provider(task, workspace, opts),
+         model = Keyword.get(opts, :routed_model) || caller_model(opts),
          detail when is_binary(detail) <-
-           ProviderRouting.backend_refusal(policy, provider, workspace),
+           ProviderRouting.backend_refusal(
+             SecurityPolicy.for_subject(policy, provider, model),
+             provider,
+             workspace
+           ),
          constraint = ProviderConstraint.from(task),
          pool = ProviderConstraint.filter(constraint, Agents.agent_pool(workspace)),
          allowed =
-           Enum.filter(pool, &is_nil(ProviderRouting.backend_refusal(policy, &1, workspace))),
+           Enum.filter(
+             pool,
+             &is_nil(
+               ProviderRouting.backend_refusal(
+                 SecurityPolicy.for_subject(policy, &1, nil),
+                 &1,
+                 workspace
+               )
+             )
+           ),
          alt when not is_nil(alt) <- ProviderPool.pick(allowed) do
       opts
       |> Keyword.put(:agent_type, alt)
@@ -2434,9 +2451,11 @@ defmodule Wardmast.Worker.Dispatch do
     with false <- Keyword.get(opts, :review, false) == true,
          %SecurityPolicy{} <- policy,
          provider = quota_gate_provider(task, workspace, opts),
+         model = Keyword.get(opts, :routed_model) || caller_model(opts),
+         scoped = SecurityPolicy.for_subject(policy, provider, model),
          detail when is_binary(detail) <-
-           ProviderRouting.backend_refusal(policy, provider, workspace),
-         false <- auto_keeps_local_bwrap?(policy, provider, workspace) do
+           ProviderRouting.backend_refusal(scoped, provider, workspace),
+         false <- auto_keeps_local_bwrap?(scoped, provider, workspace) do
       {:error, {:sandbox_backend, provider, "held — " <> detail}}
     else
       _ -> :ok
@@ -2454,8 +2473,11 @@ defmodule Wardmast.Worker.Dispatch do
 
     with false <- Keyword.get(opts, :review, false) == true,
          %SecurityPolicy{} <- policy,
-         false <- SecurityPolicy.sandbox_backend(policy) == :podman do
-      CliDetection.gate(quota_gate_provider(task, workspace, opts))
+         provider = quota_gate_provider(task, workspace, opts),
+         model = Keyword.get(opts, :routed_model) || caller_model(opts),
+         scoped = SecurityPolicy.for_subject(policy, provider, model),
+         false <- SecurityPolicy.sandbox_backend(scoped) == :podman do
+      CliDetection.gate(provider)
     else
       _ -> :ok
     end
@@ -2897,16 +2919,39 @@ defmodule Wardmast.Worker.Dispatch do
     end
   end
 
-  defp dispatch_policy(workspace, opts) do
+  defp raw_dispatch_policy(workspace, opts) do
     repo = Keyword.get(opts, :repo)
 
-    policy =
-      case Keyword.get(opts, :resolved_policy) do
-        {^repo, %SecurityPolicy{} = policy} -> policy
-        _ -> SecurityPolicy.resolve(workspace, security_override(opts), repo)
-      end
+    case Keyword.get(opts, :resolved_policy) do
+      {^repo, %SecurityPolicy{} = policy} -> policy
+      _ -> SecurityPolicy.resolve(workspace, security_override(opts), repo)
+    end
+  end
 
-    concretize_auto(policy, opts)
+  defp dispatch_policy(workspace, opts) do
+    workspace
+    |> raw_dispatch_policy(opts)
+    |> scope_opts_policy(workspace, opts)
+    |> concretize_auto(opts)
+  end
+
+  defp scope_opts_policy(%SecurityPolicy{} = policy, workspace, opts) do
+    provider =
+      Keyword.get(opts, :agent_type) ||
+        Keyword.get(opts, :routed_agent_type) ||
+        Keyword.get(opts, :provider) ||
+        default_subject_provider(workspace, opts)
+
+    model = Keyword.get(opts, :routed_model) || caller_model(opts)
+    SecurityPolicy.for_subject(policy, provider, model)
+  end
+
+  defp default_subject_provider(nil, _opts), do: nil
+
+  defp default_subject_provider(workspace, opts) do
+    if Keyword.get(opts, :review, false) == true,
+      do: Agents.reviewer_type(workspace),
+      else: Agents.agent_type(workspace, :agent)
   end
 
   # bd-56z2wz: under `sandbox.backend: auto` placement decides the backend, so the policy
@@ -3316,15 +3361,77 @@ defmodule Wardmast.Worker.Dispatch do
         {:local, _} -> request.existing_layout || local_where(request)
       end
 
+    raw_policy = raw_dispatch_policy(workspace, opts)
+    family = SecurityPolicy.family_for_subject(request.provider, opts_model(opts))
+    dec = auto_family_decision(raw_policy, family, where)
+
+    phrase =
+      Placement.backend_phrase(request, outcome)
+      |> maybe_append_family_override(dec)
+
     opts =
       opts
       |> Keyword.put(:auto_placed, where)
-      |> put_backend_note(Placement.backend_phrase(request, outcome))
+      |> put_backend_note(phrase)
+      |> put_family_override_note(dec)
 
     with :ok <- ensure_auto_provider(workspace, request, opts), do: {:ok, opts}
   end
 
+  defp place_backend({:ok, opts}, workspace, %{auto?: false} = request, _outcome) do
+    raw_policy = raw_dispatch_policy(workspace, opts)
+    family = SecurityPolicy.family_for_subject(request.provider, opts_model(opts))
+    dec = static_family_decision(raw_policy, family, Keyword.get(opts, :review) == true)
+
+    case dec do
+      nil ->
+        {:ok, opts}
+
+      %{backend: backend} = dec ->
+        phrase = "#{backend} (family override: #{dec.family}.#{dec.key}=#{dec.backend})"
+
+        {:ok,
+         opts
+         |> put_backend_note(phrase)
+         |> put_family_override_note(dec)}
+    end
+  end
+
   defp place_backend(result, _workspace, _request, _outcome), do: result
+
+  defp opts_model(opts), do: Keyword.get(opts, :routed_model) || caller_model(opts)
+
+  defp auto_family_decision(policy, family, where) when where in [:node, :private_clone],
+    do: SecurityPolicy.family_override_decision(policy, family, :backend)
+
+  defp auto_family_decision(policy, family, _where) do
+    SecurityPolicy.family_override_decision(policy, family, :local_backend) ||
+      SecurityPolicy.family_override_decision(policy, family, :backend)
+  end
+
+  defp static_family_decision(policy, family, true) do
+    SecurityPolicy.family_override_decision(policy, family, :review_backend) ||
+      SecurityPolicy.family_override_decision(policy, family, :backend)
+  end
+
+  defp static_family_decision(policy, family, false),
+    do: SecurityPolicy.family_override_decision(policy, family, :backend)
+
+  defp maybe_append_family_override(phrase, nil), do: phrase
+
+  defp maybe_append_family_override(phrase, dec),
+    do: "#{phrase} (family override: #{dec.family}.#{dec.key}=#{dec.backend})"
+
+  defp put_family_override_note(opts, nil), do: opts
+
+  defp put_family_override_note(opts, dec) do
+    note =
+      opts
+      |> Keyword.get(:placement_note, %{})
+      |> Map.put("family_override", "#{dec.family} (#{dec.key}=#{dec.backend})")
+
+    Keyword.put(opts, :placement_note, note)
+  end
 
   defp local_where(request),
     do: if(Placement.local_backend(request) == :bwrap, do: :linked_worktree, else: :local)
@@ -3534,9 +3641,12 @@ defmodule Wardmast.Worker.Dispatch do
   # reviewer's, a private clone whenever the review may run in a container
   # (bd-cgdhlu), so that is the layout placement asks about.
   defp node_layout(%Issue{} = task, workspace, opts) do
-    if Keyword.get(opts, :review) == true,
-      do: workspace |> dispatch_policy(opts) |> GitLayout.for_review_policy(),
-      else: git_layout(task, opts)
+    if Keyword.get(opts, :review) == true do
+      provider = quota_gate_provider(task, workspace, opts)
+      workspace |> dispatch_policy(opts) |> GitLayout.for_review_policy(provider)
+    else
+      git_layout(task, opts)
+    end
   end
 
   # bd-373tce: does the checkout this dispatch would reuse already hold uncommitted
@@ -5396,9 +5506,12 @@ defmodule Wardmast.Worker.Dispatch do
         # guardrail floor. The floor depends on the (provider, model) subject, so
         # it is applied per candidate provider (`guardrail_floor/4`) — here for
         # the routed one, again below if the strict gate swaps it.
+        raw_policy = raw_dispatch_policy(workspace, opts)
+
         base_policy =
-          workspace
-          |> dispatch_policy(opts)
+          raw_policy
+          |> SecurityPolicy.for_subject(choice.type, Map.get(choice, :model))
+          |> concretize_auto(opts)
           |> review_security_policy(review_policy_opts(opts, choice))
 
         policy = guardrail_floor(base_policy, workspace, choice, opts)
@@ -5431,7 +5544,20 @@ defmodule Wardmast.Worker.Dispatch do
             {:error, provider_refusal(reason, choice.type, policy, workspace, opts)}
 
           {:ok, effective_type} ->
+            orig_type = choice.type
             choice = apply_agent_type_override(choice, effective_type)
+
+            base_policy =
+              if effective_type != orig_type or
+                   is_nil(Map.get(base_policy.sandbox, :applied_family)) do
+                raw_policy
+                |> SecurityPolicy.for_subject(choice.type, Map.get(choice, :model))
+                |> concretize_auto(opts)
+                |> review_security_policy(review_policy_opts(opts, choice))
+              else
+                base_policy
+              end
+
             policy = guardrail_floor(base_policy, workspace, choice, opts)
             adapter = Agents.for_type(choice.type)
 
@@ -5947,22 +6073,32 @@ defmodule Wardmast.Worker.Dispatch do
   # to Claude when it is in the pool. Anything else would run unsandboxed under
   # a backend the operator chose precisely so that it would not.
   defp sandbox_checked_provider(preferred, policy, pool, opts) do
-    case Sandbox.module(policy, preferred) do
+    preferred_policy = SecurityPolicy.for_subject(policy, preferred, nil)
+
+    case Sandbox.module(preferred_policy, preferred) do
       {:ok, _sandbox} ->
-        Agents.strict_eligible_provider(preferred, policy, sandbox_pool(policy, pool), opts)
+        Agents.strict_eligible_provider(
+          preferred,
+          preferred_policy,
+          sandbox_pool(policy, pool),
+          opts
+        )
 
       {:error, _refusal} ->
+        claude_policy = SecurityPolicy.for_subject(policy, :claude, nil)
+
         if :claude in pool and not Keyword.get(opts, :explicit, false) and
-             match?({:ok, _}, Sandbox.module(policy, :claude)),
-           do: Agents.strict_eligible_provider(:claude, policy, [], opts),
+             match?({:ok, _}, Sandbox.module(claude_policy, :claude)),
+           do: Agents.strict_eligible_provider(:claude, claude_policy, [], opts),
            else: {:error, :ineligible}
     end
   end
 
   defp sandbox_pool(policy, pool) do
-    if ContainerSpawn.podman?(policy),
-      do: Enum.filter(pool, &match?({:ok, _}, Sandbox.module(policy, &1))),
-      else: pool
+    Enum.filter(pool, fn provider ->
+      p = SecurityPolicy.for_subject(policy, provider, nil)
+      not ContainerSpawn.podman?(p) or match?({:ok, _}, Sandbox.module(p, provider))
+    end)
   end
 
   # Why no provider was eligible: the sandbox/strict gate (`:ineligible`), or a

@@ -75,6 +75,66 @@ defmodule Wardmast.Doctor.ScopeTest do
       assert report_for([workspace!(config)]).egress_enforced, inspect(config)
     end
   end
+
+  test "podman_in_use accounts for sandbox.families overrides" do
+    ws =
+      workspace!(%{
+        "agent" => %{
+          "security" => %{
+            "sandbox" => %{
+              "backend" => "bwrap",
+              "families" => %{"anthropic" => %{"backend" => "podman"}}
+            }
+          }
+        }
+      })
+
+    assert report_for([ws]).podman_in_use
+  end
+
+  test "sandbox_family_overrides lists workspace and repo-scoped overrides with inherited backend" do
+    clean_ws = workspace!(%{"agent" => %{"security" => %{"sandbox" => %{"backend" => "podman"}}}})
+    assert report_for([clean_ws]).sandbox_family_overrides == []
+
+    vstim =
+      workspace!(%{
+        "agent" => %{
+          "security" => %{
+            "sandbox" => %{
+              "backend" => "auto",
+              "local_backend" => "podman",
+              "review_backend" => "podman",
+              "families" => %{
+                "agy" => %{"local_backend" => "bwrap", "review_backend" => "bwrap"}
+              }
+            },
+            "repos" => %{
+              "vstim/app" => %{
+                "sandbox" => %{
+                  "backend" => "podman",
+                  "families" => %{"claude" => %{"backend" => "bwrap"}}
+                }
+              }
+            }
+          }
+        }
+      })
+
+    overrides = report_for([vstim]).sandbox_family_overrides
+
+    assert Enum.any?(overrides, fn row ->
+             row.workspace == vstim.name and row.scope == "workspace" and row.family == "google" and
+               row.overrides == %{"local_backend" => "bwrap", "review_backend" => "bwrap"} and
+               row.inherited == %{"local_backend" => "podman", "review_backend" => "podman"}
+           end)
+
+    assert Enum.any?(overrides, fn row ->
+             row.workspace == vstim.name and row.scope == "repo:vstim/app" and
+               row.family == "anthropic" and
+               row.overrides == %{"backend" => "bwrap"} and
+               row.inherited == %{"backend" => "podman"}
+           end)
+  end
 end
 
 defmodule Wardmast.Doctor.ScopePlacementNodesTest do

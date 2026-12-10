@@ -410,6 +410,52 @@ defmodule Wardmast.Agents.ProviderRoutingTest do
       assert is_nil(ProviderRouting.backend_refusal(bwrap, :gemini))
     end
 
+    test "vstim-like config with families.google.local_backend bwrap keeps agy eligible while claude stays podman",
+         %{ws: ws} do
+      agy = account!(:antigravity, "vstim-agy")
+      allow!(ws, agy, 1)
+
+      vstim =
+        SecurityPolicy.resolve(nil, %{
+          "sandbox" => %{
+            "backend" => "auto",
+            "local_backend" => "podman",
+            "review_backend" => "podman",
+            "families" => %{
+              "google" => %{"local_backend" => "bwrap", "review_backend" => "bwrap"}
+            }
+          }
+        })
+
+      decision = ProviderRouting.evaluate(ws, task!(ws), opts([], security: vstim))
+
+      assert agy.slug in slugs(decision["candidates"])
+      refute reasons(decision)[agy.slug] == "sandbox_backend"
+
+      assert is_nil(ProviderRouting.backend_refusal(vstim, :gemini, ws))
+      assert is_nil(ProviderRouting.backend_refusal(vstim, :gemini))
+
+      ws_vstim = %{
+        ws
+        | config: %{
+            "agent" => %{
+              "security" => %{
+                "sandbox" => %{
+                  "backend" => "auto",
+                  "local_backend" => "podman",
+                  "review_backend" => "podman",
+                  "families" => %{
+                    "google" => %{"local_backend" => "bwrap", "review_backend" => "bwrap"}
+                  }
+                }
+              }
+            }
+          }
+      }
+
+      assert :ok = ProviderRouting.ensure_sandbox_backend(:gemini, task!(ws_vstim), ws_vstim)
+    end
+
     test "the pre-routing resolution of a pass swaps a gemini default for an allowed provider" do
       ws = workspace!()
       ws = %{ws | config: Map.put(ws.config || %{}, "agent", %{"type" => ["gemini", "claude"]})}
