@@ -258,6 +258,14 @@ defmodule Wardmast.Settings.Registry do
           "session's generated CLAUDE.md/GEMINI.md (at most 20000 characters); a workspace " <>
           "config `coordinator.instructions` replaces it for that workspace; null = none. " <>
           "Takes effect on the next session launch. Operator-only."
+    },
+    %{
+      key: "coordinator.first_run_completed",
+      type: "boolean",
+      description:
+        "HC T7 completion marker for the coordinator first-run intro: true clears first_run, " <>
+          "false forces the intro to show again on the next session, null = automatic from " <>
+          "workspace/repo/tracker/prior-session state."
     }
   ]
 
@@ -590,6 +598,9 @@ defmodule Wardmast.Settings.Registry do
   defp write("boundary.registry_prefix", v), do: wrap(Settings.set_boundary_registry_prefix(v))
   defp write("coordinator.instructions", v), do: wrap(Settings.set_coordinator_instructions(v))
 
+  defp write("coordinator.first_run_completed", v),
+    do: wrap(Settings.set_coordinator_first_run_completed(v))
+
   defp wrap({:ok, updated}), do: {:ok, updated}
   defp wrap({:error, reason}), do: {:error, {:invalid, inspect(reason)}}
 
@@ -638,6 +649,7 @@ defmodule Wardmast.Settings.Registry do
   def override("boundary.registry_prefix"), do: Settings.boundary_registry_prefix()
 
   def override("coordinator.instructions"), do: Settings.coordinator_instructions()
+  def override("coordinator.first_run_completed"), do: Settings.coordinator_first_run_completed()
 
   # Write-only: a stored password reads as a mask, never as the secret or its ciphertext.
   def override("nodes.registry_password"),
@@ -690,6 +702,7 @@ defmodule Wardmast.Settings.Registry do
     do: Wardmast.BoundaryMode.env_internal_registry_prefix()
 
   def default("coordinator.instructions"), do: nil
+  def default("coordinator.first_run_completed"), do: nil
   def default("nodes.allow_public_endpoint"), do: false
   def default("nodes.join_token_ttl_minutes"), do: Settings.default_join_token_ttl_minutes()
   def default("nodes.fence_after_s"), do: Wardmast.Nodes.Liveness.default_fence_after_s()

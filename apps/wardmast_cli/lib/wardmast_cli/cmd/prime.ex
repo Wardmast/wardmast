@@ -91,6 +91,23 @@ defmodule WardmastCli.Cmd.Prime do
 
   alias WardmastCli.{ArgParser, Client, Output, RunLabel, SchedulerState}
 
+  require EEx
+
+  @first_run_template Path.expand(
+                        Path.join([
+                          __DIR__,
+                          "..",
+                          "..",
+                          "..",
+                          "..",
+                          "wardmast",
+                          "priv",
+                          "first_run_brief.md.eex"
+                        ])
+                      )
+  @external_resource @first_run_template
+  EEx.function_from_file(:defp, :render_first_run_brief, @first_run_template, [:assigns])
+
   def run(argv) do
     if Output.help?(argv) do
       IO.puts(@moduledoc)
@@ -107,11 +124,15 @@ defmodule WardmastCli.Cmd.Prime do
 
   defp to_json(sections) do
     %{
+      first_run: first_run_to_json(sections.first_run),
       scheduler: unwrap(sections.scheduler),
       coordinator_inbox: unwrap(sections.global_coordinator_inbox),
       workspaces: Enum.map(sections.workspaces, &workspace_to_json/1)
     }
   end
+
+  defp first_run_to_json({:ok, body}), do: body
+  defp first_run_to_json(_), do: nil
 
   defp workspace_to_json(%{} = ws_section) do
     repo_standing_orders = Map.new(ws_section.repo_standing_orders)
@@ -157,10 +178,19 @@ defmodule WardmastCli.Cmd.Prime do
       end
 
     %{
+      first_run: gather_first_run(),
       scheduler: gather_scheduler(),
       global_coordinator_inbox: gather_global_coordinator_inbox(),
       workspaces: workspace_sections
     }
+  end
+
+  defp gather_first_run do
+    case Client.get("/api/sessions/first_run") do
+      {:ok, %{} = body} -> {:ok, body}
+      {:ok, _} -> {:error, "unexpected response"}
+      {:error, %Client.Error{message: msg}} -> {:error, msg}
+    end
   end
 
   defp gather_scheduler do
@@ -348,10 +378,57 @@ defmodule WardmastCli.Cmd.Prime do
   # ---- render ------------------------------------------------------------
 
   defp emit_text(sections) do
+    maybe_emit_first_run(sections.first_run)
     emit_scheduler(sections.scheduler)
     maybe_emit_global_coordinator_inbox(sections.global_coordinator_inbox)
     Enum.each(sections.workspaces, &emit_workspace_block/1)
   end
+
+  defp maybe_emit_first_run({:ok, %{"first_run" => true} = body}) do
+    IO.puts("== First Run ==")
+    IO.puts(first_run_brief_text(body))
+    IO.puts("")
+  end
+
+  defp maybe_emit_first_run(_), do: :ok
+
+  defp first_run_brief_text(%{"brief" => brief}) when is_binary(brief) and brief != "",
+    do: String.trim(brief)
+
+  defp first_run_brief_text(body) do
+    body
+    |> Map.get("state", %{})
+    |> state_assigns()
+    |> render_first_run_brief()
+    |> String.trim()
+  end
+
+  defp state_assigns(state) when is_map(state) do
+    workspaces =
+      state
+      |> Map.get("workspaces", [])
+      |> List.wrap()
+      |> Enum.map(fn ws ->
+        %{
+          name: Map.get(ws, "name", ""),
+          prefix: Map.get(ws, "prefix", "")
+        }
+      end)
+
+    %{
+      has_workspace?: Map.get(state, "has_workspace", false) == true,
+      workspace_count: Map.get(state, "workspace_count", length(workspaces)),
+      workspaces: workspaces,
+      has_repos?: Map.get(state, "has_repos", false) == true,
+      repo_count: Map.get(state, "repo_count", 0),
+      has_tracker?: Map.get(state, "has_tracker", false) == true,
+      has_account?: Map.get(state, "has_account", false) == true,
+      can_dispatch?: Map.get(state, "can_dispatch", false) == true,
+      completed: Map.get(state, "completed")
+    }
+  end
+
+  defp state_assigns(_), do: state_assigns(%{})
 
   defp emit_workspace_block(%{} = ws_section) do
     ws = ws_section.workspace

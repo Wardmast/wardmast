@@ -541,6 +541,9 @@ defmodule WardmastWeb.Router do
     post("/scheduler/pause", SchedulerController, :pause)
     post("/scheduler/resume", SchedulerController, :resume)
     get("/scheduler/status", SchedulerController, :status)
+
+    # Coordinator session first-run state & brief (HC T7, bd-bn7brt)
+    get("/sessions/first_run", SessionFirstRunController, :show)
   end
 
   # Server-push event stream — long-lived chunked HTTP connection for coordinator

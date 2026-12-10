@@ -15,7 +15,7 @@ defmodule Wardmast.Settings.RegistryTest do
            nodes.registry_password nodes.registry_insecure nodes.registry_public_ok nodes.registry.publish_timeout_ms
            nodes.registry_pull_username nodes.registry_pull_password
            worker.cli.versions worker.cli.manual worker.cli_set.hold worker.image.local_published
-           boundary_mode boundary.registry_prefix coordinator.instructions)
+           boundary_mode boundary.registry_prefix coordinator.instructions coordinator.first_run_completed)
 
   test "keys/0 lists every installation setting" do
     assert Registry.keys() == @keys
@@ -404,6 +404,15 @@ defmodule Wardmast.Settings.RegistryTest do
     test "a coordinator may still write the ordinary keys" do
       assert {:ok, true} = Registry.put("scheduling_finish_first", true, authority: :coordinator)
       assert {:ok, nil} = Registry.put("scheduling_finish_first", nil, authority: :coordinator)
+
+      assert {:ok, true} =
+               Registry.put("coordinator.first_run_completed", true, authority: :coordinator)
+
+      assert {:ok, false} =
+               Registry.put("coordinator.first_run_completed", false, authority: :coordinator)
+
+      assert {:ok, nil} =
+               Registry.put("coordinator.first_run_completed", nil, authority: :coordinator)
     end
 
     test "operator authority, and in-process callers with no option, may write them" do

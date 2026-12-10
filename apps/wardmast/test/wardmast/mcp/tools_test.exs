@@ -3218,7 +3218,8 @@ defmodule Wardmast.MCP.ToolsTest do
       "worker.cli_set.hold": nil,
       "worker.image.local_published": nil,
       "boundary.registry_prefix": nil,
-      "coordinator.instructions": nil
+      "coordinator.instructions": nil,
+      "coordinator.first_run_completed": nil
     }
 
     test "the coordinator tunes finish-first but not the operator-only floor switches", ctx do

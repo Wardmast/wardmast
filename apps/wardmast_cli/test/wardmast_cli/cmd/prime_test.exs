@@ -1212,4 +1212,85 @@ defmodule WardmastCli.Cmd.PrimeTest do
       assert out =~ "unavailable"
     end
   end
+
+  describe "first-run checklist (HC T7, bd-bn7brt)" do
+    test "prints == First Run == from server brief when first_run is true" do
+      stub_routes([
+        {{"get", "/api/sessions/first_run"},
+         {%{
+            "first_run" => true,
+            "reasons" => ["no_workspace"],
+            "state" => %{"has_workspace" => false, "can_dispatch" => false},
+            "brief" => "Server-rendered checklist: run `ward doctor` and `workspace_list`."
+          }, 200}},
+        {{"get", "/api/workspaces"}, {%{"data" => []}, 200}},
+        {{"get", "/api/messages"}, {%{"data" => []}, 200}}
+      ])
+
+      {out, _err, 0} = capture(fn -> Prime.run([]) end)
+
+      assert out =~ "== First Run =="
+      assert out =~ "Server-rendered checklist: run `ward doctor` and `workspace_list`."
+    end
+
+    test "renders the same checklist from the shared template when server omits brief" do
+      stub_routes([
+        {{"get", "/api/sessions/first_run"},
+         {%{
+            "first_run" => true,
+            "reasons" => ["no_workspace", "no_repos", "no_tracker"],
+            "state" => %{
+              "has_workspace" => false,
+              "workspace_count" => 0,
+              "workspaces" => [],
+              "has_repos" => false,
+              "repo_count" => 0,
+              "has_tracker" => false,
+              "has_account" => false,
+              "can_dispatch" => false,
+              "completed" => nil
+            }
+          }, 200}},
+        {{"get", "/api/workspaces"}, {%{"data" => []}, 200}},
+        {{"get", "/api/messages"}, {%{"data" => []}, 200}}
+      ])
+
+      {out, _err, 0} = capture(fn -> Prime.run([]) end)
+
+      assert out =~ "== First Run =="
+      assert out =~ "ward doctor"
+      assert out =~ "workspace_list"
+      assert out =~ "repo_list"
+      assert out =~ "account_list"
+      assert out =~ "ticket_create"
+      assert out =~ "coordinator.first_run_completed"
+    end
+
+    test "omits == First Run == when first_run is false" do
+      stub_routes([
+        {{"get", "/api/sessions/first_run"},
+         {%{"first_run" => false, "reasons" => [], "brief" => nil}, 200}},
+        {{"get", "/api/workspaces"}, {%{"data" => []}, 200}},
+        {{"get", "/api/messages"}, {%{"data" => []}, 200}}
+      ])
+
+      {out, _err, 0} = capture(fn -> Prime.run([]) end)
+
+      refute out =~ "== First Run =="
+    end
+
+    test "--json exposes first_run payload" do
+      stub_routes([
+        {{"get", "/api/sessions/first_run"},
+         {%{"first_run" => true, "reasons" => ["no_workspace"], "brief" => "check"}, 200}},
+        {{"get", "/api/workspaces"}, {%{"data" => []}, 200}},
+        {{"get", "/api/messages"}, {%{"data" => []}, 200}}
+      ])
+
+      {out, _err, 0} = capture(fn -> Prime.run(["--json"]) end)
+      decoded = Jason.decode!(String.trim(out))
+      assert decoded["first_run"]["first_run"] == true
+      assert decoded["first_run"]["brief"] == "check"
+    end
+  end
 end

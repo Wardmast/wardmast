@@ -480,6 +480,26 @@ defmodule Wardmast.Settings do
 
   def set_coordinator_instructions(_), do: {:error, :invalid_value}
 
+  # ---- coordinator first-run completion marker (bd-bn7brt, HC T7) -----------
+
+  @doc """
+  The persisted `coordinator.first_run_completed` marker (`true` | `false` | `nil`).
+
+  `nil` means automatic (computed from workspace/repo/tracker/session state);
+  `true` clears `first_run`; `false` forces it back on ("show intro again").
+  Never raises.
+  """
+  @spec coordinator_first_run_completed() :: boolean() | nil
+  def coordinator_first_run_completed, do: read_setting(:coordinator_first_run_completed)
+
+  @doc "Set or clear (`nil`) the coordinator first-run completion marker."
+  @spec set_coordinator_first_run_completed(boolean() | nil) ::
+          {:ok, boolean() | nil} | {:error, term()}
+  def set_coordinator_first_run_completed(v) when is_nil(v) or is_boolean(v),
+    do: write_setting(:coordinator_first_run_completed, v)
+
+  def set_coordinator_first_run_completed(_), do: {:error, :invalid_value}
+
   # ---- scheduling (ES3, docs/design/epic-aware-scheduling.md §6.6) ----------
 
   @default_finish_first_max_wait_hours 24

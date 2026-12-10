@@ -375,7 +375,8 @@ defmodule WardmastWeb.ApiPolicy do
     {:post, "/api/images/prune"} => :coordinator,
     {:post, "/api/scheduler/pause"} => :coordinator,
     {:post, "/api/scheduler/resume"} => :coordinator,
-    {:get, "/api/scheduler/status"} => :coordinator
+    {:get, "/api/scheduler/status"} => :coordinator,
+    {:get, "/api/sessions/first_run"} => :coordinator
   }
 
   @doc "Every classified route, as `{verb, route_pattern} => policy`."
