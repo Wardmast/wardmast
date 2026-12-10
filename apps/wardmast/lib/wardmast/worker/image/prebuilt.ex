@@ -595,6 +595,9 @@ defmodule Wardmast.Worker.Image.Prebuilt do
 
       {:error, {:registry_credentials, ref, reason}} ->
         {:error, "credential #{ref} unusable (#{reason})"}
+
+      {:error, {:public_registry_forbidden, registry}} ->
+        {:error, "public registry #{registry} refused in boundary mode"}
     end
   end
 

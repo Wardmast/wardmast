@@ -588,7 +588,7 @@ defmodule Wardmast.Release.UpdateCheck do
 
   defp api(state) do
     raw =
-      (state && Map.get(state, :github_api)) ||
+      Map.get(state, :github_api) ||
         env("WARDMAST_GITHUB_API") ||
         @default_api
 

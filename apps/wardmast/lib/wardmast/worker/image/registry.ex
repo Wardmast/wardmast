@@ -63,11 +63,13 @@ defmodule Wardmast.Worker.Image.Registry do
   @probe_timeout_ms 3_000
 
   @doc """
-  The configured registry, or `:unset`. `opts[:config]` (a map with `:registry`,
+  The configured registry, `:unset`, or `{:error, {:public_registry_forbidden, ref}}`
+  when boundary mode refuses a public registry. `opts[:config]` (a map with `:registry`,
   and optionally `:username`, `:password`, `:insecure?`) replaces the settings
   read, for tests and callers that already hold the values.
   """
-  @spec fetch(keyword()) :: {:ok, t()} | :unset
+  @spec fetch(keyword()) ::
+          {:ok, t()} | :unset | {:error, {:public_registry_forbidden, String.t()}}
   def fetch(opts \\ []) do
     raw =
       case Keyword.get(opts, :config) do
@@ -106,16 +108,20 @@ defmodule Wardmast.Worker.Image.Registry do
   @doc """
   The registry `repo`'s images are pushed to, in `workspace` (a `Workspace`, any
   config-bearing map, or `nil`): `{:ok, t}`, `:unset` when neither the repo, the
-  workspace nor `nodes.registry` names one, or `{:error, {:registry_credentials,
-  ref, reason}}` when the configured `credentials_ref` names a secret the
-  workspace does not have (`:secret_not_found`) or one that is not `user:password`
-  (`:malformed`): a push that was meant to be authenticated is never made
-  anonymously instead.
+  workspace nor `nodes.registry` names one, `{:error, {:public_registry_forbidden,
+  ref}}` when boundary mode refuses a public registry, or `{:error,
+  {:registry_credentials, ref, reason}}` when the configured `credentials_ref`
+  names a secret the workspace does not have (`:secret_not_found`) or one that is
+  not `user:password` (`:malformed`): a push that was meant to be authenticated is
+  never made anonymously instead.
 
   `opts[:config]` replaces the install-wide read (`fetch/1`).
   """
   @spec resolve(term(), String.t() | nil, keyword()) ::
-          {:ok, t()} | :unset | {:error, {:registry_credentials, String.t(), atom()}}
+          {:ok, t()}
+          | :unset
+          | {:error, {:registry_credentials, String.t(), atom()}}
+          | {:error, {:public_registry_forbidden, String.t()}}
   def resolve(workspace, repo, opts \\ []) do
     case RepoConfig.resolve(workspace, repo) do
       %{registry: nil} ->
