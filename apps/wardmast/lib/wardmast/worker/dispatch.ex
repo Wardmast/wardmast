@@ -5539,9 +5539,12 @@ defmodule Wardmast.Worker.Dispatch do
             {:error, provider_refusal(reason, choice.type, policy, workspace, opts)}
 
           {:ok, effective_type} ->
-            orig_type = choice.type
+            initial_type = choice.type
             choice = apply_agent_type_override(choice, effective_type)
-            base_policy = effective_base_policy(base_policy, raw_policy, orig_type, choice, opts)
+
+            base_policy =
+              effective_base_policy(base_policy, raw_policy, initial_type, choice, opts)
+
             policy = guardrail_floor(base_policy, workspace, choice, opts)
             adapter = Agents.for_type(choice.type)
 
@@ -5685,8 +5688,8 @@ defmodule Wardmast.Worker.Dispatch do
     |> review_security_policy(review_policy_opts(opts, choice))
   end
 
-  defp effective_base_policy(base_policy, raw_policy, orig_type, choice, opts) do
-    if choice.type != orig_type or is_nil(Map.get(base_policy.sandbox, :applied_family)) do
+  defp effective_base_policy(base_policy, raw_policy, initial_type, choice, opts) do
+    if choice.type != initial_type or is_nil(Map.get(base_policy.sandbox, :applied_family)) do
       build_base_policy(raw_policy, choice, opts)
     else
       base_policy
