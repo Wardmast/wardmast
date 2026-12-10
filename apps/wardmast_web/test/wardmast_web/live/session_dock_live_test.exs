@@ -196,6 +196,37 @@ defmodule WardmastWeb.SessionDockLiveTest do
       refute has_element?(dock, "#session-dock-roster-list")
     end
 
+    test "the empty roster carries the readiness checklist, with a fix for what is missing",
+         %{conn: conn} do
+      put_env(:readiness_opts,
+        os: {:unix, :linux},
+        service_installed?: fn -> true end,
+        linger: fn -> :enabled end,
+        find_executable: fn name -> if name != "tmux", do: name end
+      )
+
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+      render_async(dock)
+
+      assert has_element?(dock, "#session-dock-roster-empty")
+      assert has_element?(dock, "#session-dock-readiness")
+      assert has_element?(dock, ~s(#session-dock-readiness-item-tmux[data-status="fail"]))
+      assert has_element?(dock, "#session-dock-readiness-fix-tmux", "Install tmux")
+      assert has_element?(dock, ~s(#session-dock-readiness-item-account[data-status="pass"]))
+    end
+
+    test "a roster with sessions does not show the checklist", %{conn: conn} do
+      put_env(:readiness_opts, find_executable: fn _ -> nil end)
+      launch!()
+
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+      render_async(dock)
+
+      refute has_element?(dock, "#session-dock-readiness")
+    end
+
     test "picks up a session launched after the dock mounted", %{conn: conn} do
       {_view, dock} = dock(conn)
       later = launch!()
@@ -869,6 +900,49 @@ defmodule WardmastWeb.SessionDockLiveTest do
       assert has_element?(dock, ~s(#{strip} [data-role="usage"]))
       assert has_element?(dock, ~s(#{strip} [data-role="context"]))
       assert has_element?(dock, ~s(#{strip} [data-role="meta"]))
+    end
+
+    test "the strip has a hook-owned slot for the other-client indicator (HC T14)", %{conn: conn} do
+      session = launch!()
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+      render_click(element(dock, "#session-dock-open-#{session.id}"))
+
+      assert has_element?(
+               dock,
+               ~s(#session-dock-status-#{session.id} [data-role="clients"][hidden])
+             )
+    end
+
+    test "the compact window carries the soft-keyboard key bar (HC T14)", %{conn: conn} do
+      session = launch!()
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+      render_click(element(dock, "#session-dock-open-#{session.id}"))
+
+      bar = "#session-dock-keybar-#{session.id}"
+      assert has_element?(dock, bar)
+
+      # Esc, Tab and Ctrl combos, each naming the key the channel's `key`
+      # event understands (`Wardmast.Sessions.Keys`), plus Paste.
+      for key <- ~w(esc tab ctrl-c ctrl-d ctrl-z ctrl-l up down) do
+        assert has_element?(dock, ~s(#{bar} button[data-key="#{key}"]))
+      end
+
+      assert has_element?(dock, ~s(#{bar} button[data-key="paste"]))
+    end
+
+    test "the key bar is not on a read-only window (HC T14)", %{conn: conn} do
+      session = launch!()
+      {_view, dock} = dock(conn)
+      open_roster(dock)
+      render_click(element(dock, "#session-dock-open-#{session.id}"))
+      assert has_element?(dock, "#session-dock-keybar-#{session.id}")
+
+      {:ok, _} = Wardmast.Sessions.kill(session.id)
+      _ = render(dock)
+
+      refute has_element?(dock, "#session-dock-keybar-#{session.id}")
     end
 
     # The acceptance criterion the whole phase turns on: collapsing is what

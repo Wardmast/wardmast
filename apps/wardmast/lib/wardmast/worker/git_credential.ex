@@ -302,8 +302,19 @@ defmodule Wardmast.Worker.GitCredential do
       "git_credentials.legacy_operator: true"
   end
 
+  # A self-hosted GitHub (GHE) host with no explicit api_url must target its own
+  # REST API (`https://<host>/api/v3`), never public api.github.com.
+  defp default_api_url(url, _host, _gitlab?) when is_binary(url) and url != "", do: url
+  defp default_api_url(other, _host, true), do: other
+  defp default_api_url(other, host, false) when host in ["github.com", ""], do: other
+  defp default_api_url(_other, host, false) when is_binary(host), do: "https://#{host}/api/v3"
+  defp default_api_url(other, _host, false), do: other
+
   defp parse_entry(entry) do
     gitlab? = entry["kind"] in ["gitlab_project_token", "gitlab_bot_token"]
+    host = entry["host"] || if(gitlab?, do: "gitlab.com", else: "github.com")
+
+    api_url = default_api_url(entry["api_url"], host, gitlab?)
 
     %{
       kind: String.to_existing_atom(entry["kind"]),
@@ -313,10 +324,10 @@ defmodule Wardmast.Worker.GitCredential do
       parent_token_secret: entry["parent_token_secret"],
       app_id: stringify_id(entry["app_id"]),
       installation_id: stringify_id(entry["installation_id"]),
-      host: entry["host"] || if(gitlab?, do: "gitlab.com", else: "github.com"),
+      host: host,
       username: entry["username"] || if(gitlab?, do: "oauth2", else: "x-access-token"),
       remote: entry["remote"],
-      api_url: entry["api_url"],
+      api_url: api_url,
       ca_cacertfile: entry["ca_cacertfile"],
       expires_in_days: entry["expires_in_days"] || @gitlab_default_days,
       secret: entry["secret"],
@@ -1018,6 +1029,13 @@ defmodule Wardmast.Worker.GitCredential do
   defp forge_req_options(opts) do
     Keyword.get_lazy(opts, :req_options, fn ->
       Application.get_env(:wardmast, :git_credential_req_options, [])
+    end)
+    |> then(fn req ->
+      # BND-11: the installation forge CA bundle, unless the caller named its own.
+      case Wardmast.Forge.Trust.connect_options() do
+        [] -> req
+        co -> Keyword.put_new(req, :connect_options, co)
+      end
     end)
   end
 

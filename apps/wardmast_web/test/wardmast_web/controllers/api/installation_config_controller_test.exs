@@ -145,6 +145,73 @@ defmodule WardmastWeb.Api.InstallationConfigControllerTest do
     end
   end
 
+  describe "coordinator.instructions parity (bd-bz5tbn)" do
+    setup do
+      on_exit(fn -> Settings.set_coordinator_instructions(nil) end)
+      {:ok, scope: operator_scope()}
+    end
+
+    defp operator_scope do
+      {:ok, s} = Scope.from_token(Scope.mint_coordinator(nil, operator: true))
+      s
+    end
+
+    test "a value set over REST reads back identically through the MCP tool", %{
+      conn: conn,
+      scope: scope
+    } do
+      text = "Always link the PR.\nNever merge on Fridays."
+
+      conn =
+        Plug.Conn.put_req_header(
+          conn,
+          "authorization",
+          "Bearer " <> Scope.mint_coordinator(nil, operator: true)
+        )
+
+      assert %{"data" => %{"override" => ^text}} =
+               conn
+               |> patch("/api/installation/config", %{
+                 "key" => "coordinator.instructions",
+                 "value" => text
+               })
+               |> json_response(200)
+
+      assert {:ok, item} =
+               Tools.installation_config_get(scope, %{"key" => "coordinator.instructions"})
+
+      assert item.override == text
+      assert item.value == text
+    end
+
+    test "a value set through the MCP tool reads back identically over REST, and clears", %{
+      conn: conn,
+      scope: scope
+    } do
+      assert {:ok, %{value: "from mcp"}} =
+               Tools.installation_config_set(scope, %{
+                 "key" => "coordinator.instructions",
+                 "value" => "from mcp"
+               })
+
+      assert %{"data" => %{"override" => "from mcp", "overridden" => true}} =
+               conn
+               |> get("/api/installation/config", %{"key" => "coordinator.instructions"})
+               |> json_response(200)
+
+      assert {:ok, %{value: nil}} =
+               Tools.installation_config_set(scope, %{
+                 "key" => "coordinator.instructions",
+                 "value" => nil
+               })
+
+      assert %{"data" => %{"overridden" => false}} =
+               conn
+               |> get("/api/installation/config", %{"key" => "coordinator.instructions"})
+               |> json_response(200)
+    end
+  end
+
   describe "operator-only keys (P-20, D-C-3)" do
     # One case per key class: the nodes.* enrolment keys (a URL, a boolean and
     # integers) and the two epic-floor scheduling switches.
@@ -155,7 +222,8 @@ defmodule WardmastWeb.Api.InstallationConfigControllerTest do
       {"nodes.fence_after_s", 45},
       {"nodes.lost_after_s", 120},
       {"scheduling_epic_floors_enabled", false},
-      {"scheduling_max_lifted_in_flight", 2}
+      {"scheduling_max_lifted_in_flight", 2},
+      {"coordinator.instructions", "Escalate P0s to the on-call."}
     ]
 
     setup do

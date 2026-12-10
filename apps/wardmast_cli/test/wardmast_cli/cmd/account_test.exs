@@ -1201,4 +1201,89 @@ defmodule WardmastCli.Cmd.AccountTest do
     assert out =~ "arb account"
     assert out =~ "merge"
   end
+
+  describe "endpoint flags" do
+    test "account create forwards endpoint_config flags" do
+      stub_routes([
+        {{"post", "/api/accounts"},
+         fn conn ->
+           {:ok, body, conn} = Plug.Conn.read_body(conn)
+           decoded = Jason.decode!(body)
+
+           assert decoded["provider"] == "claude"
+           assert decoded["slug"] == "corp-claude"
+
+           assert decoded["endpoint_config"] == %{
+                    "kind" => "vertex",
+                    "region" => "us-east5",
+                    "project_id" => "gov-proj-1",
+                    "model_map" => %{"sonnet" => "claude-sonnet-4-6@001"},
+                    "credential_ref" => "env:VERTEX_TOKEN"
+                  }
+
+           conn
+           |> Plug.Conn.put_status(201)
+           |> Req.Test.json(%{
+             "id" => "acct-ep",
+             "provider" => "claude",
+             "slug" => "corp-claude",
+             "endpoint_config" => decoded["endpoint_config"]
+           })
+         end}
+      ])
+
+      {out, _err, exit_code} =
+        capture(fn ->
+          Account.run(~w(create claude corp-claude
+            --endpoint-kind vertex
+            --endpoint-region us-east5
+            --endpoint-project-id gov-proj-1
+            --endpoint-model-map sonnet=claude-sonnet-4-6@001
+            --endpoint-credential-ref env:VERTEX_TOKEN))
+        end)
+
+      assert exit_code == 0
+      assert out =~ "created account claude:corp-claude"
+    end
+
+    test "account set updates endpoint_config and clears keys with --unset-endpoint" do
+      stub_routes([
+        {{"patch", "/api/accounts/corp-claude"},
+         fn conn ->
+           {:ok, body, conn} = Plug.Conn.read_body(conn)
+
+           assert Jason.decode!(body) == %{
+                    "endpoint_config" => %{
+                      "kind" => "bedrock",
+                      "region" => "us-gov-west-1",
+                      "base_url" => nil
+                    }
+                  }
+
+           conn
+           |> Plug.Conn.put_status(200)
+           |> Req.Test.json(%{
+             "id" => "acct-ep",
+             "provider" => "claude",
+             "slug" => "corp-claude",
+             "max_concurrent" => nil,
+             "quota_config" => %{},
+             "endpoint_config" => %{"kind" => "bedrock", "region" => "us-gov-west-1"},
+             "enabled" => true
+           })
+         end}
+      ])
+
+      {out, _err, exit_code} =
+        capture(fn ->
+          Account.run(~w(set corp-claude
+            --endpoint-kind bedrock
+            --endpoint-region us-gov-west-1
+            --unset-endpoint base_url))
+        end)
+
+      assert exit_code == 0
+      assert out =~ "bedrock"
+    end
+  end
 end

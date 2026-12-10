@@ -34,6 +34,23 @@ defmodule WardmastWeb.Api.ServerControllerTest do
     assert resp["loopback"] == false
   end
 
+  test "GET /api/server/db_encryption reports SC-28 posture without ever returning a key", %{
+    conn: conn
+  } do
+    System.put_env("WARDMAST_DB_KEY_REF", "file:/nonexistent/dbkey")
+    on_exit(fn -> System.delete_env("WARDMAST_DB_KEY_REF") end)
+
+    resp = conn |> get("/api/server/db_encryption") |> json_response(200)
+
+    assert resp["mode"] in ["sqlcipher", "volume", "none"]
+    assert is_boolean(resp["encrypted_at_rest"])
+    assert is_boolean(resp["cipher_available"])
+    assert resp["key_configured"] == true
+    assert resp["key_source"] == "ref"
+    assert resp["file"] in ["missing", "empty", "plaintext", "encrypted"]
+    refute Jason.encode!(resp) =~ "nonexistent"
+  end
+
   test "GET /api/server/fips reports the server's crypto FIPS mode and provider metadata", %{
     conn: conn
   } do
@@ -359,6 +376,54 @@ defmodule WardmastWeb.Api.ServerControllerTest do
                acct["credentials"]
 
       assert is_binary(expires)
+    end
+
+    test "reports effective endpoint per Claude account and flags unconfined workspace egress", %{
+      conn: conn
+    } do
+      {:ok, ws_open} =
+        Ash.create(Wardmast.Tasks.Workspace, %{
+          name: "ep-unconfined-ws",
+          config: %{"sandbox" => %{"backend" => "podman", "egress" => "open"}}
+        })
+
+      {:ok, ws_ok} =
+        Ash.create(Wardmast.Tasks.Workspace, %{
+          name: "ep-confined-ws",
+          config: %{"sandbox" => %{"backend" => "podman", "egress" => "none"}}
+        })
+
+      {:ok, corp} =
+        Wardmast.Accounts.create_account(%{
+          "provider" => "claude",
+          "slug" => "corp-bedrock",
+          "endpoint_config" => %{"kind" => "bedrock", "region" => "us-gov-west-1"}
+        })
+
+      {:ok, std} =
+        Wardmast.Accounts.create_account(%{
+          "provider" => "claude",
+          "slug" => "std-api"
+        })
+
+      {:ok, _} = Wardmast.Accounts.attach_workspace(ws_open.id, :claude, corp.id)
+      {:ok, _} = Wardmast.Accounts.attach_workspace(ws_ok.id, :claude, std.id)
+
+      resp = conn |> get("/api/server/claude_credentials") |> json_response(200)
+      assert is_list(resp["endpoints"])
+
+      assert corp_ep = Enum.find(resp["endpoints"], &(&1["account"] == "claude:corp-bedrock"))
+      assert corp_ep["kind"] == "bedrock"
+      assert corp_ep["effective_endpoint"] =~ "bedrock"
+      assert corp_ep["effective_endpoint"] =~ "us-gov-west-1"
+      assert corp_ep["allowlist"] == ["bedrock-runtime.us-gov-west-1.amazonaws.com:443"]
+      assert corp_ep["egress_confined"] == false
+      assert Enum.any?(corp_ep["egress_issues"], &(&1 =~ "ep-unconfined-ws"))
+
+      assert std_ep = Enum.find(resp["endpoints"], &(&1["account"] == "claude:std-api"))
+      assert std_ep["kind"] == "anthropic_api"
+      assert std_ep["allowlist"] == ["api.anthropic.com:443"]
+      assert std_ep["egress_confined"] == true
     end
   end
 

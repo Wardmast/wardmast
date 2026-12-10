@@ -434,6 +434,49 @@ defmodule Wardmast.Worker.ContainerSpawnTest do
       refute Map.has_key?(request.image, :pull)
     end
 
+    test "a node is sent the forge CA files and an env naming their in-container paths", ctx do
+      dir = Path.join(System.tmp_dir!(), "rs_ca_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      ca = Path.join(dir, "internal-ca.pem")
+      pem = "-----BEGIN CERTIFICATE-----\nTUFSS0VSLUlOVEVSTkFMLUNB\n-----END CERTIFICATE-----\n"
+      File.write!(ca, pem)
+      prev = Application.get_env(:wardmast, :forge_ca_bundle)
+      prev_c = Application.get_env(:wardmast, :forge_ca_combined_path)
+      Application.put_env(:wardmast, :forge_ca_bundle, ca)
+      Application.put_env(:wardmast, :forge_ca_combined_path, Path.join(dir, "combined.pem"))
+
+      on_exit(fn ->
+        for {k, v} <- [forge_ca_bundle: prev, forge_ca_combined_path: prev_c] do
+          if v,
+            do: Application.put_env(:wardmast, k, v),
+            else: Application.delete_env(:wardmast, k)
+        end
+
+        File.rm_rf!(dir)
+      end)
+
+      assert {:ok, request} = ContainerSpawn.prepare_remote(plan_opts(ctx, node: pull_node()))
+
+      assert {:ok, spec} =
+               ContainerSpawn.remote_spec(
+                 request,
+                 port_args(ctx, request, Wardmast.Forge.Trust.worker_env()),
+                 "run-ca"
+               )
+
+      sent = wire(spec)
+      cfg = Enum.find(sent["mounts"], &(&1["kind"] == "config_dir"))
+      envs = Map.merge(sent["env"], sent["secrets"])
+      assert Map.has_key?(cfg["files"], "forge-ca-bundle.pem")
+      assert Base.decode64!(cfg["files"]["forge-ca-configured.pem"]) == pem
+      assert envs["GIT_SSL_CAINFO"] == Path.join(cfg["path"], "forge-ca-bundle.pem")
+
+      assert envs["NODE_EXTRA_CA_CERTS"] ==
+               Path.join(cfg["path"], "forge-ca-configured.pem")
+
+      refute Jason.encode!(envs) =~ dir
+    end
+
     test "a machine node that pulls gets the ref, its CLI set and the pull credential, no CLI file",
          ctx do
       assert {:ok, request} =

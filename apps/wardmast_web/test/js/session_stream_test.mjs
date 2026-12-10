@@ -591,3 +591,24 @@ test("a nonsense lastSeq is ignored rather than put on the wire", () => {
     assert.equal(socket.channel0.joins[0].params.last_seq, null, `lastSeq: ${String(bad)}`)
   }
 })
+
+// -- HC T14: soft-keyboard key bar ---------------------------------------------
+
+test("sendKey pushes a named key, never bytes, on the key event", () => {
+  const { channel, stream } = connected()
+
+  assert.equal(stream.sendKey("esc"), true)
+  assert.equal(stream.sendKey("ctrl-c"), true)
+  assert.deepEqual(channel.pushesFor("key").map((p) => p.payload), [
+    { key: "esc" },
+    { key: "ctrl-c" }
+  ])
+  assert.equal(channel.pushesFor("stdin").length, 0)
+})
+
+test("sendKey is refused for a finished stream and a transcript", () => {
+  const { channel, stream } = connected()
+  stream.detach()
+  assert.equal(stream.sendKey("esc"), false)
+  assert.equal(channel.pushesFor("key").length, 0)
+})

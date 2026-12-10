@@ -440,6 +440,7 @@ defmodule WardmastWeb.Router do
     post("/server/update_check", ServerController, :update_check)
     get("/server/bind_address", ServerController, :bind_address)
     get("/server/fips", ServerController, :fips)
+    get("/server/db_encryption", ServerController, :db_encryption)
     get("/server/worker_jail_unmask", ServerController, :worker_jail_unmask)
     get("/server/agy_write_jail", ServerController, :agy_write_jail)
     get("/server/agy_models", ServerController, :agy_models)
@@ -461,6 +462,7 @@ defmodule WardmastWeb.Router do
     get("/server/podman_sandbox", ServerController, :podman_sandbox)
     get("/server/worker_memory", ServerController, :worker_memory)
     get("/server/worker_trust", ServerController, :worker_trust)
+    get("/server/forge_reach", ServerController, :forge_reach)
     get("/server/dashboard_auth", ServerController, :dashboard_auth)
 
     # Dashboard login (bd-3gycsz): backs `arb dashboard login`.

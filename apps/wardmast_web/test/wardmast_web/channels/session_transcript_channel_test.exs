@@ -140,6 +140,12 @@ defmodule WardmastWeb.SessionTranscriptChannelTest do
       assert_reply(ref, :error, %{code: "read_only"})
     end
 
+    test "refuses the key bar", %{socket: socket} do
+      ref = push(socket, "key", %{"key" => "esc"})
+
+      assert_reply(ref, :error, %{code: "read_only"})
+    end
+
     test "refuses redraw", %{socket: socket} do
       ref = push(socket, "redraw", %{})
 

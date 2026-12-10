@@ -168,6 +168,74 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.BackupTest do
     end
   end
 
+  describe "with database encryption configured (BND-8)" do
+    @encrypted :crypto.strong_rand_bytes(4096)
+
+    setup %{home: home} do
+      File.write!(
+        Path.join(home, "wardmast.env"),
+        "WARDMAST_DB_KEY_REF=file:/run/secrets/dbkey\n"
+      )
+
+      System.delete_env("WARDMAST_DB_KEY")
+      System.delete_env("WARDMAST_DB_KEY_REF")
+      :ok
+    end
+
+    test "encryption_configured?/0 reads the env file and the process env", %{home: home} do
+      assert Backup.encryption_configured?()
+
+      File.write!(Path.join(home, "wardmast.env"), "SECRET_KEY_BASE=x\n")
+      refute Backup.encryption_configured?()
+
+      System.put_env("WARDMAST_DB_KEY", "abc")
+      on_exit(fn -> System.delete_env("WARDMAST_DB_KEY") end)
+      assert Backup.encryption_configured?()
+    end
+
+    test "an encrypted snapshot (no SQLite header) is accepted, and the env file reaches the eval",
+         %{release_dir: rd, db: db} do
+      File.write!(db, @encrypted)
+      backup_runner(content: @encrypted)
+
+      assert {:ok, %{path: path}} = Backup.take(rd, "v2")
+      assert File.read!(path) == @encrypted
+
+      assert_received {:cmd, _bin, _args, opts}
+      assert Map.new(opts[:env])["WARDMAST_DB_KEY_REF"] == "file:/run/secrets/dbkey"
+    end
+
+    test "a snapshot that is plain SQLite is refused: it would be a plaintext copy of the database",
+         %{home: home, release_dir: rd, db: db} do
+      File.write!(db, @encrypted)
+      backup_runner(content: @magic <> "plaintext leak")
+
+      assert {:error, msg} = Backup.take(rd, "v2")
+      assert msg =~ "encrypted"
+      assert Path.wildcard(Path.join(home, "snapshots/*.sqlite3")) == []
+    end
+
+    test "restore!/3 puts an encrypted snapshot back and refuses a plaintext one",
+         %{home: home, db: db} do
+      backup = Path.join(home, "enc.sqlite3")
+      File.write!(backup, @encrypted)
+      File.write!(db, @encrypted <> "newer")
+
+      assert {:ok, %{failed_db: failed}} = Backup.restore!(backup, db, "v2")
+      assert File.read!(db) == @encrypted
+      assert File.read!(failed) == @encrypted <> "newer"
+
+      plain = Path.join(home, "plain.sqlite3")
+      File.write!(plain, @magic <> "plain")
+
+      assert_raise WardmastCli.Output.Halt, fn ->
+        capture_io(:stderr, fn -> Backup.restore!(plain, db, "v2") end)
+      end
+
+      assert File.read!(db) == @encrypted
+    end
+  end
+
   describe "restore!/3" do
     test "replaces the database, keeping the failed one (and its WAL) aside",
          %{home: home, db: db} do

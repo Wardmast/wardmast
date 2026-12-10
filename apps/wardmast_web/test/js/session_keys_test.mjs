@@ -286,3 +286,38 @@ test("a keystroke anywhere else on the page is not", () => {
   assert.equal(insideTerminal(null), false)
   assert.equal(insideTerminal({}), false)
 })
+
+// HC T14: the dock's on-screen Paste button, for soft keyboards with no
+// Ctrl+Shift+V.
+import { pasteClipboard } from "../../assets/js/session_keys.mjs"
+
+test("pasteClipboard reads the clipboard and pastes through the terminal", async () => {
+  const term = fakeTerm()
+  assert.equal(await pasteClipboard({ term, clipboard: fakeClipboard() }), true)
+  assert.deepEqual(term.pasted, [CLIPBOARD_TEXT])
+})
+
+test("pasteClipboard reports an unreadable clipboard instead of swallowing it", async () => {
+  const errors = []
+  const term = fakeTerm()
+  const error = new Error("denied")
+
+  assert.equal(
+    await pasteClipboard({
+      term,
+      clipboard: fakeClipboard({ read: error }),
+      onClipboardError: (e) => errors.push(e)
+    }),
+    false
+  )
+  assert.deepEqual(errors, [error])
+  assert.deepEqual(term.pasted, [])
+
+  // No async clipboard at all (insecure origin): same report, no throw.
+  const missing = []
+  assert.equal(
+    await pasteClipboard({ term, clipboard: undefined, onClipboardError: (e) => missing.push(e) }),
+    false
+  )
+  assert.equal(missing.length, 1)
+})

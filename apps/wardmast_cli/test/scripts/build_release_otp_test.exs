@@ -90,4 +90,10 @@ defmodule WardmastCli.Scripts.BuildReleaseOtpTest do
     assert out =~ "FIPS_MODE=1"
     assert out =~ "OPENSSL_TARGET=linux-x86_64"
   end
+
+  test "FIPS verify probe accepts both notsup shapes (OTP 29 raises a 3-tuple)" do
+    src = File.read!(@script)
+    assert src =~ "error:notsup -> ok"
+    assert src =~ "error:{notsup, _, _} -> ok"
+  end
 end
