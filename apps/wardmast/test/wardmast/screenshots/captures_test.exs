@@ -84,6 +84,17 @@ defmodule Wardmast.Screenshots.CapturesTest do
       assert %{attempts: 2, last_captured: %{head_sha: "h1"}} = Captures.history("bd-t1")
       assert %{attempts: 0, last_captured: nil} = Captures.history("bd-none")
     end
+
+    # bd-bimkot: the gate records a capture it could not even attempt, so it is never silent; a
+    # row that booted nothing must not spend `max_captures_per_ticket`.
+    test "a capture that could not be attempted (config_invalid, no_checkout) is not an attempt" do
+      for {code, head} <- [config_invalid: "h1", no_checkout: "h2"] do
+        {:ok, rec} = Captures.begin_attempt(%{@attrs | head_sha: head, config_hash: ""})
+        Captures.finish(rec, {:error, Failure.new(code, "why")})
+      end
+
+      assert %{attempts: 0, last_captured: nil} = Captures.history("bd-t1")
+    end
   end
 
   # bd-5eegxz: whether captures in this workspace work at all, so a worker is not looped over a
@@ -130,6 +141,15 @@ defmodule Wardmast.Screenshots.CapturesTest do
       finish!({:skipped, {:plan_skip, "copy only"}}, 1)
       finish!({:error, Failure.new(:manifest_invalid, "bad")}, 2)
       finish!({:skipped, :no_ui_paths}, 3)
+      assert Captures.health("ws-1") == :unknown
+    end
+
+    # bd-bimkot: a config that did not validate, or a run with no checkout, booted nothing: it
+    # says nothing about whether the capture works once the config or checkout is there.
+    test "a capture that could not be attempted says nothing about the capture" do
+      finish!({:error, Failure.new(:config_invalid, "screenshots.start_cmd is required")}, 1)
+      finish!({:error, Failure.new(:no_checkout, "no worktree")}, 2)
+      finish!({:error, Failure.new(:config_invalid, "screenshots.start_cmd is required")}, 3)
       assert Captures.health("ws-1") == :unknown
     end
   end

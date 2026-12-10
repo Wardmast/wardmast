@@ -129,6 +129,14 @@ defmodule Wardmast.Screenshots.Capture do
   def run(%{config: %Config{} = config} = input, opts \\ []) do
     case Config.diff_touches_ui_paths?(config, input.repo_path, input.base_sha, input.head_sha) do
       {:ok, false} ->
+        # bd-bimkot: this skip writes no capture.json, so the journal is where it says which diff
+        # it compared with which globs (a ui_paths that misses the UI looks like no capture at all).
+        Logger.info(
+          "Screenshots.Capture #{input.task_id}: no capture: the diff " <>
+            "#{String.slice(input.base_sha, 0, 12)}..#{String.slice(input.head_sha, 0, 12)} " <>
+            "touches none of ui_paths #{inspect(config.ui_paths)}"
+        )
+
         {:skipped, :no_ui_paths}
 
       {:ok, true} ->

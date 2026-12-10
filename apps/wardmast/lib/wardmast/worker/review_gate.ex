@@ -2646,12 +2646,30 @@ defmodule Wardmast.Worker.ReviewGate do
 
     case plan do
       :skip ->
+        Logger.info(
+          "ReviewGate: no UI screenshots for task=#{state.task_id} repo=#{state.repo}: no " <>
+            "screenshots config resolves for this repo (none set, or enabled: false)"
+        )
+
         ci_proceed(%{state | screenshot_context: nil})
 
+      # bd-bimkot: the repo has screenshots configured but this run cannot be captured (its config
+      # does not validate, or the gate has no checkout to read). That was a silent `:skip`, which
+      # is how #1777's first fix shipped to zero captures and no trace of why.
+      {:unavailable, failure} ->
+        screenshot_unavailable(state, failure)
+
       {:cached, outcome} ->
+        screenshot_log(state, state.head_sha, "already settled for this head: ", outcome)
         screenshot_route(state, outcome, reuse_meta(state))
 
       {:reuse, outcome, meta} ->
+        Logger.info(
+          "ReviewGate: screenshot capture for task=#{state.task_id} at " <>
+            "#{short_sha(state.head_sha)}: reusing the set taken at #{short_sha(meta.from)} " <>
+            "(#{meta.reason})"
+        )
+
         screenshot_record_skip(state, meta)
         screenshot_route(state, outcome, meta)
 
@@ -2668,6 +2686,13 @@ defmodule Wardmast.Worker.ReviewGate do
 
   defp start_screenshot_capture(state, job) do
     head = job.input.head_sha
+
+    Logger.info(
+      "ReviewGate: capturing UI screenshots for task=#{state.task_id} repo=#{state.repo} " <>
+        "at #{short_sha(head)} (base #{short_sha(job.input.base_sha)}, plan " <>
+        "#{Map.get(job.input, :plan_path) || "none"})"
+    )
+
     state = cancel_screenshot_task(state)
     # Also covers a row a previous gate instance left `running` when it died.
     _ = screenshot_db(fn -> Captures.supersede(state.task_id, head) end)
@@ -2815,6 +2840,51 @@ defmodule Wardmast.Worker.ReviewGate do
     end)
   end
 
+  # A capture that could not even be attempted is still an outcome: the journal, the lifecycle
+  # record, the coordinator's alert and the reviewer's brief each say why, as for a capture that
+  # ran and failed (`ScreenshotGate.classify/1` files both codes under infrastructure).
+  defp screenshot_unavailable(state, failure) do
+    Logger.warning(
+      "ReviewGate: no screenshot capture for task=#{state.task_id} repo=#{state.repo} " <>
+        "(#{failure.code}): #{failure.message}"
+    )
+
+    outcome = {:error, failure}
+
+    _ =
+      screenshot_db(fn ->
+        with {:ok, record} <-
+               Captures.begin_attempt(%{
+                 task_id: state.task_id,
+                 workspace_id: state.workspace_id,
+                 head_sha: state.head_sha || "",
+                 base_sha: state.base_sha || "",
+                 config_hash: ""
+               }) do
+          Captures.finish(record, outcome)
+        end
+      end)
+
+    screenshot_alert(state, outcome)
+    state |> screenshot_notice(outcome) |> screenshot_route(outcome)
+  end
+
+  # bd-bimkot: one journal line per capture outcome (a failure at warning), so no capture that
+  # ran, skipped, died or was reused is silent.
+  defp screenshot_log(state, head, prefix, outcome) do
+    line =
+      "ReviewGate: screenshot capture for task=#{state.task_id} at #{short_sha(head)}: " <>
+        prefix <> ScreenshotGate.describe_outcome(outcome)
+
+    case outcome do
+      {:error, _} -> Logger.warning(line)
+      _ -> Logger.info(line)
+    end
+  end
+
+  defp short_sha(sha) when is_binary(sha), do: String.slice(sha, 0, 12)
+  defp short_sha(_sha), do: "(none)"
+
   defp screenshot_finish_record(%{record: %{} = record}, outcome),
     do: screenshot_db(fn -> Captures.finish(record, outcome) end)
 
@@ -2829,6 +2899,26 @@ defmodule Wardmast.Worker.ReviewGate do
       {_, {:ok, failure}} -> ScreenshotAlert.raise_failure(state, failure)
       {{:ok, _result}, :none} -> ScreenshotAlert.clear(state)
       _ -> :ok
+    end
+  end
+
+  # bd-bimkot: a review that goes ahead without the screenshots it was owed says why on the
+  # ticket itself (a `:system` entry on its thread, as the CI fallback does), not only in the
+  # reviewer's brief and the coordinator's alert. Like the alert, only a fresh outcome does.
+  defp screenshot_notice(state, outcome) do
+    case ScreenshotGate.infrastructure_failure(outcome) do
+      {:ok, failure} ->
+        record_thread(
+          state,
+          :system,
+          "Round #{state.round}: no UI screenshots (#{failure.code})",
+          "UI screenshots could not be captured for this round: #{failure.message}. The " <>
+            "review went ahead without them: this is a capture-infrastructure failure, not " <>
+            "the worker's doing."
+        )
+
+      :none ->
+        state
     end
   end
 
@@ -4079,15 +4169,19 @@ defmodule Wardmast.Worker.ReviewGate do
   def handle_info({ref, outcome}, %{screenshot_task: %{ref: ref}} = state)
       when is_reference(ref) do
     Process.demonitor(ref, [:flush])
+    screenshot_log(state, state.screenshot_task.head_sha, "", outcome)
     screenshot_finish_record(state.screenshot_task, outcome)
     screenshot_alert(state, outcome)
+    state = screenshot_notice(state, outcome)
     screenshot_route(%{state | screenshot_task: nil}, outcome)
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{screenshot_task: %{ref: ref}} = state) do
     failure = CaptureFailure.new(:shot_failed, "the capture task died: #{inspect(reason)}")
+    screenshot_log(state, state.screenshot_task.head_sha, "", {:error, failure})
     screenshot_finish_record(state.screenshot_task, {:error, failure})
     screenshot_alert(state, {:error, failure})
+    state = screenshot_notice(state, {:error, failure})
     screenshot_route(%{state | screenshot_task: nil}, {:error, failure})
   end
 

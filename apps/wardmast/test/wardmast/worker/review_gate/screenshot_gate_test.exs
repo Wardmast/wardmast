@@ -7,6 +7,8 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGateTest do
 
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Wardmast.Screenshots.Capture.Failure
   alias Wardmast.Worker.ReviewGate.ScreenshotGate
 
@@ -42,10 +44,33 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGateTest do
     test "a repo with no screenshots config is not checked at all", %{tmp_dir: tmp} do
       assert ScreenshotGate.plan(state(tmp), workspace(nil)) == :skip
       assert ScreenshotGate.plan(state(tmp), nil) == :skip
+      assert ScreenshotGate.plan(state(tmp, %{worktree_path: nil}), workspace(nil)) == :skip
     end
 
-    test "a gate with no worktree has nothing to capture from", %{tmp_dir: tmp} do
-      assert ScreenshotGate.plan(state(tmp, %{worktree_path: nil}), workspace(@block)) == :skip
+    # bd-bimkot: these were silent `:skip`s, so a screenshot-enabled repo whose gate lacked one of
+    # them got no capture, no log line, no record and no word to anyone.
+    test "a gate with no worktree cannot capture, and says so", %{tmp_dir: tmp} do
+      assert {:unavailable, %Failure{code: :no_checkout, message: message} = failure} =
+               ScreenshotGate.plan(state(tmp, %{worktree_path: nil}), workspace(@block))
+
+      assert message =~ "no worktree"
+      assert ScreenshotGate.classify(failure) == :infrastructure
+    end
+
+    test "a head or a merge-base the gate could not resolve is said, not skipped",
+         %{tmp_dir: tmp} do
+      assert {:unavailable, %Failure{code: :no_checkout, message: head}} =
+               ScreenshotGate.plan(state(tmp, %{head_sha: nil}), workspace(@block))
+
+      assert head =~ "head commit"
+
+      no_base = state(tmp, %{base_sha: nil, target_branch: "develop"})
+
+      assert {:unavailable, %Failure{code: :no_checkout, message: base}} =
+               ScreenshotGate.plan(no_base, workspace(@block))
+
+      assert base =~ "merge-base"
+      assert base =~ "origin/develop"
     end
 
     test "a configured repo yields a capture job reading the worktree's own manifest",
@@ -91,8 +116,20 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGateTest do
       assert ScreenshotGate.plan(st, workspace(@block)) == {:cached, checked.outcome}
     end
 
-    test "a config block that does not validate leaves today's behaviour", %{tmp_dir: tmp} do
-      assert ScreenshotGate.plan(state(tmp), workspace(%{"ui_paths" => "nope"})) == :skip
+    test "a config block that does not validate is a capture-infrastructure failure naming why",
+         %{tmp_dir: tmp} do
+      assert {:unavailable,
+              %Failure{code: :config_invalid, message: message, detail: [_ | _]} = failure} =
+               ScreenshotGate.plan(state(tmp), workspace(%{"ui_paths" => "nope"}))
+
+      assert message =~ "does not validate"
+      assert message =~ "ui_paths"
+      assert message =~ "trib/repo"
+
+      # Not the worker's doing: the review proceeds, and the reviewer is told why.
+      assert ScreenshotGate.classify(failure) == :infrastructure
+      assert {:proceed, brief} = ScreenshotGate.route({:error, failure})
+      assert brief =~ "does not validate"
     end
   end
 
@@ -369,6 +406,68 @@ defmodule Wardmast.Worker.ReviewGate.ScreenshotGateTest do
 
       assert ScreenshotGate.run(job, fn _i, _o -> {:skipped, :no_ui_paths} end) ==
                {:skipped, :no_ui_paths}
+    end
+
+    # bd-bimkot: a crash reached the reviewer and the record as one line, and the journal not at
+    # all, so nobody could see where the capture broke.
+    test "a capture that crashes is logged with the task and where it crashed", %{tmp_dir: tmp} do
+      {:run, job} = ScreenshotGate.plan(state(tmp), workspace(@block))
+
+      log =
+        capture_log(fn ->
+          assert {:error, %Failure{code: :shot_failed}} =
+                   ScreenshotGate.run(job, fn _input, _opts -> raise "no chromium" end)
+        end)
+
+      assert log =~ "ScreenshotGate #{job.input.task_id}: the capture crashed: no chromium"
+      assert log =~ "screenshot_gate_test.exs"
+    end
+
+    test "a capture that exits is logged with the task and the reason", %{tmp_dir: tmp} do
+      {:run, job} = ScreenshotGate.plan(state(tmp), workspace(@block))
+
+      log =
+        capture_log(fn ->
+          assert {:error, %Failure{code: :shot_failed}} =
+                   ScreenshotGate.run(job, fn _input, _opts -> exit(:browser_gone) end)
+        end)
+
+      assert log =~ "ScreenshotGate #{job.input.task_id}: the capture exited: :browser_gone"
+    end
+  end
+
+  # bd-bimkot: the one line the ReviewGate's journal gives every capture outcome.
+  describe "describe_outcome/1" do
+    test "a set says how many pairs it has" do
+      assert ScreenshotGate.describe_outcome({:ok, %{pairs: [%{}, %{}]}}) ==
+               "captured 2 pair(s)"
+    end
+
+    test "a skip says why, in words" do
+      assert ScreenshotGate.describe_outcome({:skipped, :no_ui_paths}) ==
+               "skipped: the change touches none of the repo's ui_paths"
+
+      assert ScreenshotGate.describe_outcome({:skipped, {:plan_skip, "copy only"}}) ==
+               "skipped (plan_skip): copy only"
+
+      assert ScreenshotGate.describe_outcome({:skipped, {:cap_reached, 3}}) ==
+               "skipped (cap_reached): 3"
+    end
+
+    test "a failure names its code, side and message" do
+      failure =
+        Failure.new(
+          :shot_failed,
+          "home: page.goto: net::ERR_EMPTY_RESPONSE (host probe: refused)",
+          role: "after"
+        )
+
+      assert ScreenshotGate.describe_outcome({:error, failure}) ==
+               "failed (shot_failed, after): home: page.goto: net::ERR_EMPTY_RESPONSE " <>
+                 "(host probe: refused)"
+
+      assert ScreenshotGate.describe_outcome({:error, Failure.new(:no_checkout, "no worktree")}) ==
+               "failed (no_checkout): no worktree"
     end
   end
 
