@@ -38,7 +38,7 @@ defmodule Wardmast.Release.BackupTest do
     {src, _conn} = live_db(dir, 25)
     dest = Path.join([dir, "snapshots", "wardmast-pre-v1.sqlite3"])
 
-    assert {:ok, %{path: ^dest, bytes: bytes}} = Backup.take(src, dest)
+    assert {:ok, %{path: ^dest, bytes: bytes}} = Backup.take(src, dest, nil)
     assert bytes > 0
     assert count_rows(dest) == 25
   end
@@ -47,7 +47,7 @@ defmodule Wardmast.Release.BackupTest do
     {src, conn} = live_db(dir, 3)
     dest = Path.join(dir, "b.sqlite3")
 
-    assert {:ok, _} = Backup.take(src, dest)
+    assert {:ok, _} = Backup.take(src, dest, nil)
 
     # The live connection can still write after the backup.
     assert :ok = Sqlite3.execute(conn, "INSERT INTO t (v) VALUES ('after')")
@@ -60,7 +60,7 @@ defmodule Wardmast.Release.BackupTest do
     dest = Path.join(dir, "exists.sqlite3")
     File.write!(dest, "precious")
 
-    assert {:error, {:dest_exists, ^dest}} = Backup.take(src, dest)
+    assert {:error, {:dest_exists, ^dest}} = Backup.take(src, dest, nil)
     assert File.read!(dest) == "precious"
   end
 
@@ -76,14 +76,14 @@ defmodule Wardmast.Release.BackupTest do
     File.write!(src, String.duplicate("not a database ", 1000))
     dest = Path.join(dir, "b.sqlite3")
 
-    assert {:error, _reason} = Backup.take(src, dest)
+    assert {:error, _reason} = Backup.take(src, dest, nil)
     refute File.exists?(dest)
   end
 
   test "integrity_check/1 rejects a corrupted file", %{dir: dir} do
     {src, conn} = live_db(dir, 200)
     dest = Path.join(dir, "b.sqlite3")
-    {:ok, _} = Backup.take(src, dest)
+    {:ok, _} = Backup.take(src, dest, nil)
     Sqlite3.close(conn)
 
     # Smash a data page in the middle of the copy.
@@ -98,7 +98,7 @@ defmodule Wardmast.Release.BackupTest do
   test "integrity_check/1 passes on a good backup", %{dir: dir} do
     {src, _conn} = live_db(dir, 10)
     dest = Path.join(dir, "b.sqlite3")
-    {:ok, _} = Backup.take(src, dest)
+    {:ok, _} = Backup.take(src, dest, nil)
     assert :ok = Backup.integrity_check(dest)
   end
 end
