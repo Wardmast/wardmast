@@ -217,8 +217,18 @@ defmodule Wardmast.Quota.OAuthUsage do
   # ---- HTTP ----------------------------------------------------------------
 
   defp request(token, cooldown_key, now_ms, opts) do
-    base = Keyword.get(opts, :base_url, @default_base_url)
+    base =
+      Keyword.get(opts, :base_url) || Wardmast.Env.get("WARDMAST_CLAUDE_USAGE_URL") ||
+        @default_base_url
 
+    if Wardmast.BoundaryMode.quota_usage_allowed?(:claude, base_url: base) do
+      do_request(base, token, cooldown_key, now_ms, opts)
+    else
+      {:error, :boundary_mode}
+    end
+  end
+
+  defp do_request(base, token, cooldown_key, now_ms, opts) do
     full_opts =
       [
         method: :get,

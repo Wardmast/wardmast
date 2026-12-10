@@ -114,7 +114,9 @@ defmodule Wardmast.Settings.Installation do
     :dashboard_dismissed_deploy,
     :first_run_wizard,
     :crash_reporting_enabled,
-    :crash_reporting_install_id
+    :crash_reporting_install_id,
+    :boundary_mode,
+    :boundary_registry_prefix
   ]
 
   actions do
@@ -454,6 +456,20 @@ defmodule Wardmast.Settings.Installation do
       allow_nil? true
 
       description "Random per-install UUID attached to opt-in crash reports; resettable by the operator."
+    end
+
+    attribute :boundary_mode, :boolean do
+      public? true
+      allow_nil? true
+
+      description "BND-2: disable every egress Wardmast initiates outside explicitly configured endpoints; nil/false = off, true = on."
+    end
+
+    attribute :boundary_registry_prefix, :string do
+      public? true
+      allow_nil? true
+
+      description "BND-2: internal registry prefix (host[:port][/path]) used to mirror worker/controller/sidecar images in boundary mode."
     end
 
     create_timestamp :created_at

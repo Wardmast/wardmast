@@ -17,6 +17,16 @@ defmodule Wardmast.CrashReporting.Transport.AppSignal do
   @impl true
   def send_report(payload, %{endpoint: endpoint, api_key: api_key} = config)
       when is_map(payload) and is_binary(endpoint) and is_binary(api_key) and api_key != "" do
+    if Wardmast.BoundaryMode.crash_reporting_allowed?() do
+      do_send_report(payload, endpoint, api_key, config)
+    else
+      {:error, {:permanent, :boundary_mode}}
+    end
+  end
+
+  def send_report(_payload, _config), do: {:error, {:permanent, :unconfigured}}
+
+  defp do_send_report(payload, endpoint, api_key, config) do
     bounded = enforce_max_size(payload, @max_body_bytes)
 
     opts =
@@ -48,8 +58,6 @@ defmodule Wardmast.CrashReporting.Transport.AppSignal do
   rescue
     e -> {:error, {:transient, e}}
   end
-
-  def send_report(_payload, _config), do: {:error, {:permanent, :unconfigured}}
 
   @doc false
   @spec enforce_max_size(map(), pos_integer()) :: map()

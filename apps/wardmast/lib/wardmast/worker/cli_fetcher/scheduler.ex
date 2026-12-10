@@ -34,7 +34,9 @@ defmodule Wardmast.Worker.CliFetcher.Scheduler do
 
   use GenServer
 
+  alias Wardmast.BoundaryMode
   alias Wardmast.Worker.CliFetcher
+  alias Wardmast.BoundaryMode
   alias Wardmast.Worker.CliFetcher.Bump
 
   require Logger
@@ -102,18 +104,27 @@ defmodule Wardmast.Worker.CliFetcher.Scheduler do
   end
 
   @impl true
-  def handle_call(:status, _from, state), do: {:reply, state.report, state}
+  def handle_call(:status, _from, state) do
+    if allowed?(state), do: {:reply, state.report, state}, else: {:reply, @empty, state}
+  end
 
-  def handle_call(:run_now, from, state),
-    do: {:noreply, state |> start_run() |> Map.update!(:waiters, &[from | &1])}
+  def handle_call(:run_now, from, state) do
+    if allowed?(state) do
+      {:noreply, state |> start_run() |> Map.update!(:waiters, &[from | &1])}
+    else
+      {:reply, @empty, state}
+    end
+  end
 
   @impl true
   def handle_info(:tick, state) do
     Process.send_after(self(), :tick, state.interval_ms)
-    {:noreply, start_run(state)}
+    if allowed?(state), do: {:noreply, start_run(state)}, else: {:noreply, state}
   end
 
-  def handle_info(:fill, state), do: {:noreply, start_run(state, :fill)}
+  def handle_info(:fill, state) do
+    if allowed?(state), do: {:noreply, start_run(state, :fill)}, else: {:noreply, state}
+  end
 
   # The boot fill reports only what it cached; it is not the daily job, so it
   # leaves `checked_at` and the upstream view alone.
@@ -191,14 +202,22 @@ defmodule Wardmast.Worker.CliFetcher.Scheduler do
   defp latest_version({:ok, version}), do: version
   defp latest_version(_), do: nil
 
-  defp enabled?(opts) do
-    case Keyword.fetch(opts, :enabled) do
-      {:ok, flag} ->
-        flag == true
+  defp allowed?(state) do
+    not BoundaryMode.enabled?() or BoundaryMode.cli_fetcher_allowed?(state.fetch_opts)
+  end
 
-      :error ->
-        config(:enabled, false) == true and Wardmast.Env.get("WARDMAST_CLI_FETCHER") != "0"
-    end
+  defp enabled?(opts) do
+    configured? =
+      case Keyword.fetch(opts, :enabled) do
+        {:ok, flag} ->
+          flag == true
+
+        :error ->
+          config(:enabled, false) == true and Wardmast.Env.get("WARDMAST_CLI_FETCHER") != "0"
+      end
+
+    fetch_opts = Keyword.get(opts, :fetch_opts, [])
+    configured? and (not BoundaryMode.enabled?() or BoundaryMode.cli_fetcher_allowed?(fetch_opts))
   end
 
   defp config(key, default),

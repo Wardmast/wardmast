@@ -100,12 +100,23 @@ defmodule WardmastWeb.CssTokensTest do
     assert root_block =~ "--nav-rail-page-inset: 0px"
   end
 
-  test "Geist and Geist Mono are loaded" do
-    assert @css_path
-           |> File.read!()
-           |> String.contains?("fonts.googleapis.com")
+  test "Geist and Geist Mono are loaded from bundled local fonts" do
+    css = File.read!(@css_path)
+    fonts_css_path = Path.expand("../../assets/css/fonts.css", __DIR__)
 
-    assert File.read!(@css_path) =~ "Geist"
-    assert File.read!(@css_path) =~ "Geist+Mono"
+    refute css =~ "fonts.googleapis.com"
+    refute css =~ "fonts.gstatic.com"
+    assert css =~ "Geist"
+    assert css =~ "Geist Mono"
+    assert css =~ ~s(@import "./fonts.css")
+
+    assert File.exists?(fonts_css_path)
+    fonts_css = File.read!(fonts_css_path)
+    refute fonts_css =~ "fonts.googleapis.com"
+    refute fonts_css =~ "fonts.gstatic.com"
+    assert fonts_css =~ "font-family: \"Geist\""
+    assert fonts_css =~ "font-family: \"Geist Mono\""
+    assert fonts_css =~ "/fonts/geist-latin-wght-normal.woff2"
+    assert fonts_css =~ "/fonts/geist-mono-latin-wght-normal.woff2"
   end
 end

@@ -14,7 +14,8 @@ defmodule Wardmast.Settings.RegistryTest do
            nodes.fence_after_s nodes.lost_after_s nodes.registry nodes.chart_ref nodes.registry_username
            nodes.registry_password nodes.registry_insecure nodes.registry_public_ok nodes.registry.publish_timeout_ms
            nodes.registry_pull_username nodes.registry_pull_password
-           worker.cli.versions worker.cli.manual worker.cli_set.hold worker.image.local_published)
+           worker.cli.versions worker.cli.manual worker.cli_set.hold worker.image.local_published
+           boundary_mode boundary.registry_prefix)
 
   test "keys/0 lists every installation setting" do
     assert Registry.keys() == @keys
@@ -374,7 +375,8 @@ defmodule Wardmast.Settings.RegistryTest do
                       nodes.fence_after_s nodes.lost_after_s nodes.registry nodes.registry_username
                       nodes.registry_password nodes.registry_insecure nodes.registry_public_ok nodes.registry.publish_timeout_ms nodes.chart_ref
                       nodes.registry_pull_username nodes.registry_pull_password
-                      worker.cli.versions worker.cli.manual worker.cli_set.hold worker.image.local_published)
+                      worker.cli.versions worker.cli.manual worker.cli_set.hold worker.image.local_published
+           boundary_mode boundary.registry_prefix)
 
     test "operator_only_keys/0 is the schema's operator-only set" do
       assert Enum.sort(Registry.operator_only_keys()) == Enum.sort(@operator_only)

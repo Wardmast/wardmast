@@ -56,6 +56,7 @@ defmodule Wardmast.NodeAgent.K8s.InstallManifest do
     Quota
   }
 
+  alias Wardmast.BoundaryMode
   alias Wardmast.Nodes
 
   @default_namespace "wardmast-workers"
@@ -295,13 +296,19 @@ defmodule Wardmast.NodeAgent.K8s.InstallManifest do
         end
       end)
 
-    if parsed != [] and Enum.all?(parsed, &registry_entry?/1) and
-         length(Enum.uniq_by(parsed, &String.trim_trailing(&1.prefix, "/"))) == length(parsed),
-       do: {:ok, parsed},
-       else:
-         {:error,
-          "must be comma separated prefix=secret pairs, each prefix a registry path ending in / " <>
-            "(registry.gitlab.com/my-app/=gitlab-my-app), listed once"}
+    cond do
+      parsed == [] or not Enum.all?(parsed, &registry_entry?/1) or
+          length(Enum.uniq_by(parsed, &String.trim_trailing(&1.prefix, "/"))) != length(parsed) ->
+        {:error,
+         "must be comma separated prefix=secret pairs, each prefix a registry path ending in / " <>
+           "(registry.gitlab.com/my-app/=gitlab-my-app), listed once"}
+
+      BoundaryMode.enabled?() and Enum.any?(parsed, &BoundaryMode.public_image?(&1.prefix)) ->
+        {:error, "public registries are refused in boundary mode"}
+
+      true ->
+        {:ok, parsed}
+    end
   end
 
   defp registry_entry?(%{prefix: prefix, pull_secret: secret}) do
@@ -381,45 +388,50 @@ defmodule Wardmast.NodeAgent.K8s.InstallManifest do
   """
   @spec documents(spec(), server()) :: %{bootstrap: [map()], node: [map()]}
   def documents(spec, server) do
-    {:ok, deployment} =
-      ControllerManifest.deployment(
-        image: Keyword.fetch!(server, :image),
-        primary_url: Keyword.fetch!(server, :primary_url),
-        node_name: spec.node_name,
-        namespace: spec.namespace,
-        reach: spec.reach,
-        proxy_url: spec.proxy_url,
-        self_upgrade: spec.self_upgrade
-      )
+    {:ok, docs} = build_documents(spec, server)
+    docs
+  end
 
-    %{
-      bootstrap:
-        [namespace(spec)] ++
-          priority_classes() ++
-          [quota(spec), limit_range(spec)] ++
-          network_policies(spec, server) ++ admission(spec, server),
-      node: [
-        service_account("wardmast-controller", spec.namespace, true),
-        service_account("wardmast-worker", spec.namespace, false),
-        role(spec),
-        role_binding(spec),
-        placeholder_secret("wardmast-node-credential", spec.namespace),
-        placeholder_secret("wardmast-controller-ca", spec.namespace),
-        config_map(spec),
-        ca_config_map(spec.namespace),
-        lease(spec.namespace),
-        service(spec.namespace),
-        deployment
-      ]
-    }
+  defp build_documents(spec, server) do
+    with {:ok, deployment} <-
+           ControllerManifest.deployment(
+             image: Keyword.fetch!(server, :image),
+             primary_url: Keyword.fetch!(server, :primary_url),
+             node_name: spec.node_name,
+             namespace: spec.namespace,
+             reach: spec.reach,
+             proxy_url: spec.proxy_url,
+             self_upgrade: spec.self_upgrade
+           ) do
+      {:ok,
+       %{
+         bootstrap:
+           [namespace(spec)] ++
+             priority_classes() ++
+             [quota(spec), limit_range(spec)] ++
+             network_policies(spec, server) ++ admission(spec, server),
+         node: [
+           service_account("wardmast-controller", spec.namespace, true),
+           service_account("wardmast-worker", spec.namespace, false),
+           role(spec),
+           role_binding(spec),
+           placeholder_secret("wardmast-node-credential", spec.namespace),
+           placeholder_secret("wardmast-controller-ca", spec.namespace),
+           config_map(spec),
+           ca_config_map(spec.namespace),
+           lease(spec.namespace),
+           service(spec.namespace),
+           deployment
+         ]
+       }}
+    end
   end
 
   @doc "All documents the spec's `part` selects, in apply order."
-  @spec render(spec(), server()) :: {:ok, [map()]} | {:error, {:missing, atom()}}
+  @spec render(spec(), server()) :: {:ok, [map()]} | {:error, term()}
   def render(spec, server) do
-    with :ok <- require_server(server) do
-      %{bootstrap: bootstrap, node: node} = documents(spec, server)
-
+    with :ok <- require_server(server),
+         {:ok, %{bootstrap: bootstrap, node: node}} <- build_documents(spec, server) do
       {:ok,
        case spec.part do
          :all -> bootstrap ++ node

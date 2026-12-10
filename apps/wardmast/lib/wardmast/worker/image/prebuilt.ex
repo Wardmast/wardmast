@@ -98,6 +98,7 @@ defmodule Wardmast.Worker.Image.Prebuilt do
     image = Keyword.get(opts, :image) || %{}
 
     with {:ok, ref} <- require_ref(image),
+         :ok <- Wardmast.BoundaryMode.check_registry(ref, opts),
          {:ok, git_ref} <- Image.default_ref(repo_path, default_branch),
          {:ok, info} <- inspect_ref(ref, opts),
          :ok <- verify_no_secrets(info, opts),

@@ -131,6 +131,9 @@ defmodule WardmastWeb.SettingsLive do
          |> load()
          |> put_flash(:info, "Opt-in crash reporting enabled.")}
 
+      {:error, :boundary_mode} ->
+        {:noreply, put_flash(socket, :error, "Crash reporting is disabled in boundary mode.")}
+
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Crash reporting is not configured.")}
     end

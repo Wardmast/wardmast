@@ -112,6 +112,7 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
       {"worker_jail_unmask", :sandboxes, nil, :always, plain(&check_worker_jail_unmask/0)},
       {"bind_address", :security, nil, :always, plain(&check_bind_address/0)},
       {"fips_mode", :security, nil, :always, plain(&check_fips_mode/0)},
+      {"boundary_mode", :security, nil, :always, plain(&check_boundary_mode/0)},
       {"anonymous_api", :security, nil, :always, plain(&check_anonymous_api/0)},
       {"dashboard_auth", :security, nil, :always, plain(&check_dashboard_auth/0)},
       {"erlang_distribution", :security, nil, :always, plain(&Distribution.check/0)},
@@ -3579,6 +3580,86 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
   end
 
   defp fips_field(body, key, default), do: body[key] || default
+
+  defp check_boundary_mode do
+    case Client.get("/api/server/boundary_mode") do
+      {:ok, %{"enabled" => enabled, "sources" => sources} = body}
+      when is_boolean(enabled) and is_list(sources) ->
+        boundary_mode_result(body)
+
+      {:ok, other} ->
+        unknown_result("boundary mode", {:ok, other})
+
+      {:error, %Client.Error{kind: :http, status: status} = err} when status >= 500 ->
+        server_error_result("boundary mode", err)
+
+      other ->
+        unknown_result("boundary mode", other)
+    end
+  end
+
+  defp boundary_mode_result(%{"enabled" => enabled, "sources" => sources} = body) do
+    source_lines = Enum.map(sources, &format_egress_source/1)
+    prefix = body["internal_registry_prefix"]
+    problems = Map.get(body, "problems", [])
+
+    headline =
+      cond do
+        enabled and problems != [] ->
+          "boundary mode enabled with #{length(problems)} problem(s)"
+
+        enabled and is_binary(prefix) ->
+          "boundary mode enabled (internal registry: #{prefix})"
+
+        enabled ->
+          "boundary mode enabled (public egress disabled/refused)"
+
+        true ->
+          "boundary mode off (set WARDMAST_BOUNDARY_MODE=true or boundary_mode=true to enforce)"
+      end
+
+    detail = Enum.join([headline | source_lines], "\n          ")
+
+    {status, hint} =
+      cond do
+        enabled and problems == [] ->
+          {:ok, nil}
+
+        enabled ->
+          {:fail, "Resolve public endpoints under boundary mode: " <> Enum.join(problems, "; ")}
+
+        true ->
+          {:na, nil}
+      end
+
+    %Result{
+      name: "boundary mode",
+      status: status,
+      detail: detail,
+      hint: hint,
+      meta: %{
+        enabled: enabled,
+        env_forced: body["env_forced"] == true,
+        internal_registry_prefix: prefix,
+        problems: problems,
+        sources: sources
+      },
+      blocks_readiness: false
+    }
+  end
+
+  defp format_egress_source(%{"name" => name, "state" => state} = src) do
+    endpoint = src["endpoint"]
+
+    suffix =
+      if is_binary(endpoint) and endpoint != "",
+        do: " (#{endpoint})",
+        else: ""
+
+    "#{name}: #{state}#{suffix}"
+  end
+
+  defp format_egress_source(other), do: inspect(other)
 
   # bd-asawcq: loopback is not an identity — every worker runs on this host as
   # the operator's own user — so `/api` must refuse a caller with no token, on

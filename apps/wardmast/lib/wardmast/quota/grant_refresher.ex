@@ -215,19 +215,25 @@ defmodule Wardmast.Quota.GrantRefresher do
   # ---- checks ------------------------------------------------------------
 
   defp check_all(%State{} = state) do
-    listed = state.grants_fun.()
-    account_ids = Map.new(listed, &{&1.path, Map.get(&1, :account_id)})
-    paths = listed |> Enum.map(& &1.path) |> Enum.uniq()
+    if Wardmast.BoundaryMode.quota_usage_allowed?(:claude) do
+      listed = state.grants_fun.()
+      account_ids = Map.new(listed, &{&1.path, Map.get(&1, :account_id)})
+      paths = listed |> Enum.map(& &1.path) |> Enum.uniq()
 
-    grants =
-      Map.new(paths, fn path ->
-        entry =
-          state.grants |> Map.get(path, fresh_entry()) |> Map.put(:account_id, account_ids[path])
+      grants =
+        Map.new(paths, fn path ->
+          entry =
+            state.grants
+            |> Map.get(path, fresh_entry())
+            |> Map.put(:account_id, account_ids[path])
 
-        {path, check(path, entry, state)}
-      end)
+          {path, check(path, entry, state)}
+        end)
 
-    %{state | grants: grants}
+      %{state | grants: grants}
+    else
+      %{state | grants: %{}}
+    end
   rescue
     e ->
       Logger.warning("Wardmast.Quota.GrantRefresher: check raised: #{Exception.message(e)}")

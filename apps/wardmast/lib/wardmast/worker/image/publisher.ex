@@ -218,6 +218,9 @@ defmodule Wardmast.Worker.Image.Publisher do
       :unset ->
         :disabled
 
+      {:error, _} = error ->
+        error
+
       {:ok, cfg} ->
         # Keyed by registry only: the version rides in the result. A redeploy is a
         # new BEAM, so the cache is empty again.
@@ -296,7 +299,7 @@ defmodule Wardmast.Worker.Image.Publisher do
     images = Prebuilt.report(opts)
 
     case Registry.fetch(opts) do
-      :unset ->
+      result when result == :unset or elem(result, 0) == :error ->
         %{
           configured: false,
           registries: registries,
@@ -441,6 +444,9 @@ defmodule Wardmast.Worker.Image.Publisher do
           )
 
         :unset ->
+          state
+
+        {:error, _} ->
           state
       end
 

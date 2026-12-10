@@ -132,6 +132,8 @@ defmodule WardmastWeb.Api.ServerController do
 
   def fips(conn, _params), do: json(conn, Wardmast.Fips.status())
 
+  def boundary_mode(conn, _params), do: json(conn, Wardmast.BoundaryMode.doctor_report())
+
   def worker_jail_unmask(conn, _params) do
     paths =
       :wardmast

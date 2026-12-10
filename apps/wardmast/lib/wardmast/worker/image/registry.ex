@@ -33,6 +33,7 @@ defmodule Wardmast.Worker.Image.Registry do
   """
 
   alias Wardmast.Agents.CredentialsRef
+  alias Wardmast.BoundaryMode
   alias Wardmast.Settings
   alias Wardmast.Tasks.Workspace
   alias Wardmast.Worker.Image.RepoConfig
@@ -85,15 +86,17 @@ defmodule Wardmast.Worker.Image.Registry do
 
     case raw do
       %{registry: registry} when is_binary(registry) and registry != "" ->
-        {:ok,
-         %__MODULE__{
-           registry: registry,
-           host: host(registry),
-           username: blank_to_nil(Map.get(raw, :username)),
-           password: blank_to_nil(Map.get(raw, :password)),
-           insecure?: Map.get(raw, :insecure?) == true,
-           public_ok: Map.get(raw, :public_ok) == true
-         }}
+        with :ok <- BoundaryMode.check_registry(registry, opts) do
+          {:ok,
+           %__MODULE__{
+             registry: registry,
+             host: host(registry),
+             username: blank_to_nil(Map.get(raw, :username)),
+             password: blank_to_nil(Map.get(raw, :password)),
+             insecure?: Map.get(raw, :insecure?) == true,
+             public_ok: Map.get(raw, :public_ok) == true
+           }}
+        end
 
       _ ->
         :unset
@@ -119,7 +122,8 @@ defmodule Wardmast.Worker.Image.Registry do
         fetch(opts)
 
       %{registry: registry} = image ->
-        with {:ok, {user, password}} <-
+        with :ok <- BoundaryMode.check_registry(registry, opts),
+             {:ok, {user, password}} <-
                credentials(image.credentials_ref, workspace, host(registry), opts) do
           {:ok,
            %__MODULE__{
