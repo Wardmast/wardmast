@@ -37,6 +37,7 @@ defmodule WardmastWeb.SessionChannel do
   | `join` | `%{last_seq \\| nil, cols, rows}` | session id comes from the topic |
   | `stdin` | `{:binary, frame}` | `Wardmast.Sessions.Frame`; raw bytes |
   | `resize` | `%{cols, rows}` | debounced client-side |
+  | `key` | `%{key}` | soft-keyboard key bar: `esc`, `tab`, `ctrl-<a-z>`, …; see `Wardmast.Sessions.Keys` |
   | `redraw` | `%{}` | make the agent repaint; see `Wardmast.Sessions.Stream.redraw/2` |
   | `detach` | `%{}` | leave the session running; the reader is dropped |
   | `kill` | `%{confirm: true}` | via `Wardmast.Sessions.kill/2` |
@@ -96,6 +97,7 @@ defmodule WardmastWeb.SessionChannel do
 
   alias Wardmast.Sessions
   alias Wardmast.Sessions.Frame
+  alias Wardmast.Sessions.Keys
   alias Wardmast.Sessions.Stream
   alias Wardmast.Sessions.TranscriptReplay
 
@@ -262,7 +264,7 @@ defmodule WardmastWeb.SessionChannel do
   end
 
   def handle_in(event, _payload, %{assigns: %{mode: :transcript}} = socket)
-      when event in ~w(resize redraw kill) do
+      when event in ~w(resize redraw kill key) do
     {:reply, {:error, %{code: "read_only", detail: "this is a replayed transcript"}}, socket}
   end
 
@@ -299,6 +301,24 @@ defmodule WardmastWeb.SessionChannel do
     })
 
     {:noreply, socket}
+  end
+
+  # The soft-keyboard key bar (HC T14): a key *name*, never raw bytes, so a
+  # button can only type what `Wardmast.Sessions.Keys` knows. Unlike `stdin`
+  # it carries no sequence number — a key press is a user gesture, not a
+  # replayable stream tail.
+  def handle_in("key", %{"key" => name}, socket) do
+    with {:ok, bytes} <- Keys.encode(name),
+         :ok <- Stream.input(socket.assigns.session_id, bytes) do
+      {:reply, :ok, socket}
+    else
+      :error -> {:reply, {:error, %{code: "bad_key", detail: "unknown key"}}, socket}
+      {:error, reason} -> {:reply, {:error, %{code: error_code(reason)}}, socket}
+    end
+  end
+
+  def handle_in("key", _payload, socket) do
+    {:reply, {:error, %{code: "bad_key", detail: "key needs a name"}}, socket}
   end
 
   def handle_in("resize", %{"cols" => cols, "rows" => rows}, socket)
