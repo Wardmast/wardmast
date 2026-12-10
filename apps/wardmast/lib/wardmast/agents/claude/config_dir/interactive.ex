@@ -90,7 +90,9 @@ defmodule Wardmast.Agents.Claude.ConfigDir.Interactive do
           primary_checkout: String.t() | nil,
           theme: String.t(),
           extra_deny: [String.t()],
-          mcp_servers: [String.t()]
+          mcp_servers: [String.t()],
+          first_run_brief: String.t() | nil,
+          first_run: boolean() | nil
         ]
 
   @doc """
