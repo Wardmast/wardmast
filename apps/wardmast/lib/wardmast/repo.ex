@@ -13,6 +13,11 @@ defmodule Wardmast.Repo do
   def init(_type, config) do
     db_path = Keyword.get(config, :database, "")
 
+    # BND-8: with WARDMAST_DB_KEY set, add the SQLCipher key to the connection
+    # options (and refuse to boot on a key/file/NIF mismatch). A no-op, and the
+    # database stays plain SQLite, when no key is configured.
+    config = Wardmast.DbEncryption.prepare_config!(config)
+
     # Guard: a 0-byte file at the DB path means the path was created as an
     # empty placeholder (e.g. ~/.wardmast/arbiter.sqlite3 before T7 cutover).
     # Booting against it would silently wipe all data. Fail loudly instead.
@@ -34,17 +39,19 @@ defmodule Wardmast.Repo do
     # empty-file guard above trips on the half-created file at the restart.
     if is_binary(db_path) and db_path != "" and db_path != ":memory:" and
          not File.exists?(db_path) do
-      create_database!(db_path)
+      create_database!(db_path, Keyword.get(config, :key))
     end
 
     {:ok, config}
   end
 
-  defp create_database!(db_path) do
+  defp create_database!(db_path, key) do
     File.mkdir_p!(Path.dirname(db_path))
     {:ok, conn} = Exqlite.Sqlite3.open(db_path)
 
     try do
+      # `PRAGMA key` has to be the connection's first statement.
+      if key, do: :ok = Exqlite.Sqlite3.execute(conn, "PRAGMA key = #{key}")
       # WAL mode writes the header page, so the file is non-empty on disk.
       :ok = Exqlite.Sqlite3.execute(conn, "PRAGMA journal_mode=WAL")
     after

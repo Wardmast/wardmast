@@ -98,6 +98,7 @@ A failed capture never fails a merge. What a failure does to the review depends 
 | `manifest_missing`, `manifest_invalid`, `route_error` | the worker's plan | sends the change back to the worker with the instruction to fix `.arbiter/screenshots.json` |
 | `boot_failed` at the **head** (`role: after`) in the `setup`, `start` or `ready` phase | the change: the base booted (the pass boots it first and stops at the first failure) and the head's app did not | **parks** `screenshot_capture_failed` on the ticket (`waiting_on_you`): no reviewer is dispatched and the worker is not looped, so the coordinator can decide whether the head really is broken |
 | `deps_failed`, `boot_failed` at the base (`role: before`), `boot_failed` in the `services` phase (a service that did not come up: podman, the image), `checkout_failed`, `diff_failed`, `shot_failed`, `budget_exceeded`, a crashed capture | the capture environment | **proceeds**: the failure is recorded in `capture.json` and the ticket's capture record (`state: failed`), the reviewer's brief opens with `No screenshots: capture failed: <reason>`, and one coordinator-owned soft **alert** is raised (below). Nothing is parked |
+| `config_invalid` (the repo's block does not validate once merged and inherited from `preview`), `no_checkout` (the gate has no worktree, head or merge-base to read) | the capture was never attempted | **proceeds**, exactly like the row above: logged, recorded, alerted and in the reviewer's brief. Neither counts against `max_captures_per_ticket` or the capture health. Before bd-bimkot both were a silent skip |
 | `no_sandbox`, `deps_changed`, a worker's declared `skip`, `max_captures_per_ticket` reached | not a fault | proceeds, with the reviewer told why there are no screenshots |
 
 The soft attention is the system alert `screenshot_capture_failed` (`arb alert list`), one per
@@ -106,7 +107,25 @@ ticket**: the next ticket in the repo that fails the same way refreshes it (`rai
 latest ticket and message) instead of paging again. It clears itself when a capture for that repo
 produces its screenshots. Before this split (bd-ur1zty) every infrastructure fault parked the
 ticket, so with screenshots on, every UI ticket in a repo whose capture could not boot parked
-until the coordinator intervened.
+until the coordinator intervened. The ticket itself carries the reason too: a `:system` entry
+on its thread, `Round N: no UI screenshots (<code>)` (bd-bimkot).
+
+### Finding out why a UI ticket has no screenshots
+
+Every screenshot decision the ReviewGate makes leaves one line in the server log (bd-bimkot):
+
+| log line (`ReviewGate: ...` unless noted) | meaning |
+|---|---|
+| `no UI screenshots for task=<id> repo=<repo>: no screenshots config resolves for this repo` | no `screenshots` block for the repo (or `enabled: false`): nothing to do |
+| `no screenshot capture for task=<id> repo=<repo> (config_invalid \| no_checkout): <why>` | configured, but no capture could be attempted (warning) |
+| `capturing UI screenshots for task=<id> repo=<repo> at <head> (base <base>, plan <path>)` | a capture started |
+| `Screenshots.Capture <id>: no capture: the diff <base>..<head> touches none of ui_paths [...]` | the change missed `ui_paths`: widen the globs if it did change the UI |
+| `screenshot capture for task=<id> at <head>: <outcome>` | how it ended: `captured N pair(s)`, `skipped ...`, or (warning) `failed (<code>, <side>): <message>`, including a capture task that died |
+| `screenshot capture for task=<id> at <head>: already settled for this head: ...` / `reusing the set taken at ...` | no new capture: this head's outcome, or an earlier head's set, is reused |
+| `ScreenshotGate <id>: the capture crashed: ...` | a crash, with its stacktrace (warning) |
+
+A repo that has screenshots configured but shows none of these lines for a UI ticket never
+reached the screenshot step (it runs just before every reviewer the ReviewGate dispatches).
 
 ## Enabling it for a repo
 
@@ -122,9 +141,12 @@ an app that needs nothing but its own checkout:
 }
 ```
 
-`start_cmd`, `setup_cmd` and the ready check fall back to the repo's `preview` settings when
-unset. `base_url` must be loopback and `env` may not carry a proxy variable or a non-loopback
-URL; the config is rejected otherwise. `enabled: false` turns the feature off.
+`start_cmd`, `setup_cmd` and the ready check fall back to the `preview` settings when unset:
+the repo's own `worker.repos.<repo>.preview` first, then the workspace's `worker.preview`
+(before bd-bimkot only the workspace's was read, so a block relying on a per-repo `preview`
+did not validate and the repo was silently skipped). `base_url` must be loopback and `env` may
+not carry a proxy variable or a non-loopback URL; the config is rejected otherwise.
+`enabled: false` turns the feature off.
 
 `setup_cmd` runs with **no network**, so it cannot `mix deps.get` or download asset tools on its
 own: turn on the offline deps caches (`"deps": {"mix": true, "npm": true}`, below) or list a dependency

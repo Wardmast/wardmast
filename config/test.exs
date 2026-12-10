@@ -15,11 +15,20 @@ Code.require_file("support/test_db_partition.ex", __DIR__)
 test_db_partition =
   System.get_env("MIX_TEST_PARTITION") || Wardmast.TestDbPartition.suffix()
 
+# BND-8: with a database key set (scripts/test-sqlcipher.sh) the suite runs against a
+# SQLCipher-encrypted database. It gets its own file so an encrypted run and a
+# plain run never open each other's database with the wrong key.
+db_file_suffix =
+  if System.get_env("WARDMAST_DB_KEY") not in [nil, ""] or
+       System.get_env("WARDMAST_DB_KEY_REF") not in [nil, ""],
+     do: "_sqlcipher",
+     else: ""
+
 config :wardmast, Wardmast.Repo,
   database:
     Path.join(
       System.tmp_dir!(),
-      "arbiter_test_#{test_db_partition}.sqlite3"
+      "arbiter_test_#{test_db_partition}#{db_file_suffix}.sqlite3"
     ),
   journal_mode: :wal,
   cache_size: -64_000,

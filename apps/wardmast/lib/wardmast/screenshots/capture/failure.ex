@@ -16,6 +16,8 @@ defmodule Wardmast.Screenshots.Capture.Failure do
   | `:route_error` | a route answered with an error status (or was missing at both commits) |
   | `:shot_failed` | the browser step failed (a selector, a timeout, a crash) |
   | `:budget_exceeded` | the pass ran out of its `budget_seconds` |
+  | `:config_invalid` | the repo's `screenshots` config does not validate, so nothing was attempted (`detail` = the errors; bd-bimkot) |
+  | `:no_checkout` | the ReviewGate had no worktree, head or merge-base to capture from, so nothing was attempted (bd-bimkot) |
   """
 
   @enforce_keys [:code, :message]
@@ -33,6 +35,8 @@ defmodule Wardmast.Screenshots.Capture.Failure do
           | :route_error
           | :shot_failed
           | :budget_exceeded
+          | :config_invalid
+          | :no_checkout
 
   @type t :: %__MODULE__{
           code: code(),
