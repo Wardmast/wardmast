@@ -54,7 +54,9 @@ defmodule Wardmast.ReleaseWorkflowFipsTest do
     assert text =~ "/login?token=smoke"
     assert text =~ "set-cookie: _wardmast_web_key="
     assert text =~ "WardmastWeb.Endpoint.session_signing_salt()"
-    assert text =~ "Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)"
+    assert text =~ "Application.fetch_env!(WardmastWeb.Endpoint)"
+    assert text =~ "WardmastWeb.Application.apply_fips_live_view()"
+    refute text =~ "Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)"
 
     publish = Enum.find(job["steps"], &(to_string(&1["uses"]) =~ "action-gh-release"))
     assert publish["with"]["files"] =~ "${{ env.TARBALL }}.sha256"
@@ -128,7 +130,9 @@ defmodule Wardmast.ReleaseWorkflowFipsTest do
       assert text =~ "/login?token=smoke"
       assert text =~ "set-cookie: _wardmast_web_key="
       assert text =~ "WardmastWeb.Endpoint.session_signing_salt()"
-      assert text =~ "Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)"
+      assert text =~ "Application.fetch_env!(WardmastWeb.Endpoint)"
+      assert text =~ "WardmastWeb.Application.apply_fips_live_view()"
+      refute text =~ "Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)"
       assert text =~ "mix wardmast.containerfile controller --pin"
 
       img_job = wf["jobs"]["controller-image-fips"]
