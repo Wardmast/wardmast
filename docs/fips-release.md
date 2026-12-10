@@ -25,6 +25,10 @@ This bundles:
 - `openssl/openssl.cnf` (portable self-contained config with `fipsmodule.cnf` `[fips_sect]` inlined)
 - `openssl/fipsmodule.cnf` (the `fipsinstall` output for auditing)
 
+### Pre-release CI verification
+
+`.github/workflows/fips.yml` runs the full `build-fips` pipeline (OTP + OpenSSL 3.5.9 FIPS build, verification probe, release assembly, tarball/glibc/shared-lib checks, `WARDMAST_FIPS=1` smoke boot, and a local `wardmast-controller` image build/eval) without publishing on any PR or `main` push touching FIPS/release files, and via `workflow_dispatch`.
+
 ## Booting in FIPS Mode
 
 Set `WARDMAST_FIPS=1` (or `true`) in the service environment:
