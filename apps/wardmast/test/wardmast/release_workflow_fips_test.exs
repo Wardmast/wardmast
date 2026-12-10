@@ -54,7 +54,10 @@ defmodule Wardmast.ReleaseWorkflowFipsTest do
     assert text =~ "/login?token=smoke"
     assert text =~ "set-cookie: _wardmast_web_key="
     assert text =~ "WardmastWeb.Endpoint.session_signing_salt()"
-    assert text =~ "Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)"
+    assert text =~ "Application.fetch_env!(WardmastWeb.Endpoint)"
+    assert text =~ "WardmastWeb.Application.apply_fips_live_view()"
+    assert text =~ "Application.ensure_all_started(:plug_crypto)"
+    refute text =~ "Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)"
 
     publish = Enum.find(job["steps"], &(to_string(&1["uses"]) =~ "action-gh-release"))
     assert publish["with"]["files"] =~ "${{ env.TARBALL }}.sha256"
@@ -76,5 +79,70 @@ defmodule Wardmast.ReleaseWorkflowFipsTest do
     assert run_text(jobs["build"]) =~ "arbiter-${TAG}-linux.tar.gz"
     refute run_text(jobs["build"]) =~ "--fips"
     assert jobs["publish-oci"]["needs"] == "build"
+  end
+
+  describe "fips.yml non-publishing PR/dispatch workflow" do
+    @fips_workflow Path.expand("../../../../.github/workflows/fips.yml", __DIR__)
+
+    test "triggers on pull_request paths covering FIPS files and workflow_dispatch, never publishes" do
+      assert File.exists?(@fips_workflow)
+      raw = File.read!(@fips_workflow)
+      {:ok, wf} = YamlElixir.read_from_string(raw)
+
+      pr_paths = get_in(wf, ["on", "pull_request", "paths"]) || []
+      assert "scripts/build-release-otp.sh" in pr_paths
+      assert "scripts/check-release-shared-libs.sh" in pr_paths
+      assert ".github/workflows/release.yml" in pr_paths
+      assert ".github/workflows/fips.yml" in pr_paths
+      assert "rel/env.sh.eex" in pr_paths
+      assert "apps/wardmast_release_env/lib/wardmast/fips.ex" in pr_paths
+
+      assert is_map(get_in(wf, ["on", "workflow_dispatch"]))
+      assert wf["permissions"] == %{"contents" => "read"}
+
+      refute raw =~ "action-gh-release"
+      refute raw =~ "push: true"
+      refute raw =~ "docker push"
+    end
+
+    test "runs the full build-fips verify/lib-check/smoke pipeline and pins match release.yml", %{
+      raw: release_raw
+    } do
+      raw = File.read!(@fips_workflow)
+      {:ok, wf} = YamlElixir.read_from_string(raw)
+      {:ok, release_wf} = YamlElixir.read_from_string(release_raw)
+
+      assert wf["env"]["RUST_VERSION"] == release_wf["env"]["RUST_VERSION"]
+      assert raw =~ ~r/ELIXIR_VERSION="1\.20\.4"/
+      assert raw =~ ~r/OTP_MAJOR="29"/
+
+      job = wf["jobs"]["build-fips"]
+      assert job["runs-on"] == "ubuntu-latest"
+      assert job["container"] == %{"image" => "redhat/ubi8"}
+      assert job["env"]["WARDMAST_FIPS_BUILD"] == "1"
+
+      text = run_text(job)
+      assert text =~ "scripts/build-release-otp.sh --fips"
+      assert text =~ "scripts/check-release-no-symlinks.sh"
+      assert text =~ "scripts/check-release-glibc.sh --baseline 2.28"
+      assert text =~ "scripts/check-release-shared-libs.sh"
+      assert text =~ "WARDMAST_FIPS=1"
+      assert text =~ "crypto:info_fips() == enabled"
+      assert text =~ "/login?token=smoke"
+      assert text =~ "set-cookie: _wardmast_web_key="
+      assert text =~ "WardmastWeb.Endpoint.session_signing_salt()"
+      assert text =~ "Application.fetch_env!(WardmastWeb.Endpoint)"
+      assert text =~ "WardmastWeb.Application.apply_fips_live_view()"
+      assert text =~ "Application.ensure_all_started(:plug_crypto)"
+      refute text =~ "Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)"
+      assert text =~ "mix wardmast.containerfile controller --pin"
+
+      img_job = wf["jobs"]["controller-image-fips"]
+      assert img_job["needs"] == "build-fips"
+      img_text = run_text(img_job)
+      assert img_text =~ "docker buildx build"
+      assert img_text =~ "--load"
+      assert img_text =~ "WARDMAST_FIPS=1"
+    end
   end
 end
