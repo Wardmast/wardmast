@@ -95,16 +95,27 @@ defmodule Wardmast.Worker.Image.Pins do
   @doc "Resolve `ref` to a `sha256:` digest against its registry."
   @spec resolve_remote(String.t(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
   def resolve_remote(ref, opts \\ []) do
-    run_opts = Keyword.merge(opts, timeout: @resolve_timeout_ms)
+    case Wardmast.BoundaryMode.resolve_managed_image(ref, opts) do
+      {:ok, target_ref} ->
+        run_opts = Keyword.merge(opts, timeout: @resolve_timeout_ms)
 
-    case Image.run(
-           "skopeo",
-           ["inspect", "--no-tags", "--format", "{{.Digest}}", "docker://" <> ref],
-           run_opts
-         ) do
-      {out, 0} -> check_digest(out)
-      {_, 127} -> resolve_with_podman(ref, run_opts)
-      {out, _} -> {:error, "skopeo inspect failed: #{String.slice(String.trim(out), 0, 200)}"}
+        case Image.run(
+               "skopeo",
+               ["inspect", "--no-tags", "--format", "{{.Digest}}", "docker://" <> target_ref],
+               run_opts
+             ) do
+          {out, 0} ->
+            check_digest(out)
+
+          {_, 127} ->
+            resolve_with_podman(target_ref, run_opts)
+
+          {out, _} ->
+            {:error, "skopeo inspect failed: #{String.slice(String.trim(out), 0, 200)}"}
+        end
+
+      {:error, {:public_registry_forbidden, _}} ->
+        {:error, "boundary mode refuses public registry image #{ref}"}
     end
   end
 

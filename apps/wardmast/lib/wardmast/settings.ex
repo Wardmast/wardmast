@@ -1126,6 +1126,42 @@ defmodule Wardmast.Settings do
     set_crash_reporting_install_id(Ash.UUID.generate())
   end
 
+  # ---- boundary mode (BND-2) -----------------------------------------------
+
+  @doc "The persisted `boundary_mode` override (`true` | `false` | `nil`). Never raises."
+  @spec boundary_mode() :: boolean() | nil
+  def boundary_mode, do: read_setting(:boundary_mode)
+
+  @doc "True when the persisted `boundary_mode` setting is `true`."
+  @spec boundary_mode?() :: boolean()
+  def boundary_mode?, do: boundary_mode() == true
+
+  @doc "Set or clear (`nil`) the persisted `boundary_mode` switch."
+  @spec set_boundary_mode(boolean() | nil) :: {:ok, boolean() | nil} | {:error, term()}
+  def set_boundary_mode(v) when is_nil(v) or is_boolean(v),
+    do: write_setting(:boundary_mode, v)
+
+  def set_boundary_mode(_), do: {:error, :invalid_value}
+
+  @doc "The persisted `boundary.registry_prefix` override (`nil` = unset). Never raises."
+  @spec boundary_registry_prefix() :: String.t() | nil
+  def boundary_registry_prefix, do: read_setting(:boundary_registry_prefix)
+
+  @doc "Set or clear (`nil`) the internal registry prefix for boundary mode."
+  @spec set_boundary_registry_prefix(String.t() | nil) ::
+          {:ok, String.t() | nil} | {:error, term()}
+  def set_boundary_registry_prefix(nil), do: write_setting(:boundary_registry_prefix, nil)
+
+  def set_boundary_registry_prefix(prefix) when is_binary(prefix) do
+    normalized = String.trim_trailing(String.trim(prefix), "/")
+
+    if valid_registry?(normalized),
+      do: write_setting(:boundary_registry_prefix, normalized),
+      else: {:error, :invalid_value}
+  end
+
+  def set_boundary_registry_prefix(_), do: {:error, :invalid_value}
+
   # ---- singleton plumbing --------------------------------------------------
 
   # Reads never raise: a missing table (not-yet-migrated install) or any other

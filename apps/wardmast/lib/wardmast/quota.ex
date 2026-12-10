@@ -958,7 +958,8 @@ defmodule Wardmast.Quota do
         {:error, {:fetch, reason}}
 
       {:ok, id} ->
-        if Endpoint.oauth_account?(id) do
+        if Endpoint.oauth_account?(id) and
+             Wardmast.BoundaryMode.quota_usage_allowed?(:claude, opts) do
           {fetch_opts, token_source} = account_oauth_fetch_opts(id, opts)
 
           case fetch_oauth_usage(fetch_opts, token_source) do

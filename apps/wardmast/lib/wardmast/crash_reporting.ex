@@ -6,6 +6,7 @@ defmodule Wardmast.CrashReporting do
   Off by default, and hidden and inert whenever no API key is configured.
   """
 
+  alias Wardmast.BoundaryMode
   alias Wardmast.CrashReporting.Config
   alias Wardmast.CrashReporting.Payload
   alias Wardmast.CrashReporting.Reporter
@@ -17,10 +18,11 @@ defmodule Wardmast.CrashReporting do
   @spec configured?(keyword()) :: boolean()
   def configured?(opts \\ []), do: Config.configured?(opts)
 
-  @doc "True when configured AND the operator has opted in."
+  @doc "True when allowed by boundary mode, configured, AND opted in."
   @spec enabled?(keyword()) :: boolean()
   def enabled?(opts \\ []) do
-    configured?(opts) and Settings.crash_reporting_enabled?()
+    BoundaryMode.crash_reporting_allowed?() and configured?(opts) and
+      Settings.crash_reporting_enabled?()
   end
 
   @doc "Opt into crash reporting, ensuring a per-install random ID exists."
@@ -28,15 +30,20 @@ defmodule Wardmast.CrashReporting do
   def opt_in(reporter \\ Reporter) do
     cfg = Config.get()
 
-    if Config.configured?(cfg) do
-      with {:ok, install_id} <- Settings.ensure_crash_reporting_install_id(),
-           {:ok, true} <- Settings.set_crash_reporting_enabled(true) do
-        _ = StateFile.write(cfg.state_path, true, install_id)
-        Reporter.sync(reporter, true, install_id)
-        {:ok, install_id}
-      end
-    else
-      {:error, :not_configured}
+    cond do
+      not BoundaryMode.crash_reporting_allowed?() ->
+        {:error, :boundary_mode}
+
+      Config.configured?(cfg) ->
+        with {:ok, install_id} <- Settings.ensure_crash_reporting_install_id(),
+             {:ok, true} <- Settings.set_crash_reporting_enabled(true) do
+          _ = StateFile.write(cfg.state_path, true, install_id)
+          Reporter.sync(reporter, true, install_id)
+          {:ok, install_id}
+        end
+
+      true ->
+        {:error, :not_configured}
     end
   end
 

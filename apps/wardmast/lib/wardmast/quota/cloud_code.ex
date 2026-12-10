@@ -141,6 +141,23 @@ defmodule Wardmast.Quota.CloudCode do
   """
   @spec antigravity(keyword()) :: snapshot()
   def antigravity(opts \\ []) do
+    if Wardmast.BoundaryMode.quota_usage_allowed?(:antigravity, opts) do
+      do_antigravity(opts)
+    else
+      snapshot(
+        "antigravity",
+        "Unknown",
+        [],
+        "Antigravity quota polling is disabled in boundary mode."
+      )
+    end
+  rescue
+    e ->
+      Logger.debug("Wardmast.Quota.CloudCode.antigravity raised: #{Exception.message(e)}")
+      snapshot("antigravity", "Unknown", [], "Antigravity quota unavailable")
+  end
+
+  defp do_antigravity(opts) do
     case run_agy_usage(opts) do
       {:ok, body} ->
         case usage_models_from_agy(body) do
@@ -166,10 +183,6 @@ defmodule Wardmast.Quota.CloudCode do
       {:error, :malformed} ->
         snapshot("antigravity", "Unknown", [], agy_malformed_message())
     end
-  rescue
-    e ->
-      Logger.debug("Wardmast.Quota.CloudCode.antigravity raised: #{Exception.message(e)}")
-      snapshot("antigravity", "Unknown", [], "Antigravity quota unavailable")
   end
 
   defp agy_not_installed_message do

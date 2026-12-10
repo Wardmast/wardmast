@@ -14,6 +14,8 @@ defmodule Wardmast.Worker.CliFetcher.Upstream do
   `https://api.github.com`, `WARDMAST_GITHUB_API` overrides).
   """
 
+  alias Wardmast.BoundaryMode
+
   @registry "https://registry.npmjs.org"
   @github_api "https://api.github.com"
   @max_download 1_073_741_824
@@ -22,27 +24,35 @@ defmodule Wardmast.Worker.CliFetcher.Upstream do
 
   @doc "The base URL of the npm registry."
   @spec registry(keyword()) :: String.t()
-  def registry(opts), do: opts |> Keyword.get(:registry, @registry) |> String.trim_trailing("/")
+  def registry(opts) do
+    opts
+    |> Keyword.get_lazy(:registry, fn ->
+      Wardmast.Env.get("WARDMAST_NPM_REGISTRY") || @registry
+    end)
+    |> String.trim_trailing("/")
+  end
 
   @doc "GET `url` as JSON."
   @spec get_json(String.t(), keyword(), [{String.t(), String.t()}]) ::
           {:ok, term()} | {:error, term()}
   def get_json(url, opts, extra_headers \\ []) do
-    req =
-      [
-        method: :get,
-        url: url,
-        headers: [{"accept", "application/json"} | extra_headers],
-        receive_timeout: @json_timeout,
-        retry: false
-      ] ++ Keyword.get(opts, :req_options, [])
+    with :ok <- BoundaryMode.cli_download_allowed?(url, opts) do
+      req =
+        [
+          method: :get,
+          url: url,
+          headers: [{"accept", "application/json"} | extra_headers],
+          receive_timeout: @json_timeout,
+          retry: false
+        ] ++ Keyword.get(opts, :req_options, [])
 
-    case Req.request(req) do
-      {:ok, %Req.Response{status: 200, body: %{} = body}} -> {:ok, body}
-      {:ok, %Req.Response{status: 200}} -> {:error, {:bad_response, url}}
-      {:ok, %Req.Response{status: 404}} -> {:error, {:not_found, url}}
-      {:ok, %Req.Response{status: status}} -> {:error, {:http, status, url}}
-      {:error, reason} -> {:error, {:request_failed, url, reason}}
+      case Req.request(req) do
+        {:ok, %Req.Response{status: 200, body: %{} = body}} -> {:ok, body}
+        {:ok, %Req.Response{status: 200}} -> {:error, {:bad_response, url}}
+        {:ok, %Req.Response{status: 404}} -> {:error, {:not_found, url}}
+        {:ok, %Req.Response{status: status}} -> {:error, {:http, status, url}}
+        {:error, reason} -> {:error, {:request_failed, url, reason}}
+      end
     end
   end
 
@@ -56,7 +66,8 @@ defmodule Wardmast.Worker.CliFetcher.Upstream do
   @spec download(String.t(), Path.t(), keyword(), [{String.t(), String.t()}]) ::
           :ok | {:error, term()}
   def download(url, dest, opts, headers \\ []) do
-    with :ok <- https(url) do
+    with :ok <- BoundaryMode.cli_download_allowed?(url, opts),
+         :ok <- https(url) do
       File.mkdir_p!(Path.dirname(dest))
       file = File.open!(dest, [:write, :binary])
       written = :counters.new(1, [])

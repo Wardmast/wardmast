@@ -236,6 +236,21 @@ defmodule Wardmast.Settings.Registry do
           "the next run. Operator-only."
     },
     %{
+      key: "boundary_mode",
+      type: "boolean",
+      description:
+        "BND-2: disable every egress Wardmast initiates outside explicitly configured endpoints " <>
+          "(update check, crash reporting, public registry pulls, CLI downloads, public quota " <>
+          "polling, curl | bash node join). Operator-only."
+    },
+    %{
+      key: "boundary.registry_prefix",
+      type: "registry_ref",
+      description:
+        "BND-2: internal registry prefix (host[:port][/path]) allowed for mirrored worker, " <>
+          "controller, and sidecar images in boundary mode; null = unset. Operator-only."
+    },
+    %{
       key: "coordinator.instructions",
       type: "text",
       description:
@@ -263,7 +278,8 @@ defmodule Wardmast.Settings.Registry do
                     nodes.registry.publish_timeout_ms
                     nodes.registry_pull_username nodes.registry_pull_password
                     worker.cli.versions worker.cli.manual worker.cli_set.hold
-                    worker.image.local_published coordinator.instructions)
+                    worker.image.local_published
+                    boundary_mode boundary.registry_prefix coordinator.instructions)
 
   # Built at compile time from the fixed schema above, so no input ever mints an
   # atom (some keys are dotted: `:"nodes.public_url"`).
@@ -570,6 +586,8 @@ defmodule Wardmast.Settings.Registry do
   defp write("worker.image.local_published", v),
     do: wrap(Settings.set_worker_image_local_published(v))
 
+  defp write("boundary_mode", v), do: wrap(Settings.set_boundary_mode(v))
+  defp write("boundary.registry_prefix", v), do: wrap(Settings.set_boundary_registry_prefix(v))
   defp write("coordinator.instructions", v), do: wrap(Settings.set_coordinator_instructions(v))
 
   defp wrap({:ok, updated}), do: {:ok, updated}
@@ -616,6 +634,8 @@ defmodule Wardmast.Settings.Registry do
   def override("worker.cli.manual"), do: Settings.worker_cli_manual()
   def override("worker.cli_set.hold"), do: Settings.worker_cli_set_hold()
   def override("worker.image.local_published"), do: Settings.worker_image_local_published()
+  def override("boundary_mode"), do: Settings.boundary_mode()
+  def override("boundary.registry_prefix"), do: Settings.boundary_registry_prefix()
 
   def override("coordinator.instructions"), do: Settings.coordinator_instructions()
 
@@ -664,6 +684,11 @@ defmodule Wardmast.Settings.Registry do
   def default("worker.cli.manual"), do: []
   def default("worker.cli_set.hold"), do: nil
   def default("worker.image.local_published"), do: true
+  def default("boundary_mode"), do: Wardmast.BoundaryMode.env_enabled?()
+
+  def default("boundary.registry_prefix"),
+    do: Wardmast.BoundaryMode.env_internal_registry_prefix()
+
   def default("coordinator.instructions"), do: nil
   def default("nodes.allow_public_endpoint"), do: false
   def default("nodes.join_token_ttl_minutes"), do: Settings.default_join_token_ttl_minutes()
@@ -686,8 +711,15 @@ defmodule Wardmast.Settings.Registry do
     override = override(key)
     default = default(key)
 
+    value =
+      cond do
+        key == "boundary_mode" and Wardmast.BoundaryMode.env_enabled?() -> true
+        is_nil(override) -> default
+        true -> override
+      end
+
     Map.merge(entry, %{
-      value: if(is_nil(override), do: default, else: override),
+      value: value,
       override: override,
       overridden: not is_nil(override),
       default: default

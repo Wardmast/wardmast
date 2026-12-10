@@ -139,7 +139,8 @@ defmodule Wardmast.Worker.CliFetcher do
   @doc "Fetch `name` at `version` from upstream, verify, and store it. Always touches the network."
   @spec fetch(String.t(), String.t(), keyword()) :: {:ok, entry()} | {:error, term()}
   def fetch(name, version, opts \\ []) do
-    with :ok <- check(name, version) do
+    with :ok <- check(name, version),
+         :ok <- Wardmast.BoundaryMode.cli_download_allowed?(name, opts) do
       work = work_dir(opts)
 
       try do

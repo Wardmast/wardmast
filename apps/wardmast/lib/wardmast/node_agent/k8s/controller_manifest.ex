@@ -22,6 +22,7 @@ defmodule Wardmast.NodeAgent.K8s.ControllerManifest do
   Returns plain maps (JSON-shaped, as `PodSpec` does).
   """
 
+  alias Wardmast.BoundaryMode
   alias Wardmast.NodeAgent.K8s.Quota
 
   @uid 10_001
@@ -60,15 +61,24 @@ defmodule Wardmast.NodeAgent.K8s.ControllerManifest do
     reach = Keyword.get(opts, :reach, :direct)
 
     with {:ok, image} <- fetch(opts, :image),
+         :ok <- BoundaryMode.check_registry(image, opts),
          {:ok, primary_url} <- fetch(opts, :primary_url),
          {:ok, node_name} <- fetch(opts, :node_name),
          true <- reach in [:direct, :tailscale, :proxy] || {:error, {:bad_reach, reach}},
-         {:ok, proxy_url} <- proxy_url(opts, reach) do
+         {:ok, proxy_url} <- proxy_url(opts, reach),
+         {:ok, ts_image} <- sidecar_image(reach, opts) do
       namespace = Keyword.get(opts, :namespace, "wardmast-workers")
       self_upgrade = Keyword.get(opts, :self_upgrade, true) == true
-      {:ok, build(image, primary_url, node_name, namespace, {reach, proxy_url}, self_upgrade)}
+
+      {:ok,
+       build(image, primary_url, node_name, namespace, {reach, proxy_url, ts_image}, self_upgrade)}
     end
   end
+
+  defp sidecar_image(:tailscale, opts),
+    do: BoundaryMode.resolve_managed_image(@tailscale_image, opts)
+
+  defp sidecar_image(_reach, _opts), do: {:ok, nil}
 
   defp fetch(opts, key) do
     case Keyword.get(opts, key) do
@@ -149,19 +159,19 @@ defmodule Wardmast.NodeAgent.K8s.ControllerManifest do
   defp field_ref(name, path),
     do: %{"name" => name, "valueFrom" => %{"fieldRef" => %{"fieldPath" => path}}}
 
-  defp proxy_env({:tailscale, _}),
+  defp proxy_env({:tailscale, _, _}),
     do: [%{"name" => "ARB_NODE_PROXY", "value" => "http://" <> @proxy_addr}]
 
-  defp proxy_env({:proxy, url}), do: [%{"name" => "ARB_NODE_PROXY", "value" => url}]
-  defp proxy_env({:direct, _}), do: []
+  defp proxy_env({:proxy, url, _}), do: [%{"name" => "ARB_NODE_PROXY", "value" => url}]
+  defp proxy_env({:direct, _, _}), do: []
 
-  defp sidecar({reach, _}) when reach in [:direct, :proxy], do: []
+  defp sidecar({reach, _, _}) when reach in [:direct, :proxy], do: []
 
-  defp sidecar({:tailscale, _}) do
+  defp sidecar({:tailscale, _, ts_image}) do
     [
       %{
         "name" => "tailscale",
-        "image" => @tailscale_image,
+        "image" => ts_image,
         "env" => [
           %{"name" => "TS_USERSPACE", "value" => "true"},
           %{"name" => "TS_OUTBOUND_HTTP_PROXY_LISTEN", "value" => @proxy_addr},
