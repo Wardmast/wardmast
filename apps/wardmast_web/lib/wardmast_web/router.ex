@@ -441,6 +441,7 @@ defmodule WardmastWeb.Router do
     get("/server/bind_address", ServerController, :bind_address)
     get("/server/fips", ServerController, :fips)
     get("/server/boundary_mode", ServerController, :boundary_mode)
+    get("/server/db_encryption", ServerController, :db_encryption)
     get("/server/worker_jail_unmask", ServerController, :worker_jail_unmask)
     get("/server/agy_write_jail", ServerController, :agy_write_jail)
     get("/server/agy_models", ServerController, :agy_models)

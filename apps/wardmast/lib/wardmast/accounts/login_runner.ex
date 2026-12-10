@@ -204,14 +204,21 @@ defmodule Wardmast.Accounts.LoginRunner do
 
   @doc """
   Whether `tmux` is installed — the doctor's input
-  (`GET /api/server/tmux`, `arb server doctor`).
+  (`GET /api/server/tmux`, `arb server doctor`) and the first-run readiness
+  panel's (`Wardmast.Sessions.Readiness`).
+
+  Options: `:find_executable` (1-arity, default `System.find_executable/1`) and
+  `:probe_version` (default `true`; `false` skips running `tmux -V`, for a
+  caller that only needs presence).
   """
   @spec tmux_diagnosis(keyword()) :: %{
           required(:available) => boolean(),
           optional(atom()) => term()
         }
   def tmux_diagnosis(opts \\ []) do
-    case System.find_executable("tmux") do
+    find = Keyword.get(opts, :find_executable, &System.find_executable/1)
+
+    case find.("tmux") do
       nil ->
         %{
           available: false,
@@ -222,8 +229,12 @@ defmodule Wardmast.Accounts.LoginRunner do
         }
 
       path ->
-        {out, _} = safe_run(Sessions.runner(opts), "tmux", ["-V"], [])
-        %{available: true, path: path, version: String.trim(out)}
+        if Keyword.get(opts, :probe_version, true) do
+          {out, _} = safe_run(Sessions.runner(opts), "tmux", ["-V"], [])
+          %{available: true, path: path, version: String.trim(out)}
+        else
+          %{available: true, path: path}
+        end
     end
   end
 

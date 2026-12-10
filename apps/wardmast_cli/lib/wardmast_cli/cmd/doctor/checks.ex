@@ -11,6 +11,7 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
     CaptureRunner,
     Darwin,
     DataHome,
+    DbEncryption,
     Distribution,
     KeyBackup,
     ProviderClis,
@@ -113,6 +114,7 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
       {"bind_address", :security, nil, :always, plain(&check_bind_address/0)},
       {"fips_mode", :security, nil, :always, plain(&check_fips_mode/0)},
       {"boundary_mode", :security, nil, :always, plain(&check_boundary_mode/0)},
+      {"db_encryption", :security, nil, :always, plain(&check_db_encryption/0)},
       {"anonymous_api", :security, nil, :always, plain(&check_anonymous_api/0)},
       {"dashboard_auth", :security, nil, :always, plain(&check_dashboard_auth/0)},
       {"erlang_distribution", :security, nil, :always, plain(&Distribution.check/0)},
@@ -3502,6 +3504,19 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
 
       other ->
         unknown_result("bind address is loopback", other)
+    end
+  end
+
+  defp check_db_encryption do
+    case Client.get("/api/server/db_encryption") do
+      {:ok, body} ->
+        DbEncryption.result(body)
+
+      {:error, %Client.Error{kind: :http, status: status} = err} when status >= 500 ->
+        server_error_result("database encryption at rest", err)
+
+      other ->
+        unknown_result("database encryption at rest", other)
     end
   end
 

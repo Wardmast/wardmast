@@ -287,6 +287,7 @@ defmodule WardmastWeb.ApiPolicy do
     {:get, "/api/server/bind_address"} => :coordinator,
     {:get, "/api/server/fips"} => :coordinator,
     {:get, "/api/server/boundary_mode"} => :coordinator,
+    {:get, "/api/server/db_encryption"} => :coordinator,
     {:get, "/api/server/agy_write_jail"} => :coordinator,
     {:get, "/api/server/agy_models"} => :coordinator,
     {:get, "/api/server/egress_jail"} => :coordinator,

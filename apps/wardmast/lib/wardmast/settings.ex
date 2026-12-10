@@ -466,6 +466,20 @@ defmodule Wardmast.Settings do
 
   def set_output_offload_enabled(_), do: {:error, :invalid_value}
 
+  # ---- coordinator instructions overlay (bd-bz5tbn) -------------------------
+
+  @doc "The installation's extra coordinator instructions, or `nil` when none are set."
+  @spec coordinator_instructions() :: String.t() | nil
+  def coordinator_instructions, do: read_setting(:coordinator_instructions)
+
+  @doc "Persist the coordinator instructions overlay; `nil` clears it."
+  @spec set_coordinator_instructions(String.t() | nil) ::
+          {:ok, String.t() | nil} | {:error, term()}
+  def set_coordinator_instructions(v) when is_nil(v) or is_binary(v),
+    do: write_setting(:coordinator_instructions, v)
+
+  def set_coordinator_instructions(_), do: {:error, :invalid_value}
+
   # ---- scheduling (ES3, docs/design/epic-aware-scheduling.md §6.6) ----------
 
   @default_finish_first_max_wait_hours 24

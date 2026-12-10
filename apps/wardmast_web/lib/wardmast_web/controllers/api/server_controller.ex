@@ -134,6 +134,9 @@ defmodule WardmastWeb.Api.ServerController do
 
   def boundary_mode(conn, _params), do: json(conn, Wardmast.BoundaryMode.doctor_report())
 
+  # BND-8: SC-28 posture for `arb doctor` — database-file and volume encryption.
+  def db_encryption(conn, _params), do: json(conn, Wardmast.DbEncryption.status())
+
   def worker_jail_unmask(conn, _params) do
     paths =
       :wardmast

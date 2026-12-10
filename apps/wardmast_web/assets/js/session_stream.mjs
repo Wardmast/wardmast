@@ -296,8 +296,24 @@ export class SessionStream {
     return true
   }
 
+  /**
+   * Press a named key on the pane (HC T14): `esc`, `tab`, `ctrl-c`, …
+   *
+   * For soft keyboards with no Esc, Ctrl or Tab. It is a *name*, not bytes —
+   * `Wardmast.Sessions.Keys` owns the table server-side, so a button can only
+   * type what is in it. A key press is a gesture, not a stream tail, so it does
+   * not take a stdin sequence number.
+   */
+  sendKey(name) {
+    if (!this.channel || this.finished || this.mode === "transcript") return false
+
+    this.channel.push("key", { key: name })
+    return true
+  }
+
   /** Leave the session running, drop this client's reader. */
   detach() {
+
     if (this.channel) this.channel.push("detach", {})
     this._finish("detached")
   }

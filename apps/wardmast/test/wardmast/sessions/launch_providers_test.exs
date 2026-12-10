@@ -189,6 +189,57 @@ defmodule Wardmast.Sessions.LaunchProvidersTest do
     end
   end
 
+  describe "hidden/2 — which providers list/2 left out, and why" do
+    test "a provider with no account is hidden with a connect-an-account fix" do
+      account!(:claude, "lp-claude")
+
+      assert [%{provider: "agy", causes: [:no_account], reason: reason, fix: fix}] =
+               LaunchProviders.hidden(nil, opts())
+
+      assert reason =~ "no connected account"
+      assert fix =~ "/providers"
+    end
+
+    test "a provider whose CLI is missing is hidden and the reason names the executable" do
+      account!(:claude, "lp-claude")
+      account!(:antigravity, "lp-agy")
+
+      finder = fn
+        "agy" -> nil
+        _ -> "/usr/bin/true"
+      end
+
+      assert [%{provider: "agy", causes: [:cli_missing], reason: reason, fix: fix}] =
+               LaunchProviders.hidden(nil, opts(find_executable: finder))
+
+      assert reason =~ "`agy`"
+      assert fix =~ "PATH"
+    end
+
+    test "both causes are reported together, with the account cause first" do
+      assert [%{causes: [:no_account, :cli_missing]} | _] =
+               LaunchProviders.hidden(nil, opts(find_executable: fn _ -> nil end))
+    end
+
+    test "a hidden provider is never one list/2 offers" do
+      account!(:claude, "lp-claude")
+
+      offered = nil |> LaunchProviders.list(opts()) |> Enum.map(& &1.provider)
+      hidden = nil |> LaunchProviders.hidden(opts()) |> Enum.map(& &1.provider)
+      registry = Enum.map(Wardmast.Sessions.Session.providers(), &Atom.to_string/1)
+
+      assert offered -- hidden == offered
+      assert Enum.sort(offered ++ hidden) == Enum.sort(registry)
+    end
+
+    test "nothing is hidden when every provider is offered" do
+      account!(:claude, "lp-claude")
+      account!(:antigravity, "lp-agy")
+
+      assert LaunchProviders.hidden(nil, opts()) == []
+    end
+  end
+
   describe "default/1 and selectable?/3" do
     test "default is claude_code when it is enabled, else the first enabled provider" do
       claude = %{provider: "claude_code", disabled?: false}
