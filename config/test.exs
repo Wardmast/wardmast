@@ -585,4 +585,5 @@ config :wardmast, :crash_reporting,
   endpoint: "https://appsignal-endpoint.net/errors",
   api_key: nil,
   auto_attach: false,
-  read_persisted_state?: false
+  read_persisted_state?: false,
+  subscribe?: false

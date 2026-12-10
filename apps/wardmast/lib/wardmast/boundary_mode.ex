@@ -31,6 +31,7 @@ defmodule Wardmast.BoundaryMode do
   alias Wardmast.Accounts.Endpoint
   alias Wardmast.Doctor.ForgeReach
   alias Wardmast.Settings
+  alias Wardmast.Worker.CliFetcher.Status
 
   @public_registry_hosts ~w(
     ghcr.io
@@ -129,25 +130,28 @@ defmodule Wardmast.BoundaryMode do
       |> String.replace_prefix("docker://", "")
 
     case String.split(clean, "/", parts: 2) do
-      ["" | _] ->
-        nil
-
-      [single] ->
-        name = single |> String.split("@", parts: 2) |> List.first()
-
-        if String.contains?(name, ".") or name == "localhost" or
-             String.starts_with?(name, "localhost:"),
-           do: strip_port(name),
-           else: "docker.io"
-
-      [first, _rest] ->
-        if String.contains?(first, ".") or String.contains?(first, ":") or first == "localhost",
-          do: strip_port(first),
-          else: "docker.io"
+      ["" | _] -> nil
+      [single] -> single_segment_host(single)
+      [first, _rest] -> prefix_segment_host(first)
     end
   end
 
   def image_registry_host(_), do: nil
+
+  defp single_segment_host(single) do
+    name = single |> String.split("@", parts: 2) |> List.first()
+
+    if String.contains?(name, ".") or name == "localhost" or
+         String.starts_with?(name, "localhost:"),
+       do: strip_port(name),
+       else: "docker.io"
+  end
+
+  defp prefix_segment_host(first) do
+    if String.contains?(first, ".") or String.contains?(first, ":") or first == "localhost",
+      do: strip_port(first),
+      else: "docker.io"
+  end
 
   @doc "True when `host` is a well-known public container registry."
   @spec public_registry_host?(String.t() | nil) :: boolean()
@@ -264,14 +268,7 @@ defmodule Wardmast.BoundaryMode do
   """
   @spec update_check_allowed?(keyword()) :: boolean()
   def update_check_allowed?(opts \\ []) do
-    if not enabled?() do
-      true
-    else
-      case update_mirror_url(opts) do
-        {:ok, _url} -> true
-        :none -> false
-      end
-    end
+    not enabled?() or match?({:ok, _url}, update_mirror_url(opts))
   end
 
   @doc "Returns `{:ok, mirror_url}` when an internal update mirror is configured, else `:none`."
@@ -281,19 +278,23 @@ defmodule Wardmast.BoundaryMode do
     feed = Keyword.get_lazy(opts, :feed, fn -> env_get("WARDMAST_UPDATE_FEED") end)
     github_api = Keyword.get_lazy(opts, :github_api, fn -> env_get("WARDMAST_GITHUB_API") end)
 
-    cond do
-      is_binary(feed_url) and feed_url != "" and not public_url_host?(feed_url, :github) ->
-        {:ok, feed_url}
-
-      http_url?(feed) and not public_url_host?(feed, :github) ->
-        {:ok, String.trim(feed)}
-
-      is_binary(github_api) and github_api != "" and not public_url_host?(github_api, :github) ->
-        {:ok, String.trim_trailing(github_api, "/")}
-
-      true ->
-        :none
+    with nil <- non_public_url(feed_url, & &1),
+         nil <- non_public_http_url(feed),
+         nil <- non_public_url(github_api, &String.trim_trailing(&1, "/")) do
+      :none
+    else
+      url -> {:ok, url}
     end
+  end
+
+  defp non_public_url(val, transform) when is_binary(val) and val != "" do
+    if public_url_host?(val, :github), do: nil, else: transform.(val)
+  end
+
+  defp non_public_url(_, _), do: nil
+
+  defp non_public_http_url(val) do
+    if http_url?(val) and not public_url_host?(val, :github), do: String.trim(val), else: nil
   end
 
   @doc "True when crash reporting may activate or send."
@@ -309,10 +310,10 @@ defmodule Wardmast.BoundaryMode do
   def cli_download_allowed?(target, opts \\ [])
 
   def cli_download_allowed?(target, opts) when is_binary(target) do
-    if not enabled?() do
-      :ok
-    else
+    if enabled?() do
       check_cli_target(target, opts)
+    else
+      :ok
     end
   end
 
@@ -400,11 +401,7 @@ defmodule Wardmast.BoundaryMode do
   def quota_usage_allowed?(provider, opts \\ [])
 
   def quota_usage_allowed?(provider, opts) do
-    if not enabled?() do
-      true
-    else
-      configured_usage_endpoint(provider, opts) != nil
-    end
+    not enabled?() or configured_usage_endpoint(provider, opts) != nil
   end
 
   @doc "Returns the configured non-public usage endpoint for `provider`, or `nil`."
@@ -651,7 +648,7 @@ defmodule Wardmast.BoundaryMode do
   end
 
   defp cli_downloads_source(false) do
-    status = Wardmast.Worker.CliFetcher.Status.build().scheduler
+    status = Status.build().scheduler
 
     %{
       id: "cli_downloads",

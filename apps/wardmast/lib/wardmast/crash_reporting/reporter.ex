@@ -62,7 +62,7 @@ defmodule Wardmast.CrashReporting.Reporter do
   @doc "Fast lock-free check whether `server` is currently configured and opted in."
   @spec active?(GenServer.server()) :: boolean()
   def active?(server \\ __MODULE__) do
-    BoundaryMode.crash_reporting_allowed?() and active_ets?(server)
+    active_ets?(server) and BoundaryMode.crash_reporting_allowed?()
   end
 
   defp active_ets?(server) do
@@ -123,7 +123,7 @@ defmodule Wardmast.CrashReporting.Reporter do
     name = Keyword.get(opts, :name, __MODULE__)
     config_overrides = Keyword.get(opts, :config, [])
     config = Config.get(config_overrides)
-    subscribe? = Keyword.get(opts, :subscribe?, true)
+    subscribe? = Keyword.get(opts, :subscribe?, config.subscribe?)
 
     if subscribe? do
       Phoenix.PubSub.subscribe(Wardmast.PubSub, Settings.topic())
@@ -317,7 +317,8 @@ defmodule Wardmast.CrashReporting.Reporter do
       reports_dir: state.config.reports_dir,
       state_path: state.config.state_path,
       auto_attach: state.config.auto_attach,
-      read_persisted_state?: state.config.read_persisted_state?
+      read_persisted_state?: state.config.read_persisted_state?,
+      subscribe?: state.config.subscribe?
     )
   end
 
@@ -397,7 +398,7 @@ defmodule Wardmast.CrashReporting.Reporter do
   end
 
   defp reporter_active?(enabled?, config) do
-    BoundaryMode.crash_reporting_allowed?() and enabled? and Config.configured?(config)
+    enabled? and Config.configured?(config) and BoundaryMode.crash_reporting_allowed?()
   end
 
   defp maybe_dispatch(%{active?: false} = state), do: state

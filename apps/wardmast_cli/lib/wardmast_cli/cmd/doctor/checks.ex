@@ -3602,35 +3602,9 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
     source_lines = Enum.map(sources, &format_egress_source/1)
     prefix = body["internal_registry_prefix"]
     problems = Map.get(body, "problems", [])
-
-    headline =
-      cond do
-        enabled and problems != [] ->
-          "boundary mode enabled with #{length(problems)} problem(s)"
-
-        enabled and is_binary(prefix) ->
-          "boundary mode enabled (internal registry: #{prefix})"
-
-        enabled ->
-          "boundary mode enabled (public egress disabled/refused)"
-
-        true ->
-          "boundary mode off (set WARDMAST_BOUNDARY_MODE=true or boundary_mode=true to enforce)"
-      end
-
+    headline = boundary_mode_headline(enabled, prefix, problems)
     detail = Enum.join([headline | source_lines], "\n          ")
-
-    {status, hint} =
-      cond do
-        enabled and problems == [] ->
-          {:ok, nil}
-
-        enabled ->
-          {:fail, "Resolve public endpoints under boundary mode: " <> Enum.join(problems, "; ")}
-
-        true ->
-          {:na, nil}
-      end
+    {status, hint} = boundary_mode_status(enabled, problems)
 
     %Result{
       name: "boundary mode",
@@ -3647,6 +3621,27 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
       blocks_readiness: false
     }
   end
+
+  defp boundary_mode_headline(true, _prefix, [_ | _] = problems) do
+    "boundary mode enabled with #{length(problems)} problem(s)"
+  end
+
+  defp boundary_mode_headline(true, prefix, []) when is_binary(prefix) do
+    "boundary mode enabled (internal registry: #{prefix})"
+  end
+
+  defp boundary_mode_headline(true, _prefix, []),
+    do: "boundary mode enabled (public egress disabled/refused)"
+
+  defp boundary_mode_headline(false, _prefix, _problems),
+    do: "boundary mode off (set WARDMAST_BOUNDARY_MODE=true or boundary_mode=true to enforce)"
+
+  defp boundary_mode_status(true, []), do: {:ok, nil}
+
+  defp boundary_mode_status(true, problems),
+    do: {:fail, "Resolve public endpoints under boundary mode: " <> Enum.join(problems, "; ")}
+
+  defp boundary_mode_status(false, _problems), do: {:na, nil}
 
   defp format_egress_source(%{"name" => name, "state" => state} = src) do
     endpoint = src["endpoint"]

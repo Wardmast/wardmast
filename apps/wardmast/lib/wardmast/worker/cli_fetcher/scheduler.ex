@@ -36,7 +36,6 @@ defmodule Wardmast.Worker.CliFetcher.Scheduler do
 
   alias Wardmast.BoundaryMode
   alias Wardmast.Worker.CliFetcher
-  alias Wardmast.BoundaryMode
   alias Wardmast.Worker.CliFetcher.Bump
 
   require Logger
