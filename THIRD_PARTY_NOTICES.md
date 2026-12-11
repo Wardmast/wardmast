@@ -39,7 +39,7 @@ do not edit it by hand.
 | gen_state_machine | 3.0.0 | Apache-2.0 |
 | gettext | 1.0.2 | Apache-2.0 |
 | heroicons | 0435d4c | MIT |
-| hpax | 1.1.0 | Apache-2.0 |
+| hpax | 1.1.1 | Apache-2.0 |
 | iterex | 0.1.2 | MIT |
 | jason | 1.4.5 | Apache-2.0 |
 | lazy_html | 0.1.16 | Apache-2.0 |
