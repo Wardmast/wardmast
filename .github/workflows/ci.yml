@@ -96,6 +96,13 @@ jobs:
         id: audit
         run: mix audit
 
+      - name: SBOM is produced and parses (BND-9)
+        # The release workflow attaches this SBOM to every release; fail here
+        # rather than at tag time if it stops generating or loses a section.
+        run: |
+          elixir -pa _build/dev/lib/jason/ebin scripts/generate-sbom.exs --out "$RUNNER_TEMP/sbom.cdx.json" --tag ci
+          elixir -pa _build/dev/lib/jason/ebin scripts/generate-sbom.exs --check "$RUNNER_TEMP/sbom.cdx.json"
+
       - name: Save deps/build cache
         if: ${{ !cancelled() && github.event_name == 'push' && steps.audit.outcome == 'success' && steps.cache1.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4

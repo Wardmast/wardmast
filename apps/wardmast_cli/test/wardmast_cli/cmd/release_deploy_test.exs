@@ -293,6 +293,96 @@ defmodule WardmastCli.Cmd.ReleaseDeployTest do
     link
   end
 
+  # ---- --verify-signature (bd-9dzw94) ------------------------------------
+
+  describe "release deploy --verify-signature" do
+    defp stub_release_with_bundle(tag, tarball, bundle) do
+      name = "arbiter-#{tag}-linux.tar.gz.sigstore.json"
+
+      release =
+        update_in(release_json(tag)["assets"], fn a ->
+          if bundle == :none,
+            do: a,
+            else: a ++ [%{"name" => name, "browser_download_url" => "https://dl.test/dl/#{name}"}]
+        end)
+
+      sha = "#{sha256_hex(tarball)}  arbiter-#{tag}-linux.tar.gz\n"
+
+      stub_routes([
+        {{"get", "/repos/#{@repo}/releases/latest"}, {release, 200}},
+        {{"get", tarball_path(tag)}, fn conn -> raw_response(conn, 200, tarball) end},
+        {{"get", sha_path(tag)}, fn conn -> raw_response(conn, 200, sha) end},
+        {{"get", "/dl/#{name}"},
+         fn conn -> raw_response(conn, 200, if(bundle == :none, do: "", else: bundle)) end},
+        {{"get", "/api/workspaces"}, {@green, 200}},
+        {{"get", "/api/workers"}, {@no_workers, 200}}
+      ])
+    end
+
+    test "is refused with --local and --app-update instead of silently ignored" do
+      stub_cmds()
+
+      for extra <- [["--local", "/some/path"], ["--app-update"]] do
+        {_out, err, code} =
+          capture(fn -> ReleaseDeploy.run(["--verify-signature" | extra]) end)
+
+        assert code == 1
+        assert err =~ "--verify-signature applies only to the GitHub release source"
+      end
+    end
+
+    test "refuses an artifact whose signature does not verify; nothing is swapped",
+         %{home: home} do
+      tarball = release_tarball(@vsn)
+      stub_release_with_bundle(@vsn, tarball, "bogus-bundle")
+      stub_cmds()
+
+      Process.put(:bd9_cosign, fn _args ->
+        {"Error: none of the expected identities matched", 1}
+      end)
+
+      {_out, err, code} = capture(fn -> ReleaseDeploy.run(["--verify-signature"]) end)
+
+      assert code != 0
+      assert err =~ "signature"
+      refute File.exists?(Path.join(home, "current"))
+      refute File.exists?(Path.join([home, "releases", @vsn, "bin/wardmast"]))
+    end
+
+    test "refuses when the release publishes no signature bundle" do
+      tarball = release_tarball(@vsn)
+      stub_release_with_bundle(@vsn, tarball, :none)
+      stub_cmds()
+      Process.put(:bd9_cosign, fn _args -> {"ok", 0} end)
+
+      {_out, err, code} = capture(fn -> ReleaseDeploy.run(["--verify-signature"]) end)
+
+      assert code != 0
+      assert err =~ ".sigstore.json"
+    end
+
+    test "deploys when cosign verifies, pinning the release workflow identity", %{home: home} do
+      tarball = release_tarball(@vsn)
+      stub_release_with_bundle(@vsn, tarball, "good-bundle")
+      stub_cmds()
+      test_pid = self()
+
+      Process.put(:bd9_cosign, fn args ->
+        send(test_pid, {:cosign, args})
+        {"Verified OK", 0}
+      end)
+
+      {_out, _err, code} = capture(fn -> ReleaseDeploy.run(["--verify-signature"]) end)
+
+      assert code == 0
+      assert_received {:cosign, ["verify-blob" | args]}
+      assert "--bundle" in args
+      assert "--certificate-oidc-issuer" in args
+      assert Enum.any?(args, &(&1 =~ "acme/arbiter/\\.github/workflows/release"))
+      assert File.exists?(Path.join([home, "releases", @vsn, "bin/wardmast"]))
+    end
+  end
+
   # ---- happy path --------------------------------------------------------
 
   describe "release deploy (happy path)" do

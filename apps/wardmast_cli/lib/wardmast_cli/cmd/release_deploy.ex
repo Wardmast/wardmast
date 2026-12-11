@@ -61,6 +61,9 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
        and its `arbiter-<tag>-linux.tar.gz.sha256` sidecar.
     3. **Verify sha256.** Recompute the tarball's SHA-256 and compare it to the
        published checksum. A mismatch aborts before anything touches disk state.
+       With `--verify-signature` (opt-in; default unchanged) the tarball's cosign
+       keyless bundle (`<asset>.sigstore.json`) must also verify with `cosign`
+       against this repo's release workflow identity, else the deploy refuses.
     4. **Unpack** to `<data-home>/releases/<tag>/` (the OTP release tree, so
        `<data-home>/releases/<tag>/bin/wardmast` is the runnable binary).
     5. **Back up the database** (`WardmastCli.Cmd.ReleaseDeploy.Backup`): an
@@ -209,6 +212,7 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
   }
 
   alias WardmastCli.Cmd.ReleaseDeploy.AppUpdate.{Bundle, Feed, Hold, InstallGuard}
+  alias WardmastCli.Cmd.ReleaseDeploy.Signature
   alias WardmastCli.{Cmd.SelfUpdate, Output, ReleaseRepo, Supervisor}
 
   @default_timeout_s 60
@@ -223,7 +227,8 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
     this_host: :boolean,
     allow_cross_migration_rollback: :boolean,
     no_self_update: :boolean,
-    app_update: :boolean
+    app_update: :boolean,
+    verify_signature: :boolean
   ]
 
   @doc "Entry point for `arb server deploy` (release-based path)."
@@ -250,6 +255,13 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
 
     if opts[:app_update] && opts[:local] do
       Output.die("--app-update and --local are mutually exclusive")
+    end
+
+    if opts[:verify_signature] && (opts[:local] || opts[:app_update]) do
+      Output.die(
+        "--verify-signature applies only to the GitHub release source",
+        "Drop --local/--app-update, or verify the artifact yourself (docs/release-process.md)."
+      )
     end
 
     if opts[:local] && opts[:version] do
@@ -308,6 +320,8 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
       Github.verify_sha256!(tarball, expected_sha)
       log("Checksum verified (sha256 #{String.slice(expected_sha, 0, 12)}…).")
 
+      if opts[:verify_signature], do: verify_signature!(release, tag, repo, tarball)
+
       ReleaseFiles.unpack!(tarball, target_dir)
       ReleaseFiles.retain_tarball!(target_dir, tarball, expected_sha)
     end
@@ -320,6 +334,22 @@ defmodule WardmastCli.Cmd.ReleaseDeploy do
 
     self_update = if opts[:no_self_update], do: nil, else: {repo, release}
     deploy(tag, populate, Map.merge(run, %{extras: extras, self_update: self_update}))
+  end
+
+  # Opt-in (--verify-signature): the cosign keyless bundle published next to the
+  # tarball must verify against the repo's release workflow identity.
+  defp verify_signature!(release, tag, repo, tarball) do
+    bundle_asset = Signature.bundle_name(Github.asset_name(tag))
+
+    bundle_url =
+      Github.release_asset_url(release, bundle_asset) ||
+        Output.die(
+          "release #{tag} has no signature asset named #{bundle_asset}",
+          "Refusing to deploy with --verify-signature: nothing to verify the download against."
+        )
+
+    Signature.verify!(tarball, Github.download_binary(bundle_url), repo)
+    log("Signature verified (cosign keyless, #{repo} release workflow).")
   end
 
   # ---- source: the in-app updater's signed feed (bd-4sx1tl) -------------------
