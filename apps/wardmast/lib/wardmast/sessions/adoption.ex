@@ -16,7 +16,7 @@ defmodule Wardmast.Sessions.Adoption do
   ## The three rules
 
   1. **Re-adopt what is still live.** A row whose scope unit is listed by
-     `systemctl --user list-units 'arb-session-*'`, *or* whose tmux socket
+     `systemctl --user list-units 'wardmast-session-*' (and the legacy 'arb-session-*')`, *or* whose tmux socket
      still answers `has-session`, goes back to `:running`. Either signal is
      enough: the spike measured a scope staying `active` with tmux serving
      indefinitely after arbiter was stopped outright, so the conservative rule
@@ -27,7 +27,7 @@ defmodule Wardmast.Sessions.Adoption do
      did it. §4.6 asks for the reason specifically: a row that silently flips
      to ended is indistinguishable from an operator kill.
 
-  3. **Never kill an unknown live scope.** A live `arb-session-*` scope with no
+  3. **Never kill an unknown live scope.** A live `wardmast-session-*` (or legacy `arb-session-*`) scope with no
      matching non-ended row is *reported*, never stopped. The RFC's eventual
      reaping policy (§4.6) does kill era-orphans, but phase 1 deliberately does
      not: the first thing a wrong unit-name match would destroy is a session the
@@ -146,7 +146,7 @@ defmodule Wardmast.Sessions.Adoption do
   defp live_units(runner) do
     case runner.run(
            "systemctl",
-           ["--user", "list-units", Naming.unit_glob(), "--no-legend", "--plain"],
+           ["--user", "list-units"] ++ Naming.unit_globs() ++ ["--no-legend", "--plain"],
            stderr_to_stdout: true
          ) do
       {output, 0} ->
@@ -203,7 +203,7 @@ defmodule Wardmast.Sessions.Adoption do
   # -- reconciliation ---------------------------------------------------------
 
   defp reconcile(units, sockets, context, now, launch_grace_ms, opts) do
-    unit_set = MapSet.new(units)
+    unit_set = MapSet.new(units, &Naming.session_id_from_unit/1)
     socket_set = MapSet.new(sockets)
 
     {adopted, ended} =
@@ -287,7 +287,9 @@ defmodule Wardmast.Sessions.Adoption do
   defp mid_launch?(_session, _now, _launch_grace_ms), do: false
 
   defp live?(session, unit_set, socket_set) do
-    MapSet.member?(unit_set, session.scope_unit) or
+    # By session id, not unit name: a row started under the pre-rename
+    # `arb-session-` prefix and one under `wardmast-session-` both match (bd-20ax42).
+    MapSet.member?(unit_set, session.id) or
       MapSet.member?(socket_set, session.tmux_socket)
   end
 

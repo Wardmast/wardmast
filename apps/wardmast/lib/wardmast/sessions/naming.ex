@@ -6,7 +6,7 @@ defmodule Wardmast.Sessions.Naming do
   Everything about a live session is **derivable from its id**:
 
       id           = "0197…"
-      scope unit   = "arb-session-0197….scope"
+      scope unit   = "wardmast-session-0197….scope"  (legacy: "arb-session-…")
       tmux socket  = "$XDG_RUNTIME_DIR/arbiter/session-0197….sock"
       tmux session = "coord"
 
@@ -15,7 +15,7 @@ defmodule Wardmast.Sessions.Naming do
   unit name and socket path from the row rather than remembering a pid, a
   port, or a file descriptor. It is also what lets the adoption sweep run the
   mapping *backwards* — `session_id_from_unit/1` turns a unit name that
-  `systemctl --user list-units 'arb-session-*'` printed back into the id to
+  `systemctl --user list-units 'wardmast-session-*'` printed back into the id to
   look up.
 
   The `.scope` suffix is carried in `scope_unit/1` because that is how
@@ -28,7 +28,7 @@ defmodule Wardmast.Sessions.Naming do
   There is no systemd, so no scope: `Wardmast.Sessions.Runner.Darwin` stands a
   **pidfile** (`session-<id>.pid`, beside the socket) in for the scope unit.
   The unit *name* is kept as the session's stable handle — the row, the
-  adoption sweep and `arb session list` all still speak `arb-session-<id>.scope`
+  adoption sweep and `arb session list` all still speak `wardmast-session-<id>.scope` (old `arb-session-*` still accepted)
   — and the Darwin runner answers `systemctl`-shaped questions about it from
   the pidfile + tmux.
 
@@ -41,7 +41,10 @@ defmodule Wardmast.Sessions.Naming do
   rather than letting `tmux` fail with an opaque "File name too long" at launch.
   """
 
-  @unit_prefix "arb-session-"
+  @unit_prefix "wardmast-session-"
+  # Pre-rename prefix (bd-20ax42): live sessions started before the rename keep
+  # their `arb-session-<id>` scope, and must still be adopted and reaped.
+  @legacy_unit_prefixes ["arb-session-"]
   @socket_prefix "session-"
   @tmux_session "coord"
   @pipe_suffix ".out"
@@ -69,9 +72,22 @@ defmodule Wardmast.Sessions.Naming do
   @spec scope_unit(String.t()) :: String.t()
   def scope_unit(id) when is_binary(id), do: unit_arg(id) <> ".scope"
 
-  @doc "The glob `systemctl --user list-units` is given to enumerate session scopes."
-  @spec unit_glob() :: String.t()
-  def unit_glob, do: @unit_prefix <> "*"
+  @doc "Unit prefixes used before the wardmast rename; still adopted and reaped."
+  @spec legacy_unit_prefixes() :: [String.t()]
+  def legacy_unit_prefixes, do: @legacy_unit_prefixes
+
+  @doc "Every prefix a session scope may carry: the current one, then legacy ones."
+  @spec all_unit_prefixes() :: [String.t()]
+  def all_unit_prefixes, do: [@unit_prefix | @legacy_unit_prefixes]
+
+  @doc "True when `name` (a unit or one cgroup path segment) starts with any session prefix."
+  @spec session_unit?(String.t()) :: boolean()
+  def session_unit?(name) when is_binary(name),
+    do: Enum.any?(all_unit_prefixes(), &String.starts_with?(name, &1))
+
+  @doc "Globs `systemctl --user list-units` is given: current prefix plus legacy ones."
+  @spec unit_globs() :: [String.t()]
+  def unit_globs, do: Enum.map(all_unit_prefixes(), &(&1 <> "*"))
 
   @doc """
   The session id inside a unit name, or `nil` when the name is not one of ours.
@@ -81,11 +97,17 @@ defmodule Wardmast.Sessions.Naming do
   """
   @spec session_id_from_unit(String.t()) :: String.t() | nil
   def session_id_from_unit(unit) when is_binary(unit) do
-    with @unit_prefix <> rest <- String.trim(unit),
-         id when id != "" <- String.trim_trailing(rest, ".scope") do
-      id
-    else
-      _ -> nil
+    unit = String.trim(unit)
+
+    case Enum.find(all_unit_prefixes(), &String.starts_with?(unit, &1)) do
+      nil ->
+        nil
+
+      prefix ->
+        case unit |> String.replace_prefix(prefix, "") |> String.trim_trailing(".scope") do
+          "" -> nil
+          id -> id
+        end
     end
   end
 

@@ -48,7 +48,7 @@ defmodule Wardmast.SessionsTest do
       assert "--user" in args
       assert "--scope" in args
       assert "--collect" in args
-      assert "--unit=arb-session-#{session.id}" in args
+      assert "--unit=wardmast-session-#{session.id}" in args
 
       # tmux gives the PTY, on a socket under $XDG_RUNTIME_DIR/arbiter.
       expected_socket = Path.join([runtime, "arbiter", "session-#{session.id}.sock"])
@@ -99,7 +99,7 @@ defmodule Wardmast.SessionsTest do
 
       assert session.status == :running
       assert session.ended_at == nil
-      assert session.scope_unit == "arb-session-#{session.id}.scope"
+      assert session.scope_unit == "wardmast-session-#{session.id}.scope"
       assert session.tmux_socket == elem(Naming.socket_path(session.id), 1)
       assert session.workspace_id == nil
     end
@@ -180,7 +180,7 @@ defmodule Wardmast.SessionsTest do
                "coord"
              ]
 
-      assert systemctl_args == ["--user", "stop", "arb-session-#{session.id}.scope"]
+      assert systemctl_args == ["--user", "stop", "wardmast-session-#{session.id}.scope"]
 
       assert ended.status == :ended
       assert %DateTime{} = ended.ended_at

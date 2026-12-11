@@ -202,6 +202,31 @@ defmodule Wardmast.Sessions.AdoptionTest do
     end
   end
 
+  describe "sweep/1 — legacy arb-session-* scopes (bd-20ax42)" do
+    test "a row whose scope still carries the pre-rename name is re-adopted" do
+      session = session_row!(:running)
+      legacy = "arb-session-#{session.id}.scope"
+      enumerate([legacy])
+
+      assert {:ok, result} = Adoption.sweep(runner: SessionRunnerStub)
+      assert result.adopted == [session.id]
+      assert result.orphans == []
+    end
+
+    test "enumeration asks for both the new and the legacy glob" do
+      enumerate([])
+      assert {:ok, _} = Adoption.sweep(runner: SessionRunnerStub)
+
+      assert [{_, args, _} | _] =
+               Enum.filter(SessionRunnerStub.calls("systemctl"), fn {_, a, _} ->
+                 "list-units" in a
+               end)
+
+      assert "wardmast-session-*" in args
+      assert "arb-session-*" in args
+    end
+  end
+
   describe "sweep/1 — unknown live scopes are never killed" do
     test "an unrecognised live scope is reported and logged, not stopped" do
       unknown = "arb-session-#{Ash.UUID.generate()}.scope"

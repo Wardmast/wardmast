@@ -42,9 +42,24 @@ defmodule Wardmast.Sessions.Layout do
   @spec root() :: String.t()
   def root, do: Path.expand(Paths.sessions_root())
 
-  @doc "A session's own directory, `<sessions_root>/<session-id>`."
+  @doc """
+  A session's own directory, `<sessions_root>/<session-id>`. A session scaffolded
+  under the pre-rename `~/dev/arbiter-sessions` default keeps resolving there
+  (bd-20ax42).
+  """
   @spec session_dir(String.t()) :: String.t()
-  def session_dir(id) when is_binary(id), do: Path.join(root(), id)
+  def session_dir(id) when is_binary(id) do
+    current = Path.join(root(), id)
+
+    with false <- File.dir?(current),
+         legacy when is_binary(legacy) <- Paths.legacy_sessions_root(),
+         legacy_dir = Path.join(Path.expand(legacy), id),
+         true <- File.dir?(legacy_dir) do
+      legacy_dir
+    else
+      _ -> current
+    end
+  end
 
   @doc "The agent's working directory — never an existing checkout (§10.2 layer 1)."
   @spec workspace_dir(String.t()) :: String.t()

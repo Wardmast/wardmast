@@ -579,7 +579,7 @@ defmodule Wardmast.Agents.SecurityPolicy do
   `WardmastWeb.Api.McpController.mint_token/2`, which caps a bearer caller at
   its own authority and refuses anonymous callers outright, and
   `Wardmast.MCP.OperatorSocket`, which refuses any process the server spawned
-  and any process inside a session's `arb-session-<id>` scope (bd-8381tk).
+  and any process inside a session's `wardmast-session-<id>` (legacy `arb-session-<id>`) scope (bd-8381tk).
   """
   @spec interactive_session_base() :: t()
   def interactive_session_base do

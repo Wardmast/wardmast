@@ -527,7 +527,8 @@ defmodule Wardmast.Sessions.Session do
       allow_nil? false
       public? true
       constraints max_length: 255, trim?: true
-      description "systemd transient unit name, e.g. arb-session-<id>.scope."
+
+      description "systemd transient unit name, e.g. wardmast-session-<id>.scope (legacy rows: arb-session-<id>.scope)."
     end
 
     attribute :tmux_socket, :string do

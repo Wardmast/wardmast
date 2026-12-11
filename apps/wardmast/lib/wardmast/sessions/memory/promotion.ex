@@ -91,7 +91,7 @@ defmodule Wardmast.Sessions.Memory.Promotion do
     state = Keyword.get(opts, :state, :pending)
     root = memory_root(opts)
 
-    case File.ls(Layout.root()) do
+    case list_session_ids() do
       {:ok, sessions} ->
         sessions
         |> Enum.filter(&Regex.match?(@session_id, &1))
@@ -100,6 +100,23 @@ defmodule Wardmast.Sessions.Memory.Promotion do
 
       {:error, _reason} ->
         []
+    end
+  end
+
+  # Session ids under the current root plus the pre-rename default root (bd-20ax42).
+  defp list_session_ids do
+    roots = Enum.reject([Layout.root(), Wardmast.Config.Paths.legacy_sessions_root()], &is_nil/1)
+
+    case Enum.flat_map(roots, &ls_ids/1) do
+      [] -> {:error, :enoent}
+      ids -> {:ok, Enum.uniq(ids)}
+    end
+  end
+
+  defp ls_ids(root) do
+    case File.ls(root) do
+      {:ok, ids} -> ids
+      {:error, _} -> []
     end
   end
 

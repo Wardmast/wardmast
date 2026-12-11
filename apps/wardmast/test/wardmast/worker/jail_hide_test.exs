@@ -153,6 +153,16 @@ defmodule Wardmast.Worker.JailHideTest do
       assert Path.join(h, ".git-credentials") in files
     end
 
+    test "masks a pre-rename sessions root that still holds live sessions (bd-20ax42)",
+         %{fx: fx} do
+      legacy = Path.join(fx.home, "legacy-sessions")
+      File.mkdir_p!(Path.join(legacy, "sess-1"))
+
+      %{dirs: dirs} = Hide.paths([{:legacy_sessions_root, legacy} | fx.opts])
+
+      assert legacy in dirs
+    end
+
     test "masks ~/.grok but keeps the grok binary, and every other worker's grok HOME (bd-9ydvov)",
          %{fx: fx} do
       h = fx.home

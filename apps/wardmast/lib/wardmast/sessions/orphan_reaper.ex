@@ -4,7 +4,7 @@ defmodule Wardmast.Sessions.OrphanReaper do
   bd-3qkbch).
 
   `Wardmast.Sessions.Adoption` deliberately stops at *reporting* an orphan — a
-  live `arb-session-*` scope with no matching row — because the sweep's model
+  live `wardmast-session-*` (or legacy `arb-session-*`) scope with no matching row — because the sweep's model
   of the host is by definition already wrong in that case, and the first thing
   a wrong match would destroy is a session the operator is working in. Phase 1
   left "kill it anyway, eventually" for this phase.

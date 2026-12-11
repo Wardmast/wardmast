@@ -89,7 +89,7 @@ defmodule Wardmast.Integration.SessionScopeTest do
     end)
 
     assert session.status == :running
-    assert session.scope_unit == "arb-session-#{session.id}.scope"
+    assert session.scope_unit == "wardmast-session-#{session.id}.scope"
 
     assert session.tmux_socket ==
              Path.join([

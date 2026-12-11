@@ -355,6 +355,7 @@ defmodule Wardmast.CrashReporting.Sanitizer do
         safe_path(&Wardmast.Env.data_home/0),
         safe_path(&Paths.worktree_root/0),
         safe_path(&Paths.sessions_root/0),
+        safe_path(&Paths.legacy_sessions_root/0),
         safe_path(&Paths.output_log_root/0),
         safe_path(&Paths.explicit_primary_checkout/0),
         hostname()

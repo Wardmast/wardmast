@@ -45,7 +45,21 @@ defmodule Wardmast.Config.Paths do
   """
   @spec sessions_root() :: String.t()
   def sessions_root do
-    resolve("WARDMAST_SESSIONS_ROOT", :sessions_root, "~/dev/arbiter-sessions")
+    resolve("WARDMAST_SESSIONS_ROOT", :sessions_root, "~/dev/wardmast-sessions")
+  end
+
+  @doc """
+  The pre-rename default sessions root (`~/dev/arbiter-sessions`), or `nil` when
+  the operator pinned `sessions_root` explicitly (then there is no shim: their
+  chosen root is the only one). `Wardmast.Sessions.Layout` falls back to it for
+  a session whose scaffold still lives there (bd-20ax42).
+  """
+  @spec legacy_sessions_root() :: String.t() | nil
+  def legacy_sessions_root do
+    if Wardmast.Env.get("WARDMAST_SESSIONS_ROOT") ||
+         Application.get_env(:wardmast, :sessions_root),
+       do: nil,
+       else: expand_default("~/dev/arbiter-sessions", "WARDMAST_SESSIONS_ROOT")
   end
 
   @doc """
