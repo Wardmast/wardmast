@@ -63,15 +63,24 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolverCommandTest do
     agy = stub(tmp, "agy")
     stub(tmp, "gemini")
 
-    case build(:gemini) do
-      {:ok, opts} ->
-        assert opts[:provider] == "gemini"
-        assert agy in opts[:command]
-        refute Enum.any?(opts[:command], &(Path.basename(&1) == "claude"))
+    # Bypass policy keeps the argv independent of the host's bwrap / keyring.
+    prev = Application.get_env(:wardmast, :worker_security_policy)
 
-      {:error, {:agent_argv_failed, :gemini, _}} ->
-        :ok
-    end
+    Application.put_env(:wardmast, :worker_security_policy, %{
+      "permissions" => %{"mode" => "bypass"}
+    })
+
+    on_exit(fn ->
+      case prev do
+        nil -> Application.delete_env(:wardmast, :worker_security_policy)
+        v -> Application.put_env(:wardmast, :worker_security_policy, v)
+      end
+    end)
+
+    assert {:ok, opts} = build(:gemini)
+    assert opts[:provider] == "gemini"
+    assert agy in opts[:command]
+    refute Enum.any?(opts[:command], &(Path.basename(&1) == "claude"))
   end
 
   test "when the codex CLI is missing the pass errors instead of building a claude command" do

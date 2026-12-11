@@ -46,12 +46,14 @@ defmodule Wardmast.Worker.PassPlacement do
   (`Placement`'s `:local_work`): the seed carries commits, not the work tree.
   """
 
+  alias Wardmast.Agents.SecurityPolicy
   alias Wardmast.Nodes.LocalCapacity
   alias Wardmast.Nodes.Placement
   alias Wardmast.Nodes.Refusal
   alias Wardmast.Tasks.Workspace
   alias Wardmast.Worker
   alias Wardmast.Worker.ContainerSpawn
+  alias Wardmast.Worker.GitLayout
   alias Wardmast.Worker.Image.Publisher
   alias Wardmast.Worker.StopReason
   alias Wardmast.Worker.Worktree
@@ -78,14 +80,26 @@ defmodule Wardmast.Worker.PassPlacement do
     workspace = Map.get(attrs, :workspace)
     mode = Placement.mode(workspace)
 
+    clone_path = Map.get(attrs, :clone_path)
+    policy = request_policy(workspace, attrs)
+    auto? = SecurityPolicy.auto?(policy)
+
     request = %{
       task_id: task_id,
       workspace_id: workspace_id(workspace, attrs),
       kind: kind,
       provider: Map.get(attrs, :provider),
-      layout: Map.get(attrs, :layout),
+      # Under `sandbox.backend: auto` placement picks the backend (as
+      # `Dispatch.node_request/3` does): the layout asked about is a private clone,
+      # and the checkout's real layout rides as `existing_layout` so an existing
+      # linked worktree stays local.
+      layout: if(auto?, do: :private_clone, else: Map.get(attrs, :layout)),
+      auto?: auto?,
+      local_backend: SecurityPolicy.local_backend(policy),
+      existing_layout: if(auto?, do: GitLayout.existing(clone_path)),
       no_pr?: false,
-      local_work?: local_work?(Map.get(attrs, :clone_path)),
+      local_work?: local_work?(clone_path),
+      unpushed?: unpushed?(clone_path, mode),
       git_credential: Placement.git_credential(workspace, Map.get(attrs, :repo)),
       registry: Placement.image_registry(workspace, Map.get(attrs, :repo)),
       mode: mode,
@@ -101,6 +115,24 @@ defmodule Wardmast.Worker.PassPlacement do
 
       {:ok, :local}
   end
+
+  defp request_policy(workspace, attrs) do
+    workspace
+    |> SecurityPolicy.resolve(%{}, Map.get(attrs, :repo))
+    |> SecurityPolicy.for_subject(Map.get(attrs, :provider), nil)
+  end
+
+  # Commits the pass's home clone holds that the forge lacks keep it on the primary
+  # (bd-ap53dg); an unreadable clone counts as holding some.
+  defp unpushed?(_path, :local_only), do: false
+
+  defp unpushed?(path, _mode) when is_binary(path) do
+    File.dir?(path) and Worktree.unpushed_commits(path) != {:ok, 0}
+  rescue
+    _ -> true
+  end
+
+  defp unpushed?(_path, _mode), do: false
 
   defp workspace_id(%{id: id}, _attrs) when is_binary(id), do: id
   defp workspace_id(_workspace, attrs), do: Map.get(attrs, :workspace_id)
