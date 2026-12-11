@@ -71,6 +71,21 @@ defmodule Wardmast.Worker.Sandbox do
         "unsandboxed. Set sandbox.backend to bwrap or remove the override."}}
   end
 
+  @container_providers [
+    :claude,
+    "claude",
+    :codex,
+    "codex",
+    :gemini,
+    "gemini",
+    :antigravity,
+    "antigravity"
+  ]
+
+  @doc "Whether `provider` has a podman container wrap point (claude, codex, gemini/agy)."
+  @spec container_provider?(term()) :: boolean()
+  def container_provider?(provider), do: provider in @container_providers
+
   @doc """
   `module/1` for a spawn of `provider`: the same, except that `:podman`
   resolves to `Wardmast.Worker.Container` for the providers that have a wrap
@@ -83,17 +98,6 @@ defmodule Wardmast.Worker.Sandbox do
           {:ok, module()} | {:error, refusal()}
   def module(%SecurityPolicy{} = policy, provider),
     do: policy |> SecurityPolicy.sandbox_backend() |> module(provider)
-
-  @container_providers [
-    :claude,
-    "claude",
-    :codex,
-    "codex",
-    :gemini,
-    "gemini",
-    :antigravity,
-    "antigravity"
-  ]
 
   def module(:podman, provider) when provider in @container_providers,
     do: {:ok, Container}

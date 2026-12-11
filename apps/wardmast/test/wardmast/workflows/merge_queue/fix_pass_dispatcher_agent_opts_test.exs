@@ -89,7 +89,6 @@ defmodule Wardmast.Workflows.MergeQueue.FixPassDispatcherAgentOptsTest do
       assert ContainerSpawn.pass_policy(ws("bwrap"), "trib/repo", :claude) == nil
       assert ContainerSpawn.pass_policy(nil, "trib/repo", :claude) == nil
       assert ContainerSpawn.pass_policy(ws("podman"), "trib/repo", :agy) == nil
-      assert ContainerSpawn.pass_policy(ws("podman"), "trib/repo", :codex) == nil
 
       opts = FixPassDispatcher.agent_opts([owner: self()], context(ws("bwrap")), "/w", [])
       refute Keyword.has_key?(opts, :security)

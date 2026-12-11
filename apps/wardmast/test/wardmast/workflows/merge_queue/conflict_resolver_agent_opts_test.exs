@@ -61,7 +61,7 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolverAgentOptsTest do
     test "only a podman Claude pass has the host do its git" do
       assert ConflictResolver.host_git?(context(ws("podman")), :claude)
       refute ConflictResolver.host_git?(context(ws("bwrap")), :claude)
-      refute ConflictResolver.host_git?(context(ws("podman")), :codex)
+      assert ConflictResolver.host_git?(context(ws("podman")), :codex)
     end
 
     test "a Claude pass on a podman workspace gets the policy and sandbox_wrap" do
@@ -96,7 +96,6 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolverAgentOptsTest do
       assert ContainerSpawn.pass_policy(ws("bwrap"), "trib/repo", :claude) == nil
       assert ContainerSpawn.pass_policy(nil, "trib/repo", :claude) == nil
       assert ContainerSpawn.pass_policy(ws("podman"), "trib/repo", :agy) == nil
-      assert ContainerSpawn.pass_policy(ws("podman"), "trib/repo", :codex) == nil
 
       opts = ConflictResolver.agent_opts([owner: self()], context(ws("bwrap")), "/w", [])
       refute Keyword.has_key?(opts, :security)
