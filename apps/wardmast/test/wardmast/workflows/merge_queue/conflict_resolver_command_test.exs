@@ -88,3 +88,64 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolverCommandTest do
              build(:codex)
   end
 end
+
+defmodule Wardmast.Workflows.MergeQueue.ConflictResolverContainerSessionTest do
+  @moduledoc """
+  The ticket's failure: a codex/agy conflict pass on a podman (or `auto` ->
+  podman) workspace got no container policy (`pass_policy` only knew claude)
+  and so an unwrapped argv, which `Sandbox.module(:podman)` refuses. These assert
+  the opts that reach `ClaudeSession.start/1` for a real workspace.
+  """
+  use ExUnit.Case, async: true
+
+  alias Wardmast.Agents.SecurityPolicy
+  alias Wardmast.Tasks.{Issue, Workspace}
+  alias Wardmast.Worker.ContainerSpawn
+  alias Wardmast.Workflows.MergeQueue.ConflictResolver
+
+  defp workspace(sandbox),
+    do: %Workspace{config: %{"agent" => %{"security" => %{"sandbox" => sandbox}}}}
+
+  defp context(ws) do
+    %{
+      workspace: ws,
+      repo: "trib/repo",
+      task: %Issue{id: "bd-cmd2", title: "t"},
+      branch: "feature/no-such-checkout-#{System.unique_integer([:positive])}",
+      target_branch: "main"
+    }
+  end
+
+  defp session_opts(ws, provider, node \\ nil) do
+    ConflictResolver.session_opts(self(), "/w", context(ws), %{}, provider, node, [])
+  end
+
+  for {label, sandbox} <- [
+        podman: %{"backend" => "podman"},
+        auto: %{"backend" => "auto", "local_backend" => "podman"}
+      ],
+      {provider, cli} <- [codex: "/opt/arbiter/cli/codex", gemini: "/opt/arbiter/cli/agy"] do
+    test "#{provider} pass on #{label} gets a podman :security, sandbox_wrap and the container CLI" do
+      assert {:ok, opts} =
+               session_opts(workspace(unquote(Macro.escape(sandbox))), unquote(provider))
+
+      assert %SecurityPolicy{} = policy = Keyword.fetch!(opts, :security)
+      assert ContainerSpawn.podman?(policy)
+      assert opts[:provider] == Atom.to_string(unquote(provider))
+      assert unquote(cli) in opts[:command]
+      refute Enum.any?(opts[:command], &(Path.basename(&1) == "claude"))
+    end
+  end
+
+  test "a node-placed codex pass carries :node and the podman :security" do
+    node = %{id: "n1", name: "mesaana"}
+
+    assert {:ok, opts} =
+             session_opts(workspace(%{"backend" => "podman"}), :codex, node)
+
+    assert opts[:node] == node
+    assert opts[:base_branch] == "main"
+    assert ContainerSpawn.podman?(Keyword.fetch!(opts, :security))
+    assert "/opt/arbiter/cli/codex" in opts[:command]
+  end
+end

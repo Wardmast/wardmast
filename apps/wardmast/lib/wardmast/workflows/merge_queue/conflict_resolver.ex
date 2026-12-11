@@ -778,23 +778,10 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
                  host_pushes?: host_git?(context, provider)
                ) do
             {:ok, git_credential} ->
-              session_opts =
-                ([
-                   owner: worker_pid,
-                   worktree_path: worktree_path,
-                   git_credential: git_credential
-                 ] ++
-                   Keyword.take(mcp_opts, [:arb_token]) ++
-                   container_opts(context, provider) ++ node_opts(node, context))
-                |> command_opts(
-                  Map.put(context, :host_git, host_git?(context, provider)),
-                  args,
-                  worktree_path,
-                  provider,
-                  mcp_opts
-                )
-
-              session_opts
+              session_opts(worker_pid, worktree_path, context, args, provider, node,
+                mcp_opts: mcp_opts,
+                git_credential: git_credential
+              )
 
             {:error, _reason} = error ->
               error
@@ -813,6 +800,32 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
             {:error, {:claude_start_failed, reason}}
         end
     end
+  end
+
+  @doc false
+  # The opts `ClaudeSession.start/1` gets for this pass: owner, worktree, the
+  # git credential, the container policy (`:security`, for every provider with
+  # a container wrap point), the node (`:node`) and the routed provider's own
+  # `:command`. Public so a test can assert what reaches the spawn.
+  @spec session_opts(pid(), String.t(), map(), map(), atom(), map() | nil, keyword()) ::
+          {:ok, keyword()} | {:error, term()}
+  def session_opts(worker_pid, worktree_path, context, args, provider, node, extra) do
+    mcp_opts = Keyword.get(extra, :mcp_opts, [])
+
+    ([
+       owner: worker_pid,
+       worktree_path: worktree_path,
+       git_credential: Keyword.get(extra, :git_credential)
+     ] ++
+       Keyword.take(mcp_opts, [:arb_token]) ++
+       container_opts(context, provider) ++ node_opts(node, context))
+    |> command_opts(
+      Map.put(context, :host_git, host_git?(context, provider)),
+      args,
+      worktree_path,
+      provider,
+      mcp_opts
+    )
   end
 
   # bd-bg87oz: `ClaudeSession` hands the run to `Executor.Node` when the opts name a `:node`.
