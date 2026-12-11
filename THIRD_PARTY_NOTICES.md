@@ -20,7 +20,7 @@ do not edit it by hand.
 | crontab | 1.2.0 | MIT |
 | crux | 0.1.5 | MIT |
 | db_connection | 2.10.3 | Apache-2.0 |
-| decimal | 3.2.0 | Apache-2.0 |
+| decimal | 3.2.1 | Apache-2.0 |
 | dialyxir | 1.4.7 | Apache-2.0 |
 | dns_cluster | 0.2.0 | MIT |
 | ecto | 3.15.0 | Apache-2.0 |
