@@ -22,8 +22,55 @@ defmodule Wardmast.Worker.DispatchNodePlacementTest do
   setup do
     sandbox = ResumeSlotFixture.setup_repo!()
     ResumeSlotFixture.put_local_cap(nil)
-    on_exit(fn -> Settings.set_nodes_local_max_workers(nil) end)
+
+    on_exit(fn ->
+      settle_dispatch_tasks()
+      Settings.set_nodes_local_max_workers(nil)
+    end)
+
     %{ws: workspace!(), sandbox: sandbox}
+  end
+
+  # An Autopilot's dispatch runs as an unlinked task under the VM-global
+  # `Wardmast.TaskSupervisor`, so it outlives the Autopilot that
+  # `start_supervised` stops at test end. Wait for it to finish before this
+  # test's own `on_exit` writes settings: otherwise the task's connection
+  # checkout can die mid-query on the shared sandbox connection and fail
+  # whichever process is queued behind it (bd-36su7c).
+  defp settle_dispatch_tasks, do: Wardmast.DataCase.drain_task_supervisor(Wardmast.TaskSupervisor)
+
+  # Blocks until the Publisher has no flight running, so stopping it at test end
+  # cannot kill one mid-query.
+  defp await_publisher_idle(publisher, tries \\ 500) do
+    cond do
+      :sys.get_state(publisher).tasks == %{} ->
+        :ok
+
+      tries == 0 ->
+        flunk("publisher flights still running")
+
+      true ->
+        receive do
+        after
+          10 -> await_publisher_idle(publisher, tries - 1)
+        end
+    end
+  end
+
+  # End-of-test quiesce for the Autopilot/Publisher/Builder trio. `start_supervised`
+  # stops them with a bare exit signal, which kills a non-trapping GenServer
+  # mid-query when it happens to be inside a DB call (a follow-up tick, a flight's
+  # settings read). That drops the single shared sandbox connection and fails
+  # whichever process is queued behind it (bd-36su7c). So: suspend the Autopilot
+  # between callbacks and stop it, wait for its dispatch task and the Publisher's
+  # flights to finish, then suspend the rest.
+  defp settle_placement_processes(autopilot, publisher, builder) do
+    Wardmast.ProcessTeardown.quiesce(autopilot)
+    :ok = stop_supervised(Wardmast.Board.Autopilot)
+    settle_dispatch_tasks()
+    await_publisher_idle(publisher)
+    Wardmast.ProcessTeardown.quiesce(publisher)
+    Wardmast.ProcessTeardown.quiesce(builder)
   end
 
   defp workspace!(config \\ %{}) do
@@ -1075,11 +1122,23 @@ defmodule Wardmast.Worker.DispatchNodePlacementTest do
       cli_opts = CliSetFixture.put(Path.join(tmp, "cli"))
       test = self()
 
+      # Only the FIRST push parks until released. A later flight (the Autopilot
+      # follow-up can start another) must not park forever: it would still be
+      # running when the test ends and get killed mid-query when the Publisher
+      # stops, dropping the shared sandbox connection (bd-36su7c).
+      pushes = :counters.new(1, [])
+
       denied_runner = fn "podman", args, _opts ->
         case hd(args) do
           "push" ->
-            send(test, {:denied_push, self()})
-            receive do: (:release -> {"unauthorized: authentication required", 125})
+            :counters.add(pushes, 1, 1)
+
+            if :counters.get(pushes, 1) == 1 do
+              send(test, {:denied_push, self()})
+              receive do: (:release -> {"unauthorized: authentication required", 125})
+            else
+              {"unauthorized: authentication required", 125}
+            end
 
           _ ->
             {"", 0}
@@ -1202,6 +1261,8 @@ defmodule Wardmast.Worker.DispatchNodePlacementTest do
       assert info_b.phrase =~ "the registry image is not available"
       refute info_a.phrase =~ "publishing"
       refute info_b.phrase =~ "publishing"
+
+      settle_placement_processes(autopilot, publisher, builder)
     end
 
     @tag :tmp_dir
@@ -1213,8 +1274,12 @@ defmodule Wardmast.Worker.DispatchNodePlacementTest do
       alias Wardmast.Worker.Image.Builder
       alias Wardmast.Worker.Image.Publisher
 
-      on_exit(fn -> Settings.set_nodes_registry_publish_timeout_ms(nil) end)
-      {:ok, 80} = Settings.set_nodes_registry_publish_timeout_ms(80)
+      on_exit(fn ->
+        settle_dispatch_tasks()
+        Settings.set_nodes_registry_publish_timeout_ms(nil)
+      end)
+
+      {:ok, 250} = Settings.set_nodes_registry_publish_timeout_ms(250)
 
       ws = workspace!(%{"worker" => %{"placement" => "prefer_remote"}})
       issue = ready!(ws, "falls back within publish_timeout_ms")
@@ -1230,15 +1295,13 @@ defmodule Wardmast.Worker.DispatchNodePlacementTest do
       cli_opts = CliSetFixture.put(Path.join(tmp, "cli"))
       test = self()
 
-      hung_runner = fn "podman", args, _opts ->
-        case hd(args) do
-          "push" ->
-            send(test, {:hung_push_started, self()})
-            receive do: (:never -> {"", 0})
-
-          _ ->
-            {"", 0}
-        end
+      # Hangs on the FIRST runner call of the flight, not on `push`: the publish
+      # timeout starts when the flight does, so on a slow host it can fire before
+      # the flight reaches `push`, and a push-only hang then never starts
+      # (bd-36su7c). The first call is as "hung" as the push was.
+      hung_runner = fn "podman", _args, _opts ->
+        send(test, {:hung_push_started, self()})
+        receive do: (:never -> {"", 0})
       end
 
       config = %{registry: "registry.example.com/arbiter", username: "bot", password: "pw"}
@@ -1337,7 +1400,7 @@ defmodule Wardmast.Worker.DispatchNodePlacementTest do
       assert phrase =~ "publishing"
       assert_receive {:hung_push_started, _}, 2_000
 
-      # Within nodes.registry.publish_timeout_ms (80ms), Publisher times out the hung flight,
+      # Within nodes.registry.publish_timeout_ms (250ms), Publisher times out the hung flight,
       # notifies Autopilot, and Autopilot falls back to the primary under prefer_remote.
       assert_receive {:dispatch_result, {:ok, %{worker_pid: pid}}}, 2_000
       assert is_pid(pid)
