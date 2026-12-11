@@ -50,17 +50,26 @@ defmodule WardmastWeb.NodeController do
   # ---- anonymous -----------------------------------------------------------
 
   def join(conn, _params) do
-    case Settings.nodes_public_url() do
-      nil ->
-        conn
-        |> put_resp_content_type("text/plain")
-        |> send_resp(503, "nodes.public_url is not set on the primary; set it first\n")
+    if Wardmast.BoundaryMode.node_join_script_allowed?() do
+      case Settings.nodes_public_url() do
+        nil ->
+          conn
+          |> put_resp_content_type("text/plain")
+          |> send_resp(503, "nodes.public_url is not set on the primary; set it first\n")
 
-      url ->
-        conn
-        |> put_resp_content_type("text/x-shellscript")
-        |> put_resp_header("cache-control", "no-store")
-        |> send_resp(200, JoinScript.render(public_url: url))
+        url ->
+          conn
+          |> put_resp_content_type("text/x-shellscript")
+          |> put_resp_header("cache-control", "no-store")
+          |> send_resp(200, JoinScript.render(public_url: url))
+      end
+    else
+      conn
+      |> put_resp_content_type("text/plain")
+      |> send_resp(
+        403,
+        "Node join script is disabled in boundary mode; pre-provision nodes or use declarative manifests.\n"
+      )
     end
   end
 
@@ -137,6 +146,10 @@ defmodule WardmastWeb.NodeController do
 
   defp manifest_unavailable(:no_registry),
     do: "nodes.registry is not set on the primary; a cluster node needs an image it can pull\n"
+
+  defp manifest_unavailable({:public_registry_forbidden, ref}),
+    do:
+      "public registry/image #{ref} is refused in boundary mode (configure boundary.registry_prefix)\n"
 
   defp manifest_unavailable(_reason),
     do: "The primary has no deployed release to name a controller image for\n"
@@ -220,6 +233,14 @@ defmodule WardmastWeb.NodeController do
   # ---- pairing ---------------------------------------------------------------
 
   def pair(conn, _params) do
+    if Wardmast.BoundaryMode.node_join_script_allowed?() do
+      do_pair(conn)
+    else
+      error(conn, 403, "Node join pairing is disabled in boundary mode")
+    end
+  end
+
+  defp do_pair(conn) do
     key = source_key(conn)
     body = body_params(conn)
 

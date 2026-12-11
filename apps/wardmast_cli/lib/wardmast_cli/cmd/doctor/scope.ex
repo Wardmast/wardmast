@@ -17,7 +17,8 @@ defmodule WardmastCli.Cmd.Doctor.Scope do
             providers: %{},
             podman_in_use: true,
             egress_enforced: true,
-            placement_nodes: []
+            placement_nodes: [],
+            sandbox_family_overrides: []
 
   @type t :: %__MODULE__{}
 
@@ -34,7 +35,8 @@ defmodule WardmastCli.Cmd.Doctor.Scope do
           providers: providers,
           podman_in_use: body["podman_in_use"] == true,
           egress_enforced: body["egress_enforced"] == true,
-          placement_nodes: List.wrap(body["placement_nodes"])
+          placement_nodes: List.wrap(body["placement_nodes"]),
+          sandbox_family_overrides: List.wrap(body["sandbox_family_overrides"])
         }
 
       _ ->

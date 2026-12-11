@@ -278,6 +278,11 @@ config :wardmast, :pending_merge_sweeper, enabled: false
 config :wardmast, :sessions_idle_reaper, enabled: false
 config :wardmast, :sessions_orphan_reaper, enabled: false
 config :wardmast, :sessions_heartbeat, enabled: false
+# bd-cq6kua (HC T10): the application's soft-budget watch does not subscribe to
+# the spend topic in test — a global instance would act on rows outside the
+# sandbox connection a test allowed. `Wardmast.Sessions.BudgetWatchTest` starts
+# its own instance and drives `BudgetWatch.observe/4` synchronously.
+config :wardmast, :sessions_soft_budget, enabled: false
 
 # bd-9iv4qd: tests drive `Wardmast.Worker.WorktreeSweeper.sweep_once/1` directly.
 config :wardmast, :worktree_sweeper, enabled: false
@@ -594,4 +599,5 @@ config :wardmast, :crash_reporting,
   endpoint: "https://appsignal-endpoint.net/errors",
   api_key: nil,
   auto_attach: false,
-  read_persisted_state?: false
+  read_persisted_state?: false,
+  subscribe?: false

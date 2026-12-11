@@ -30,7 +30,8 @@ defmodule Wardmast.CrashReporting.Config do
           reports_dir: String.t(),
           state_path: String.t(),
           auto_attach: boolean(),
-          read_persisted_state?: boolean()
+          read_persisted_state?: boolean(),
+          subscribe?: boolean()
         }
 
   @doc "Default AppSignal public errors endpoint."
@@ -66,7 +67,8 @@ defmodule Wardmast.CrashReporting.Config do
       reports_dir: Keyword.get_lazy(merged, :reports_dir, &Paths.crash_reports_dir/0),
       state_path: Keyword.get_lazy(merged, :state_path, &Paths.crash_reporting_state_path/0),
       auto_attach: Keyword.get(merged, :auto_attach, true),
-      read_persisted_state?: Keyword.get(merged, :read_persisted_state?, true)
+      read_persisted_state?: Keyword.get(merged, :read_persisted_state?, true),
+      subscribe?: Keyword.get(merged, :subscribe?, true)
     }
   end
 

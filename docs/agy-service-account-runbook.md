@@ -16,6 +16,13 @@ runbook creates that key and registers it with Wardmast. After that:
 A workspace whose antigravity account has no key keeps running agy exactly as before: on
 the primary, in the bwrap jail, on the keyring login.
 
+> **Operator note — agy on the subscription keyring = bwrap override:** On a workspace
+> that puts Claude/Codex in `podman` (`sandbox.local_backend: podman`,
+> `sandbox.review_backend: podman`, or `sandbox.backend: podman`), keep `agy` on the
+> keyring instead of billing Vertex by setting `agent.security.sandbox.families.google`
+> overrides (`local_backend: bwrap` / `review_backend: bwrap`, or `backend: bwrap`). Without
+> that override (or a service-account key), routing drops `gemini` under `podman`.
+
 ## How agy uses the key (measured on agy 1.5.9)
 
 These facts come from agy 1.5.9 itself, the version pinned in the worker image

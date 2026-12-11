@@ -20,7 +20,7 @@ do not edit it by hand.
 | crontab | 1.2.0 | MIT |
 | crux | 0.1.5 | MIT |
 | db_connection | 2.10.3 | Apache-2.0 |
-| decimal | 3.2.0 | Apache-2.0 |
+| decimal | 3.2.1 | Apache-2.0 |
 | dialyxir | 1.4.7 | Apache-2.0 |
 | dns_cluster | 0.2.0 | MIT |
 | ecto | 3.15.0 | Apache-2.0 |
@@ -53,7 +53,7 @@ do not edit it by hand.
 | nimble_options | 1.2.0 | Apache-2.0 |
 | nimble_parsec | 1.4.2 | Apache-2.0 |
 | nimble_pool | 1.1.0 | Apache-2.0 |
-| phoenix | 1.8.17 | MIT |
+| phoenix | 1.8.18 | MIT |
 | phoenix_ecto | 4.7.0 | MIT |
 | phoenix_html | 4.4.0 | MIT |
 | phoenix_live_dashboard | 0.8.7 | MIT |
@@ -61,7 +61,7 @@ do not edit it by hand.
 | phoenix_live_view | 1.1.35 | MIT |
 | phoenix_pubsub | 2.4.1 | MIT |
 | phoenix_template | 1.1.0 | MIT |
-| plug | 1.20.4 | Apache-2.0 |
+| plug | 1.20.5 | Apache-2.0 |
 | plug_crypto | 2.2.1 | Apache-2.0 |
 | quantum | 3.5.3 | Apache-2.0 |
 | reactor | 1.0.8 | MIT |

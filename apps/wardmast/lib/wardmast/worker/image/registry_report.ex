@@ -49,7 +49,10 @@ defmodule Wardmast.Worker.Image.RegistryReport do
         {:ok, cfg} ->
           %{cfg.registry => group(cfg, "install", ["controller"], credentials(cfg))}
 
-        :unset ->
+        {:error, {:public_registry_forbidden, registry}} ->
+          %{registry => forbidden_group(registry, "install", ["controller"])}
+
+        _ ->
           %{}
       end
 
@@ -102,6 +105,13 @@ defmodule Wardmast.Worker.Image.RegistryReport do
           pull_ref?(workspace, repo)
         )
 
+      {:error, {:public_registry_forbidden, registry}} ->
+        Map.put_new(
+          acc,
+          registry,
+          forbidden_group(registry, "config", [RepoConfig.repository_name(repo)])
+        )
+
       :unset ->
         acc
     end
@@ -148,6 +158,35 @@ defmodule Wardmast.Worker.Image.RegistryReport do
   defp worst("error" <> _ = error, _), do: error
   defp worst(_, "error" <> _ = error), do: error
   defp worst(a, _), do: a
+
+  defp forbidden_group(registry, origin, repositories) do
+    cfg = %Registry{
+      registry: registry,
+      host: registry |> String.split("/") |> hd()
+    }
+
+    Map.put(
+      group(cfg, origin, repositories, "blocked (boundary mode)"),
+      :probe_error,
+      "public registry refused by boundary mode"
+    )
+  end
+
+  defp report(%{probe_error: message} = group, _opts) do
+    %{
+      registry: group.registry,
+      origin: group.origin,
+      repositories: group.repositories,
+      credentials: group.credentials,
+      public_ok: group.public_ok,
+      pull_ref?: group.pull_ref?,
+      reachable: false,
+      reachable_detail: message,
+      anonymous_read: :unknown,
+      anonymous_detail: nil,
+      insecure: group.cfg.insecure?
+    }
+  end
 
   defp report(group, opts) do
     {reachable, detail} =

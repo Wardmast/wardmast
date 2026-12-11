@@ -63,28 +63,53 @@ defmodule Wardmast.Nodes.ClusterInstall do
 
   @doc "The chart reference for `helm install`: `nodes.chart_ref`, else the release repo's."
   @spec chart_ref() :: String.t()
-  def chart_ref, do: Settings.nodes_chart_ref() || @default_chart
+  def chart_ref do
+    raw = Settings.nodes_chart_ref() || @default_chart
+
+    case Wardmast.BoundaryMode.resolve_managed_image(raw) do
+      {:ok, resolved} -> resolved
+      {:error, _} -> raw
+    end
+  end
 
   @doc """
   What `GET /nodes/join/values.yaml` needs from the primary: its public URL and the chart
   reference, plus `nodes.registry` when set (the chart does not need it for its own
   image, so its absence is not an error here). `{:error, :no_public_url |
-  {:insecure_public_url, url}}`.
+  {:insecure_public_url, url} | {:public_registry_forbidden, String.t()}}`.
   """
   @spec values_server() ::
           {:ok, InstallManifest.values_server()}
-          | {:error, :no_public_url | {:insecure_public_url, String.t()}}
+          | {:error,
+             :no_public_url
+             | {:insecure_public_url, String.t()}
+             | {:public_registry_forbidden, String.t()}}
   def values_server do
+    raw_chart = Settings.nodes_chart_ref() || @default_chart
+
     with {:ok, url} <- present(Settings.nodes_public_url(), :no_public_url),
-         :ok <- controller_accepts(url) do
+         :ok <- controller_accepts(url),
+         {:ok, chart} <- resolve_chart(raw_chart),
+         {:ok, repo_img} <-
+           Wardmast.BoundaryMode.resolve_managed_image(@default_controller_image),
+         registry = Settings.nodes_registry(),
+         :ok <- Wardmast.BoundaryMode.check_registry(registry) do
       {:ok,
        [
          primary_url: url,
-         registry: Settings.nodes_registry(),
-         chart_ref: chart_ref(),
-         image_repository: @default_controller_image,
+         registry: registry,
+         chart_ref: chart,
+         image_repository: repo_img,
          image_tag: Agent.release_tag()
        ]}
+    end
+  end
+
+  defp resolve_chart(raw) do
+    if Settings.nodes_chart_ref() do
+      with :ok <- Wardmast.BoundaryMode.check_registry(raw), do: {:ok, raw}
+    else
+      Wardmast.BoundaryMode.resolve_managed_image(raw)
     end
   end
 
@@ -109,6 +134,7 @@ defmodule Wardmast.Nodes.ClusterInstall do
     with {:ok, url} <- present(Settings.nodes_public_url(), :no_public_url),
          :ok <- controller_accepts(url),
          {:ok, registry} <- present(Settings.nodes_registry(), :no_registry),
+         :ok <- Wardmast.BoundaryMode.check_registry(registry),
          {:ok, version} <-
            present(Keyword.get_lazy(opts, :version, &Agent.release_tag/0), :no_release) do
       {:ok, [image: image(registry, version), primary_url: url, registry: registry]}
@@ -131,6 +157,7 @@ defmodule Wardmast.Nodes.ClusterInstall do
   @spec controller_image(keyword()) :: {:ok, String.t()} | {:error, atom()}
   def controller_image(opts \\ []) do
     with {:ok, registry} <- present(Settings.nodes_registry(), :no_registry),
+         :ok <- Wardmast.BoundaryMode.check_registry(registry),
          {:ok, version} <-
            present(Keyword.get_lazy(opts, :version, &Agent.release_tag/0), :no_release) do
       {:ok, image(registry, version)}

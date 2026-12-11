@@ -441,4 +441,96 @@ defmodule Wardmast.Worker.DispatchAutoBackendTest do
       assert Placement.reservations() == []
     end
   end
+
+  describe "sandbox.families per-model-family overrides (bd-28qpm9)" do
+    defp vstim_security do
+      %{
+        "sandbox" => %{
+          "backend" => "auto",
+          "local_backend" => "podman",
+          "review_backend" => "podman",
+          "families" => %{
+            "google" => %{"local_backend" => "bwrap", "review_backend" => "bwrap"}
+          }
+        }
+      }
+    end
+
+    test "vstim-like config under remote_only runs agy author on bwrap locally while claude stays podman" do
+      ws = workspace!("remote_only")
+      agy_issue = ready!(ws, "vstim agy author")
+      claude_issue = ready!(ws, "vstim claude author")
+
+      opts = [security: vstim_security()]
+
+      assert {:ok, %{worker_pid: agy_pid}} =
+               dispatch(
+                 agy_issue,
+                 [node_row()],
+                 [agent_type: :gemini, start_claude: false] ++ opts
+               )
+
+      assert GitLayout.existing(checkout_path(agy_issue)) == :linked_worktree
+      agy_placement = decision(agy_issue)["placement"]
+      assert agy_placement["sandbox_backend"] =~ "local bwrap"
+      assert agy_placement["sandbox_backend"] =~ "google.local_backend=bwrap"
+      assert agy_placement["family_override"] =~ "google"
+      stop(agy_issue, agy_pid)
+
+      assert {:ok, %{worker_pid: claude_pid}} =
+               dispatch(claude_issue, [node_row()], [agent_type: :claude] ++ opts)
+
+      assert_receive {:spawned, %{id: "n-auto"}, claude_policy}
+      assert SecurityPolicy.sandbox_backend(claude_policy) == :podman
+      assert GitLayout.existing(checkout_path(claude_issue)) == :private_clone
+      refute Map.has_key?(decision(claude_issue)["placement"], "family_override")
+      stop(claude_issue, claude_pid)
+    end
+
+    test "vstim-like config under prefer_remote keeps claude on podman locally when no node is free while agy uses bwrap" do
+      ws = workspace!("prefer_remote")
+      agy_issue = ready!(ws, "prefer_remote agy")
+      claude_issue = ready!(ws, "prefer_remote claude")
+      opts = [security: vstim_security()]
+
+      assert {:ok, %{worker_pid: agy_pid}} =
+               dispatch(
+                 agy_issue,
+                 [full_node()],
+                 [agent_type: :gemini, start_claude: false] ++ opts
+               )
+
+      assert GitLayout.existing(checkout_path(agy_issue)) == :linked_worktree
+      assert decision(agy_issue)["placement"]["family_override"] =~ "google"
+      stop(agy_issue, agy_pid)
+
+      assert {:ok, %{worker_pid: claude_pid}} =
+               dispatch(claude_issue, [full_node()], [agent_type: :claude] ++ opts)
+
+      assert_receive {:spawned, nil, claude_policy}
+      assert SecurityPolicy.sandbox_backend(claude_policy) == :podman
+      assert GitLayout.existing(checkout_path(claude_issue)) == :private_clone
+      refute Map.has_key?(decision(claude_issue)["placement"], "family_override")
+      stop(claude_issue, claude_pid)
+    end
+
+    test "families.google.review_backend bwrap routes a review: true agy dispatch to bwrap locally under remote_only" do
+      ws = workspace!("remote_only")
+      issue = ready!(ws, "vstim agy review dispatch")
+
+      opts = [
+        review: true,
+        agent_type: :gemini,
+        start_claude: false,
+        security: vstim_security()
+      ]
+
+      assert {:ok, %{worker_pid: pid}} = dispatch(issue, [node_row()], opts)
+      placement = decision(issue)["placement"]
+      assert placement["sandbox_backend"] =~ "bwrap"
+      assert placement["sandbox_backend"] =~ "google.review_backend=bwrap"
+      assert placement["family_override"] =~ "google"
+      stop(issue, pid)
+    end
+  end
 end

@@ -49,6 +49,8 @@ defmodule Wardmast.Release.UpdateCheck do
 
   require Logger
 
+  alias Wardmast.BoundaryMode
+
   @default_interval_ms :timer.hours(6)
   @default_initial_delay_ms :timer.minutes(1)
   @default_manual_interval_ms :timer.seconds(60)
@@ -132,6 +134,8 @@ defmodule Wardmast.Release.UpdateCheck do
       repo: feed.repo,
       feed_url: feed.url,
       feed_error: feed.error,
+      github_api: opts[:github_api],
+      boundary_opts: boundary_opts_for(opts, feed),
       running: Keyword.get_lazy(opts, :running_version, &Wardmast.Version.app_version/0),
       applied_migrations: Keyword.get(opts, :applied_migrations, &applied_migrations/0),
       manifest: nil,
@@ -154,30 +158,50 @@ defmodule Wardmast.Release.UpdateCheck do
   end
 
   @impl true
-  def handle_call(:state, _from, state), do: {:reply, state.result, state}
+  def handle_call(:state, _from, state) do
+    result =
+      if BoundaryMode.update_check_allowed?(state.boundary_opts),
+        do: state.result,
+        else: %{@empty | enabled: false}
+
+    {:reply, result, state}
+  end
 
   # The HTTP fetch runs in a separate process so `state/1` stays answerable
   # while GitHub is slow; `check_now/1` callers wait in `:waiters`.
   def handle_call(:check_now, from, state) do
-    {:noreply, state |> start_check() |> Map.update!(:waiters, &[from | &1])}
+    if BoundaryMode.update_check_allowed?(state.boundary_opts) do
+      {:noreply, state |> start_check() |> Map.update!(:waiters, &[from | &1])}
+    else
+      {:reply, %{@empty | enabled: false}, state}
+    end
   end
 
   def handle_call(:check_limited, from, state) do
-    now = System.monotonic_time(:millisecond)
+    if BoundaryMode.update_check_allowed?(state.boundary_opts) do
+      now = System.monotonic_time(:millisecond)
 
-    if state.task == nil and state.last_manual_at != nil and
-         now - state.last_manual_at < state.manual_interval_ms do
-      {:reply, {:cached, state.result}, state}
+      if state.task == nil and state.last_manual_at != nil and
+           now - state.last_manual_at < state.manual_interval_ms do
+        {:reply, {:cached, state.result}, state}
+      else
+        state = %{state | last_manual_at: now}
+        {:noreply, state |> start_check() |> Map.update!(:waiters, &[{:fresh, from} | &1])}
+      end
     else
-      state = %{state | last_manual_at: now}
-      {:noreply, state |> start_check() |> Map.update!(:waiters, &[{:fresh, from} | &1])}
+      {:reply, {:disabled, %{@empty | enabled: false}}, state}
     end
   end
 
   @impl true
   def handle_info(:check, state) do
     Process.send_after(self(), :check, jitter(state.interval_ms))
-    {:noreply, start_check(state)}
+
+    if BoundaryMode.update_check_allowed?(state.boundary_opts) do
+      {:noreply, start_check(state)}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:checked, ref, new_state}, %{task: {_pid, ref, mon}} = state) do
@@ -195,7 +219,19 @@ defmodule Wardmast.Release.UpdateCheck do
   defp start_check(%{task: nil} = state) do
     parent = self()
     ref = make_ref()
-    {:ok, pid} = Task.start(fn -> send(parent, {:checked, ref, run_check(state)}) end)
+
+    {:ok, pid} =
+      Task.start(fn ->
+        result =
+          if BoundaryMode.update_check_allowed?(state.boundary_opts) do
+            run_check(state)
+          else
+            record_error(state, "update check is disabled in boundary mode")
+          end
+
+        send(parent, {:checked, ref, result})
+      end)
+
     %{state | task: {pid, ref, Process.monitor(pid)}}
   end
 
@@ -380,7 +416,7 @@ defmodule Wardmast.Release.UpdateCheck do
   end
 
   defp fetch(state) do
-    url = api() <> "/repos/" <> state.repo <> "/releases/latest"
+    url = api(state) <> "/repos/" <> state.repo <> "/releases/latest"
 
     req =
       [
@@ -431,6 +467,14 @@ defmodule Wardmast.Release.UpdateCheck do
   defp load_manifest(%{manifest: {tag, _names} = cached}, tag, _url), do: cached
 
   defp load_manifest(state, tag, url) do
+    if BoundaryMode.enabled?() and BoundaryMode.public_url_host?(url, :github) do
+      nil
+    else
+      do_load_manifest(state, tag, url)
+    end
+  end
+
+  defp do_load_manifest(state, tag, url) do
     req =
       [method: :get, url: url, headers: headers(nil), receive_timeout: 15_000, retry: false] ++
         state.req_options
@@ -515,9 +559,20 @@ defmodule Wardmast.Release.UpdateCheck do
   # ── config ────────────────────────────────────────────────────────────────
 
   defp enabled?(opts) do
-    Keyword.get_lazy(opts, :enabled, fn ->
-      config(:enabled, false) and env("WARDMAST_UPDATE_CHECK") not in ["0", "false"]
-    end)
+    configured? =
+      Keyword.get_lazy(opts, :enabled, fn ->
+        config(:enabled, false) and env("WARDMAST_UPDATE_CHECK") not in ["0", "false"]
+      end)
+
+    configured? and BoundaryMode.update_check_allowed?(boundary_opts_for(opts))
+  end
+
+  defp boundary_opts_for(opts, feed \\ nil) do
+    feed = feed || resolve_feed(opts)
+
+    opts
+    |> Keyword.take([:feed, :github_api])
+    |> Keyword.put(:feed_url, feed.url)
   end
 
   defp interval_ms do
@@ -531,7 +586,14 @@ defmodule Wardmast.Release.UpdateCheck do
 
   defp jitter(ms), do: ms + :rand.uniform(max(div(ms, 5), 1)) - div(ms, 10)
 
-  defp api, do: String.trim_trailing(env("WARDMAST_GITHUB_API") || @default_api, "/")
+  defp api(state) do
+    raw =
+      Map.get(state, :github_api) ||
+        env("WARDMAST_GITHUB_API") ||
+        @default_api
+
+    String.trim_trailing(raw, "/")
+  end
 
   defp config(key, default) do
     :wardmast |> Application.get_env(:update_check, []) |> Keyword.get(key, default)

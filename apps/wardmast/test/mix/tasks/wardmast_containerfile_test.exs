@@ -104,9 +104,35 @@ defmodule Mix.Tasks.Wardmast.ContainerfileTest do
             String.contains?("#{step["run"]} #{step["uses"]}", ["cosign sign", "cosign-installer"]),
             do: step
 
-      # Two cosign steps (installer + sign) in publish-oci and two in publish-oci-fips.
-      assert length(signing) == 4
+      # Two cosign steps (installer + sign) in each of publish-oci, publish-oci-fips
+      # and sign-and-attest (BND-9, sign-blob).
+      assert length(signing) == 6
       assert Enum.all?(signing, &(&1["if"] == "env.SIGN == 'true'"))
+    end
+
+    test "only sign-and-attest and the image jobs hold id-token or attestations" do
+      {:ok, workflow} = YamlElixir.read_from_string(@workflow)
+      allowed = ["sign-and-attest", "publish-oci", "publish-oci-fips"]
+
+      holders =
+        for {job, spec} <- workflow["jobs"],
+            perms = spec["permissions"],
+            is_map(perms),
+            Map.has_key?(perms, "id-token") or Map.has_key?(perms, "attestations"),
+            do: job
+
+      assert "sign-and-attest" in holders
+      assert holders -- allowed == []
+
+      builds = ["build", "build-macos", "build-macos-intel"]
+
+      for job <- builds do
+        assert workflow["jobs"][job]["permissions"] == %{"contents" => "write"}
+      end
+
+      sign = workflow["jobs"]["sign-and-attest"]
+      assert sign["permissions"]["attestations"] == "write"
+      assert Enum.all?(builds, &(&1 in sign["needs"]))
     end
   end
 end

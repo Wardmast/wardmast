@@ -186,7 +186,9 @@ defmodule Wardmast.Quota.StalenessWatch do
          accounts = group_by_account(links),
          {:ok, quotas} <- read_quotas(Map.keys(accounts)) do
       {:ok,
-       for {id, {account, workspaces}} <- accounts, Endpoint.oauth_account?(account) do
+       for {id, {account, workspaces}} <- accounts,
+           Endpoint.oauth_account?(account) and
+             Wardmast.BoundaryMode.quota_usage_allowed?(:claude) do
          %{account: account, workspaces: workspaces, quota: Map.get(quotas, id)}
        end}
     end

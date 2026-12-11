@@ -46,7 +46,8 @@ defmodule Wardmast.Doctor.Scope do
       providers: Map.new(@providers, &{&1, provider(&1, workspaces)}),
       podman_in_use: Enum.any?(policies, &podman?/1),
       egress_enforced: Enum.any?(policies, &(SecurityPolicy.egress(&1) != :open)),
-      placement_nodes: placement_nodes(workspaces, opts)
+      placement_nodes: placement_nodes(workspaces, opts),
+      sandbox_family_overrides: sandbox_family_overrides(workspaces)
     }
   end
 
@@ -113,16 +114,69 @@ defmodule Wardmast.Doctor.Scope do
   end
 
   # The workspace's own resolved policy plus one per `agent.security.repos`
-  # override: a repo can pick podman or an allowlist while the workspace
-  # default does not.
+  # override and one per `sandbox.families` override: a repo or model family can
+  # pick podman or an allowlist while the workspace default does not.
   defp policies(ws) do
-    repos =
-      case get_in(ws.config || %{}, ["agent", "security", "repos"]) do
-        repos when is_map(repos) -> Map.keys(repos)
-        _ -> []
-      end
+    repos = repo_override_names(ws)
 
-    [SecurityPolicy.resolve(ws) | Enum.map(repos, &SecurityPolicy.resolve(ws, %{}, &1))]
+    base_and_repos = [
+      SecurityPolicy.resolve(ws) | Enum.map(repos, &SecurityPolicy.resolve(ws, %{}, &1))
+    ]
+
+    Enum.flat_map(base_and_repos, fn policy ->
+      family_policies =
+        policy
+        |> SecurityPolicy.families()
+        |> Map.keys()
+        |> Enum.map(&SecurityPolicy.for_family(policy, &1))
+
+      [policy | family_policies]
+    end)
+  end
+
+  defp repo_override_names(ws) do
+    case get_in(ws.config || %{}, ["agent", "security", "repos"]) do
+      repos when is_map(repos) -> repos |> Map.keys() |> Enum.sort()
+      _ -> []
+    end
+  end
+
+  defp sandbox_family_overrides(workspaces) do
+    workspaces
+    |> Enum.sort_by(& &1.name)
+    |> Enum.flat_map(fn ws ->
+      scopes =
+        [{"workspace", SecurityPolicy.resolve(ws)}] ++
+          Enum.map(repo_override_names(ws), &{"repo:#{&1}", SecurityPolicy.resolve(ws, %{}, &1)})
+
+      Enum.flat_map(scopes, fn {scope_label, policy} ->
+        policy
+        |> SecurityPolicy.families()
+        |> Enum.sort_by(fn {family, _} -> Atom.to_string(family) end)
+        |> Enum.map(fn {family, overrides} ->
+          %{
+            workspace: ws.name,
+            scope: scope_label,
+            family: Atom.to_string(family),
+            overrides:
+              Map.new(overrides, fn {k, v} -> {Atom.to_string(k), Atom.to_string(v)} end),
+            inherited: inherited_family_backends(policy, family, overrides)
+          }
+        end)
+      end)
+    end)
+  end
+
+  defp inherited_family_backends(policy, family, overrides) do
+    Map.new(overrides, fn {key, _val} ->
+      inherited =
+        case SecurityPolicy.family_override_decision(policy, family, key) do
+          %{inherited: val} -> Atom.to_string(val)
+          _ -> "bwrap"
+        end
+
+      {Atom.to_string(key), inherited}
+    end)
   end
 
   defp podman?(policy) do

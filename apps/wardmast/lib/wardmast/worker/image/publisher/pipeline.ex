@@ -542,16 +542,19 @@ defmodule Wardmast.Worker.Image.Publisher.Pipeline do
   # `DepsCache` runs read it from there. Its host's login (the repo's registry
   # credential, when the hosts match) is the auth file, never argv.
   defp pull(ref, cfg, opts) do
-    Registry.with_authfile(cfg, scratch(opts), fn authfile ->
-      args =
-        ["pull", "--quiet"] ++
-          Registry.tls_flags(cfg) ++ if(authfile, do: ["--authfile", authfile], else: []) ++ [ref]
+    with :ok <- Wardmast.BoundaryMode.check_registry(ref, opts) do
+      Registry.with_authfile(cfg, scratch(opts), fn authfile ->
+        args =
+          ["pull", "--quiet"] ++
+            Registry.tls_flags(cfg) ++
+            if(authfile, do: ["--authfile", authfile], else: []) ++ [ref]
 
-      case podman(args, opts, @push_timeout_ms) do
-        {_, 0} -> :ok
-        {out, status} -> {:error, {:pull_failed, ref, status, tail(Registry.redact(out, cfg))}}
-      end
-    end)
+        case podman(args, opts, @push_timeout_ms) do
+          {_, 0} -> :ok
+          {out, status} -> {:error, {:pull_failed, ref, status, tail(Registry.redact(out, cfg))}}
+        end
+      end)
+    end
   end
 
   defp tag_for_registry(local, remote, opts),

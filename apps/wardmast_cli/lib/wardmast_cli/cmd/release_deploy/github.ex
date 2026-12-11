@@ -5,7 +5,7 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Github do
   downloading + verifying them.
   """
 
-  alias WardmastCli.{Cmd.ReleaseDeploy.HostCheck, Output, ReleaseRepo}
+  alias WardmastCli.{BoundaryCheck, Cmd.ReleaseDeploy.HostCheck, Output, ReleaseRepo}
 
   @default_github_api "https://api.github.com"
 
@@ -35,6 +35,11 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Github do
 
   defp github_get!(repo, path, what) do
     url = github_api() <> "/repos/" <> repo <> "/" <> path
+
+    case BoundaryCheck.check_url(url) do
+      :ok -> :ok
+      {:error, msg} -> Output.die(msg)
+    end
 
     req_opts =
       [
@@ -103,6 +108,13 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Github do
   def release_assets(_, tag),
     do: Output.die("release #{tag} has no assets")
 
+  @doc "Download URL of the release asset called `name`, or nil."
+  @spec release_asset_url(map(), String.t()) :: String.t() | nil
+  def release_asset_url(%{"assets" => assets}, name) when is_list(assets),
+    do: asset_url(assets, name)
+
+  def release_asset_url(_release, _name), do: nil
+
   defp asset_url(assets, name) do
     Enum.find_value(assets, fn
       %{"name" => ^name, "browser_download_url" => url} when is_binary(url) -> url
@@ -124,6 +136,11 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Github do
 
   @spec download_binary(String.t()) :: binary()
   def download_binary(url) do
+    case BoundaryCheck.check_url(url) do
+      :ok -> :ok
+      {:error, msg} -> Output.die(msg)
+    end
+
     req_opts =
       [
         method: :get,
@@ -178,12 +195,7 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Github do
     :ok
   end
 
-  defp github_api do
-    case System.get_env("ARB_GITHUB_API") do
-      url when is_binary(url) and url != "" -> String.trim_trailing(url, "/")
-      _ -> @default_github_api
-    end
-  end
+  defp github_api, do: BoundaryCheck.github_api(@default_github_api)
 
   defp github_headers do
     base = [

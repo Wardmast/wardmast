@@ -302,6 +302,30 @@ defmodule Wardmast.Agents.ReviewerRoutingTest do
       refute bwrap_sel.same_family_fallback
     end
 
+    test "families.google.review_backend bwrap keeps gemini reviewer eligible on a podman workspace" do
+      ws = workspace!(["claude", "gemini"])
+      task = task!(ws, "anthropic")
+
+      vstim =
+        SecurityPolicy.resolve(nil, %{
+          "sandbox" => %{
+            "backend" => "auto",
+            "local_backend" => "podman",
+            "review_backend" => "podman",
+            "families" => %{
+              "google" => %{"local_backend" => "bwrap", "review_backend" => "bwrap"}
+            }
+          }
+        })
+
+      assert {:ok, sel} =
+               ReviewerRouting.select(ws, Ash.get!(Issue, task.id), opts([], security: vstim))
+
+      assert sel.family == :google
+      assert sel.provider == :gemini
+      refute sel.same_family_fallback
+    end
+
     test "switching to the only configured family records a same-family fallback" do
       ws = workspace!(["claude"])
       task = task!(ws, "google")

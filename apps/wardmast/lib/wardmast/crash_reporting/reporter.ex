@@ -18,6 +18,7 @@ defmodule Wardmast.CrashReporting.Reporter do
 
   use GenServer
 
+  alias Wardmast.BoundaryMode
   alias Wardmast.CrashReporting.Config
   alias Wardmast.CrashReporting.LoggerHandler
   alias Wardmast.CrashReporting.Payload
@@ -61,6 +62,10 @@ defmodule Wardmast.CrashReporting.Reporter do
   @doc "Fast lock-free check whether `server` is currently configured and opted in."
   @spec active?(GenServer.server()) :: boolean()
   def active?(server \\ __MODULE__) do
+    active_ets?(server) and BoundaryMode.crash_reporting_allowed?()
+  end
+
+  defp active_ets?(server) do
     with pid when is_pid(pid) <- GenServer.whereis(server),
          tid when tid != :undefined <- :ets.whereis(@active_table) do
       case :ets.lookup(tid, pid) do
@@ -118,7 +123,7 @@ defmodule Wardmast.CrashReporting.Reporter do
     name = Keyword.get(opts, :name, __MODULE__)
     config_overrides = Keyword.get(opts, :config, [])
     config = Config.get(config_overrides)
-    subscribe? = Keyword.get(opts, :subscribe?, true)
+    subscribe? = Keyword.get(opts, :subscribe?, config.subscribe?)
 
     if subscribe? do
       Phoenix.PubSub.subscribe(Wardmast.PubSub, Settings.topic())
@@ -131,7 +136,7 @@ defmodule Wardmast.CrashReporting.Reporter do
         {false, nil}
       end
 
-    active? = enabled? and Config.configured?(config)
+    active? = reporter_active?(enabled?, config)
     set_active_flag(active?)
 
     if config.read_persisted_state? do
@@ -176,7 +181,7 @@ defmodule Wardmast.CrashReporting.Reporter do
   @impl true
   def handle_cast({:enqueue, reason, stacktrace, timestamp}, state) do
     config = current_config(state)
-    active? = state.enabled? and Config.configured?(config)
+    active? = reporter_active?(state.enabled?, config)
     set_active_flag(active?)
 
     if active? do
@@ -207,7 +212,7 @@ defmodule Wardmast.CrashReporting.Reporter do
   @impl true
   def handle_call({:sync, enabled?, install_id}, _from, state) do
     config = current_config(state)
-    active? = enabled? and Config.configured?(config)
+    active? = reporter_active?(enabled?, config)
     set_active_flag(active?)
     _ = StateFile.write(config.state_path, enabled?, install_id)
 
@@ -248,13 +253,19 @@ defmodule Wardmast.CrashReporting.Reporter do
 
   @impl true
   def handle_info({:installation_settings_changed, field}, state)
-      when field in [:crash_reporting_enabled, :crash_reporting_install_id] do
+      when field in [:crash_reporting_enabled, :crash_reporting_install_id, :boundary_mode] do
     enabled? = Settings.crash_reporting_enabled?()
     install_id = Settings.crash_reporting_install_id()
     config = current_config(state)
-    active? = enabled? and Config.configured?(config)
+    active? = reporter_active?(enabled?, config)
     set_active_flag(active?)
-    _ = StateFile.write(config.state_path, enabled?, install_id)
+
+    _ =
+      StateFile.write(
+        config.state_path,
+        enabled? and BoundaryMode.crash_reporting_allowed?(),
+        install_id
+      )
 
     state = %{
       state
@@ -306,7 +317,8 @@ defmodule Wardmast.CrashReporting.Reporter do
       reports_dir: state.config.reports_dir,
       state_path: state.config.state_path,
       auto_attach: state.config.auto_attach,
-      read_persisted_state?: state.config.read_persisted_state?
+      read_persisted_state?: state.config.read_persisted_state?,
+      subscribe?: state.config.subscribe?
     )
   end
 
@@ -385,11 +397,24 @@ defmodule Wardmast.CrashReporting.Reporter do
     end
   end
 
+  defp reporter_active?(enabled?, config) do
+    enabled? and Config.configured?(config) and BoundaryMode.crash_reporting_allowed?()
+  end
+
   defp maybe_dispatch(%{active?: false} = state), do: state
   defp maybe_dispatch(%{in_flight: %{}} = state), do: state
   defp maybe_dispatch(%{retry_timer: timer} = state) when is_reference(timer), do: state
 
   defp maybe_dispatch(state) do
+    if BoundaryMode.crash_reporting_allowed?() do
+      do_maybe_dispatch(state)
+    else
+      set_active_flag(false)
+      clear_pending(%{state | active?: false})
+    end
+  end
+
+  defp do_maybe_dispatch(state) do
     case :queue.out(state.queue) do
       {:empty, _} ->
         state

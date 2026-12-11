@@ -102,7 +102,12 @@ defmodule Wardmast.Worker.ReviewGateGuardrailsTest do
     put_app_env(:wardmast, :worktree_root, Path.join(tmp, "worktrees"))
     put_app_env(:wardmast, :repo_paths, %{"trib/repo" => repo})
 
+    # `on_exit` is LIFO and this runs BEFORE the DataCase sandbox teardown, so a
+    # reviewer/sync process the gate started can still be writing into `tmp`
+    # (`File.rm_rf!` then raises `file already exists`, bd-36su7c). Stop the
+    # leaked workers and drain the detached tasks first, then remove the dir.
     on_exit(fn ->
+      quiesce_gate()
       File.rm_rf!(tmp)
       :ets.delete_all_objects(:arbiter_provider_circuit_breakers)
     end)
@@ -115,6 +120,31 @@ defmodule Wardmast.Worker.ReviewGateGuardrailsTest do
     prepend_path(stub_dir)
 
     %{repo: repo, log: log}
+  end
+
+  # The gate runs detached tasks that start a `<task>#review` worker, which in
+  # turn writes to the DB and to the tmp dir. The test only waits for the
+  # attention cause, so all of that can still be in flight at teardown. Let the
+  # detached tasks finish (they may start a reviewer worker), suspend every
+  # worker between callbacks (`ProcessTeardown`: never mid-query, which would
+  # drop the shared sandbox connection) BEFORE terminating any, then drain again
+  # for anything the stop kicked off (bd-36su7c).
+  defp quiesce_gate do
+    drain_gate_tasks()
+
+    Wardmast.Worker.Supervisor
+    |> DynamicSupervisor.which_children()
+    |> Enum.each(fn {_, child, _, _} ->
+      if is_pid(child), do: Wardmast.ProcessTeardown.quiesce(child)
+    end)
+
+    Wardmast.DataCase.stop_leaked_dynamic_children()
+    drain_gate_tasks()
+  end
+
+  defp drain_gate_tasks do
+    Wardmast.DataCase.drain_task_supervisor(Wardmast.Reviews.TaskSupervisor)
+    Wardmast.DataCase.drain_task_supervisor(Wardmast.TaskSupervisor)
   end
 
   defp guard!(rules), do: put_app_env(:wardmast, :guardrail_subject_rules, rules)
@@ -173,7 +203,14 @@ defmodule Wardmast.Worker.ReviewGateGuardrailsTest do
         meta: meta
       )
 
-    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
+    # Let the gate's detached review/sync tasks finish BEFORE stopping the worker:
+    # stopping it first kills them mid-query, which drops the shared sandbox
+    # connection (bd-36su7c).
+    on_exit(fn ->
+      quiesce_gate()
+      Wardmast.Test.ProcessCleanup.stop(pid, :normal)
+    end)
+
     :ok = Worker.advance(pid, :claude)
     send(pid, {:__claude_session_done__, "arb done"})
     pid

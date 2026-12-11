@@ -18,6 +18,8 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchema do
   @routing_policies ~w(static by_priority by_difficulty by_budget round_robin)
   @security_modes ~w(auto strict bypass)
   @sandbox_filesystems ~w(worktree none)
+  @sandbox_backends ~w(bwrap auto podman)
+  @sandbox_families ~w(anthropic openai google xai local)
   @safe_default_categories ~w(no_destructive_fs no_force_push no_secret_reads no_outside_writes no_pr_create no_async_wait no_public_upload no_gh_publish no_ci_watch)
   @review_automation_modes ~w(auto report_only propose flag notify off never disabled)
   @quota_modes ~w(throttle continue)
@@ -75,6 +77,10 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchema do
   @doc false
   def sandbox_filesystems, do: @sandbox_filesystems
   @doc false
+  def sandbox_backends, do: @sandbox_backends
+  @doc false
+  def sandbox_families, do: @sandbox_families
+  @doc false
   def safe_default_categories, do: @safe_default_categories
   @doc false
   def review_automation_modes, do: @review_automation_modes
@@ -96,6 +102,8 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchema do
         routing_policies: @routing_policies,
         security_modes: @security_modes,
         sandbox_filesystems: @sandbox_filesystems,
+        sandbox_backends: @sandbox_backends,
+        sandbox_families: @sandbox_families,
         safe_default_categories: @safe_default_categories,
         review_automation_modes: @review_automation_modes,
         quota_modes: @quota_modes
@@ -332,6 +340,22 @@ defmodule Wardmast.Tasks.Workspace.ConfigSchema do
                                 (default: bwrap)
       sandbox.review_backend    one of: bwrap, podman — reviewers and revise passes
                                 (default: bwrap; never auto)
+      sandbox.families.<family>.{backend, local_backend, review_backend}
+                                per-model-family override of the backend keys above,
+                                keyed by model family (#{Enum.join(@sandbox_families, ", ")};
+                                accepts provider aliases claude, codex, gemini/agy/antigravity,
+                                grok, ollama). Applies to author runs, fix/conflict passes,
+                                reviewers and revise passes alike.
+                                Precedence: an explicit family override in a layer is allowed
+                                to pick bwrap for that family even when the workspace (or
+                                install default) sets podman or auto; most-restrictive-wins
+                                still applies to families with no override, across layers for
+                                the same family key, and when a repo pin (agent.security.repos.<repo>.sandbox.*)
+                                tightens a generic backend key without re-overriding families.<family>.
+                                Operator note: agy on the subscription keyring = bwrap override
+                                (set families.google.local_backend bwrap and families.google.review_backend
+                                bwrap so agy keeps using the keyring on the primary while claude/codex
+                                stay on podman).
 
       DEPRECATED (backward compat only, do not use in new configs):
         - top-level security.mode (use agent.security.permissions.mode instead)

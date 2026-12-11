@@ -20,9 +20,9 @@ defmodule WardmastWeb.Router do
   #     (`JS.show/1`, `JS.transition/1`) work by writing inline `style`
   #     attributes, and daisyUI theme variables are set the same way. Without
   #     it every transition in the UI silently stops.
-  #   * `fonts.googleapis.com` / `fonts.gstatic.com`: assets/css/app.css
-  #     `@import`s Geist from Google Fonts and the browser fetches the woff2
-  #     from gstatic. Drop both entries the day those get self-hosted.
+  #   * `font-src 'self' data:` and `style-src 'self' 'unsafe-inline'`: Geist
+  #     and Geist Mono are bundled locally under priv/static/fonts/ (no external
+  #     Google Fonts / gstatic origins).
   #   * `connect-src` names `ws:`/`wss:` explicitly rather than relying on
   #     `'self'` covering the LiveView socket — browsers disagree about that,
   #     and getting it wrong takes the whole dashboard offline.
@@ -30,8 +30,8 @@ defmodule WardmastWeb.Router do
   #     `base-uri 'self'` (stops an injected <base> re-pointing every
   #     relative URL), `form-action 'self'`.
   @csp_shared "default-src 'self'; " <>
-                "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " <>
-                "font-src 'self' data: https://fonts.gstatic.com; " <>
+                "style-src 'self' 'unsafe-inline'; " <>
+                "font-src 'self' data:; " <>
                 "img-src 'self' data: blob:; " <>
                 "connect-src 'self' ws: wss:; " <>
                 "frame-ancestors 'none'; " <>
@@ -440,6 +440,7 @@ defmodule WardmastWeb.Router do
     post("/server/update_check", ServerController, :update_check)
     get("/server/bind_address", ServerController, :bind_address)
     get("/server/fips", ServerController, :fips)
+    get("/server/boundary_mode", ServerController, :boundary_mode)
     get("/server/db_encryption", ServerController, :db_encryption)
     get("/server/worker_jail_unmask", ServerController, :worker_jail_unmask)
     get("/server/agy_write_jail", ServerController, :agy_write_jail)
@@ -540,6 +541,9 @@ defmodule WardmastWeb.Router do
     post("/scheduler/pause", SchedulerController, :pause)
     post("/scheduler/resume", SchedulerController, :resume)
     get("/scheduler/status", SchedulerController, :status)
+
+    # Coordinator session first-run state & brief (HC T7, bd-bn7brt)
+    get("/sessions/first_run", SessionFirstRunController, :show)
   end
 
   # Server-push event stream — long-lived chunked HTTP connection for coordinator

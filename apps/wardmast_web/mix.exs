@@ -64,7 +64,8 @@ defmodule WardmastWeb.MixProject do
   # Type `mix help deps` for examples and options.
   defp deps do
     [
-      {:phoenix, "~> 1.8.3"},
+      # 1.8.18+ clears EEF-CVE-2026-121807 (socket message decoding memory).
+      {:phoenix, "~> 1.8.18"},
       # Static analysis / security scanning. Also declared at the umbrella
       # root, which owns the shared PLT config — see the root mix.exs and the
       # `mix audit` alias there.

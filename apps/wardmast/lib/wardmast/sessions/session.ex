@@ -190,7 +190,8 @@ defmodule Wardmast.Sessions.Session do
         :can_dispatch,
         :name,
         :kind,
-        :login_account
+        :login_account,
+        :launch_warning
       ]
 
       # The OS handles and the §9.1 scaffold paths are both functions of the
@@ -324,6 +325,17 @@ defmodule Wardmast.Sessions.Session do
       """
 
       accept [:resumed_from_id, :resume_mode, :resume_note, :provider_session_id]
+      require_atomic? false
+    end
+
+    update :record_budget_note do
+      description """
+      `Wardmast.Sessions.BudgetWatch` typed the soft-budget stop note into this
+      session (bd-cq6kua, HC T10). The stamp is the once-per-UTC-day dedupe and
+      the start of an auto-end grace, so it must outlive the watch process.
+      """
+
+      accept [:budget_noted_at]
       require_atomic? false
     end
 
@@ -609,6 +621,26 @@ defmodule Wardmast.Sessions.Session do
     attribute :last_client_at, :utc_datetime_usec, public?: true
 
     attribute :last_turn_at, :utc_datetime_usec, public?: true
+
+    attribute :budget_noted_at, :utc_datetime_usec do
+      public? true
+
+      description """
+      When the soft-budget stop note was last typed into this session
+      (`Wardmast.Sessions.BudgetWatch`, bd-cq6kua). `nil` until the session first
+      reaches its daily cap.
+      """
+    end
+
+    attribute :launch_warning, :string do
+      public? true
+
+      description """
+      What `Wardmast.Sessions.LaunchGate` warned about when this session was
+      launched while its account was near its quota limit (bd-cq6kua); `nil` for
+      a launch with headroom.
+      """
+    end
 
     attribute :keep_alive, :boolean do
       allow_nil? false
