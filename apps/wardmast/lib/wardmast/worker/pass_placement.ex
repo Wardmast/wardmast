@@ -99,7 +99,6 @@ defmodule Wardmast.Worker.PassPlacement do
       existing_layout: if(auto?, do: GitLayout.existing(clone_path)),
       no_pr?: false,
       local_work?: local_work?(clone_path),
-      unpushed?: unpushed?(clone_path, mode),
       git_credential: Placement.git_credential(workspace, Map.get(attrs, :repo)),
       registry: Placement.image_registry(workspace, Map.get(attrs, :repo)),
       mode: mode,
@@ -121,18 +120,6 @@ defmodule Wardmast.Worker.PassPlacement do
     |> SecurityPolicy.resolve(%{}, Map.get(attrs, :repo))
     |> SecurityPolicy.for_subject(Map.get(attrs, :provider), nil)
   end
-
-  # Commits the pass's home clone holds that the forge lacks keep it on the primary
-  # (bd-ap53dg); an unreadable clone counts as holding some.
-  defp unpushed?(_path, :local_only), do: false
-
-  defp unpushed?(path, _mode) when is_binary(path) do
-    File.dir?(path) and Worktree.unpushed_commits(path) != {:ok, 0}
-  rescue
-    _ -> true
-  end
-
-  defp unpushed?(_path, _mode), do: false
 
   defp workspace_id(%{id: id}, _attrs) when is_binary(id), do: id
   defp workspace_id(_workspace, attrs), do: Map.get(attrs, :workspace_id)

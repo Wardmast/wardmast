@@ -39,6 +39,7 @@ defmodule Wardmast.Worker.PassPlacementAutoTest do
       health: :ready,
       labels: [],
       workspace_ids: [],
+      caps: %{"image" => "registry", "credential_sync" => ["codex"]},
       live: 0,
       max: 2
     }
