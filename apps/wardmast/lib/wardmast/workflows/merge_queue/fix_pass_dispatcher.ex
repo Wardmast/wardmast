@@ -700,7 +700,7 @@ defmodule Wardmast.Workflows.MergeQueue.FixPassDispatcher do
                    container_opts(context, provider) ++ node_opts(node, context))
                 |> add_command_or_prompt(context, args, worktree_path, provider, mcp_opts)
 
-              {:ok, session_opts}
+              session_opts
 
             {:error, _reason} = error ->
               error
@@ -784,10 +784,11 @@ defmodule Wardmast.Workflows.MergeQueue.FixPassDispatcher do
   defp add_command_or_prompt(opts, context, args, worktree_path, provider, mcp_opts) do
     case Map.get(args, :claude_command) do
       cmd when is_list(cmd) and cmd != [] ->
-        opts
-        |> Keyword.put(:command, cmd)
-        |> Keyword.put(:provider, Atom.to_string(provider))
-        |> Keyword.put(:prompt, prompt_for(context))
+        {:ok,
+         opts
+         |> Keyword.put(:command, cmd)
+         |> Keyword.put(:provider, Atom.to_string(provider))
+         |> Keyword.put(:prompt, prompt_for(context))}
 
       _ ->
         if context.workspace do
@@ -804,16 +805,15 @@ defmodule Wardmast.Workflows.MergeQueue.FixPassDispatcher do
           {:ok, argv} ->
             env = safe_spawn_env(adapter, argv_opts)
 
-            opts
-            |> Keyword.put(:command, argv)
-            |> Keyword.put(:env, env)
-            |> Keyword.put(:provider, Atom.to_string(provider))
-            |> Keyword.put(:prompt, prompt)
+            {:ok,
+             opts
+             |> Keyword.put(:command, argv)
+             |> Keyword.put(:env, env)
+             |> Keyword.put(:provider, Atom.to_string(provider))
+             |> Keyword.put(:prompt, prompt)}
 
-          {:error, _} ->
-            opts
-            |> Keyword.put(:prompt, prompt)
-            |> Keyword.put(:provider, Atom.to_string(provider))
+          {:error, reason} ->
+            {:error, {:agent_argv_failed, provider, reason}}
         end
     end
   end

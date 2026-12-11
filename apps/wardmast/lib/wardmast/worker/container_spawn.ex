@@ -297,7 +297,8 @@ defmodule Wardmast.Worker.ContainerSpawn do
   posture scoped to `repo` exactly as the task worker does
   (`SecurityPolicy.resolve/3`), so the egress decisions and `egress_events` match
   the implementer's; it runs in the container when that is podman and the
-  provider is Claude. For anything else the pass spawns as it always did.
+  provider has a container wrap point (`Sandbox.container_provider?/1`). For anything
+  else the pass spawns as it always did.
   """
   @spec pass_policy(term(), String.t() | nil, atom() | String.t(), Path.t() | nil) ::
           SecurityPolicy.t() | nil
@@ -308,12 +309,15 @@ defmodule Wardmast.Worker.ContainerSpawn do
       |> SecurityPolicy.for_subject(provider, nil)
       |> Wardmast.Worker.GitLayout.concretize(checkout)
 
-    if podman?(policy) and provider in [:claude, "claude"], do: policy
+    if podman?(policy) and Sandbox.container_provider?(provider), do: policy
   end
 
   @doc """
   The adapter opts a pass adds when `policy` (from `pass_policy/3`) is set:
   the policy, and the promise to hand the spawn to `ClaudeSession` with it.
+  Every provider with a container wrap point qualifies (claude, codex, gemini/agy:
+  `Sandbox.container_provider?/1`), not only claude: a pass whose provider has no
+  wrapped argv would be refused by `Sandbox.module/1` under a podman policy.
   """
   @spec pass_agent_opts(SecurityPolicy.t() | nil) :: keyword()
   def pass_agent_opts(nil), do: []

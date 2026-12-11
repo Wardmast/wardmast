@@ -778,23 +778,10 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
                  host_pushes?: host_git?(context, provider)
                ) do
             {:ok, git_credential} ->
-              session_opts =
-                ([
-                   owner: worker_pid,
-                   worktree_path: worktree_path,
-                   git_credential: git_credential
-                 ] ++
-                   Keyword.take(mcp_opts, [:arb_token]) ++
-                   container_opts(context, provider) ++ node_opts(node, context))
-                |> add_command_or_prompt(
-                  Map.put(context, :host_git, host_git?(context, provider)),
-                  args,
-                  worktree_path,
-                  provider,
-                  mcp_opts
-                )
-
-              {:ok, session_opts}
+              session_opts(worker_pid, worktree_path, context, args, provider, node,
+                mcp_opts: mcp_opts,
+                git_credential: git_credential
+              )
 
             {:error, _reason} = error ->
               error
@@ -813,6 +800,32 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
             {:error, {:claude_start_failed, reason}}
         end
     end
+  end
+
+  @doc false
+  # The opts `ClaudeSession.start/1` gets for this pass: owner, worktree, the
+  # git credential, the container policy (`:security`, for every provider with
+  # a container wrap point), the node (`:node`) and the routed provider's own
+  # `:command`. Public so a test can assert what reaches the spawn.
+  @spec session_opts(pid(), String.t(), map(), map(), atom(), map() | nil, keyword()) ::
+          {:ok, keyword()} | {:error, term()}
+  def session_opts(worker_pid, worktree_path, context, args, provider, node, extra) do
+    mcp_opts = Keyword.get(extra, :mcp_opts, [])
+
+    ([
+       owner: worker_pid,
+       worktree_path: worktree_path,
+       git_credential: Keyword.get(extra, :git_credential)
+     ] ++
+       Keyword.take(mcp_opts, [:arb_token]) ++
+       container_opts(context, provider) ++ node_opts(node, context))
+    |> command_opts(
+      Map.put(context, :host_git, host_git?(context, provider)),
+      args,
+      worktree_path,
+      provider,
+      mcp_opts
+    )
   end
 
   # bd-bg87oz: `ClaudeSession` hands the run to `Executor.Node` when the opts name a `:node`.
@@ -853,13 +866,23 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
     ] ++ mcp_opts ++ ContainerSpawn.pass_agent_opts(Keyword.get(opts, :security))
   end
 
-  defp add_command_or_prompt(opts, context, args, worktree_path, provider, mcp_opts) do
+  @doc false
+  # Adds the routed provider's own argv (`:command`), env, `:provider` and
+  # `:prompt` to the session opts. When the adapter cannot build its argv (CLI
+  # not installed on this host, sandbox refused, ...) this is an error: leaving
+  # `:command` unset would make `ClaudeSession` build a *Claude* argv for a run
+  # labelled with another provider, whose stream the provider's parser then
+  # rejects ("agent CLI stream schema not understood").
+  @spec command_opts(keyword(), map(), map(), String.t(), atom(), keyword()) ::
+          {:ok, keyword()} | {:error, term()}
+  def command_opts(opts, context, args, worktree_path, provider, mcp_opts) do
     case Map.get(args, :claude_command) do
       cmd when is_list(cmd) and cmd != [] ->
-        opts
-        |> Keyword.put(:command, cmd)
-        |> Keyword.put(:provider, Atom.to_string(provider))
-        |> Keyword.put(:prompt, prompt_for(context))
+        {:ok,
+         opts
+         |> Keyword.put(:command, cmd)
+         |> Keyword.put(:provider, Atom.to_string(provider))
+         |> Keyword.put(:prompt, prompt_for(context))}
 
       _ ->
         if context.workspace do
@@ -876,16 +899,15 @@ defmodule Wardmast.Workflows.MergeQueue.ConflictResolver do
           {:ok, argv} ->
             env = safe_spawn_env(adapter, argv_opts)
 
-            opts
-            |> Keyword.put(:command, argv)
-            |> Keyword.put(:env, env)
-            |> Keyword.put(:provider, Atom.to_string(provider))
-            |> Keyword.put(:prompt, prompt)
+            {:ok,
+             opts
+             |> Keyword.put(:command, argv)
+             |> Keyword.put(:env, env)
+             |> Keyword.put(:provider, Atom.to_string(provider))
+             |> Keyword.put(:prompt, prompt)}
 
-          {:error, _} ->
-            opts
-            |> Keyword.put(:prompt, prompt)
-            |> Keyword.put(:provider, Atom.to_string(provider))
+          {:error, reason} ->
+            {:error, {:agent_argv_failed, provider, reason}}
         end
     end
   end
