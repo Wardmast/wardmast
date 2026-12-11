@@ -87,6 +87,22 @@ defmodule Sbom do
         "purl" => "pkg:hex/#{pkg}@#{vsn}",
         "hashes" => [%{"alg" => "SHA-256", "content" => outer}]
       }
+    end ++ git_components(lock)
+  end
+
+  # Git deps (e.g. heroicons) are pinned by commit; list them so the SBOM
+  # covers everything in mix.lock, not just Hex packages.
+  defp git_components(lock) do
+    for {name, {:git, url, rev, _opts}} <- lock do
+      purl = "pkg:generic/#{name}@#{rev}?vcs_url=" <> URI.encode_www_form("git+#{url}@#{rev}")
+
+      %{
+        "type" => "library",
+        "bom-ref" => purl,
+        "name" => to_string(name),
+        "version" => rev,
+        "purl" => purl
+      }
     end
   end
 

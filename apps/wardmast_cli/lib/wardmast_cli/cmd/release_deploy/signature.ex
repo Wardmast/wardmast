@@ -52,18 +52,20 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Signature do
         blob
       ]
 
-      case run_cosign(args) do
-        {_out, 0} ->
-          :ok
-
-        {out, code} ->
-          Output.die(
-            "signature verification failed (cosign exit #{code}) — refusing to deploy",
-            "#{String.trim(to_string(out))}\nThe artifact is not signed by #{repo}'s release workflow."
-          )
-      end
+      run_cosign(args)
     after
+      # `Output.die/2` halts, so clean up before reporting, not after.
       File.rm_rf(dir)
+    end
+    |> case do
+      {_out, 0} ->
+        :ok
+
+      {out, code} ->
+        Output.die(
+          "signature verification failed (cosign exit #{code}) — refusing to deploy",
+          "#{String.trim(to_string(out))}\nThe artifact is not signed by #{repo}'s release workflow."
+        )
     end
   end
 
