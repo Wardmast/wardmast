@@ -108,6 +108,13 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.Github do
   def release_assets(_, tag),
     do: Output.die("release #{tag} has no assets")
 
+  @doc "Download URL of the release asset called `name`, or nil."
+  @spec release_asset_url(map(), String.t()) :: String.t() | nil
+  def release_asset_url(%{"assets" => assets}, name) when is_list(assets),
+    do: asset_url(assets, name)
+
+  def release_asset_url(_release, _name), do: nil
+
   defp asset_url(assets, name) do
     Enum.find_value(assets, fn
       %{"name" => ^name, "browser_download_url" => url} when is_binary(url) -> url
