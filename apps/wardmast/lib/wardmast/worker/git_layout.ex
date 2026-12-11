@@ -65,38 +65,81 @@ defmodule Wardmast.Worker.GitLayout do
 
   @doc """
   `for_workspace/3` for a pass in the existing checkout at `path`: under `auto` the layout
-  that checkout already has.
+  that checkout already has. Accepts optional `provider:` / `model:` / `family:` to apply
+  any `sandbox.families` override.
   """
-  @spec for_checkout(term(), String.t() | nil, Path.t() | nil) :: t()
-  def for_checkout(workspace, repo, path),
-    do: workspace |> SecurityPolicy.resolve(%{}, repo) |> concretize(path) |> for_policy()
+  @spec for_checkout(term(), String.t() | nil, Path.t() | nil, keyword()) :: t()
+  def for_checkout(workspace, repo, path, opts \\ []) do
+    workspace
+    |> SecurityPolicy.resolve(%{}, repo)
+    |> apply_family_opt(opts)
+    |> concretize(path)
+    |> for_policy()
+  end
+
+  defp apply_family_opt(policy, opts) do
+    case Keyword.get(opts, :family) do
+      nil ->
+        SecurityPolicy.for_subject(
+          policy,
+          Keyword.get(opts, :provider),
+          Keyword.get(opts, :model)
+        )
+
+      family ->
+        SecurityPolicy.for_family(policy, family)
+    end
+  end
 
   @doc """
   The layout a ReviewGate reviewer's checkout gets under `policy` (bd-7ays3v):
   `:private_clone` when the review may run in a container
-  (`SecurityPolicy.review_container?/1`: `sandbox.backend` or
+  (`SecurityPolicy.review_container?/2`: `sandbox.backend` or
   `sandbox.review_backend` is podman), else `:linked_worktree`. The merge
   queue's fix and conflict passes need no counterpart: they run under the
   implement backend, so `for_policy/1` is already theirs.
   """
-  @spec for_review_policy(SecurityPolicy.t()) :: t()
-  def for_review_policy(%SecurityPolicy{} = policy),
-    do: if(SecurityPolicy.review_container?(policy), do: :private_clone, else: :linked_worktree)
+  @spec for_review_policy(SecurityPolicy.t(), atom() | String.t() | nil) :: t()
+  def for_review_policy(%SecurityPolicy{} = policy, provider \\ nil),
+    do:
+      if(SecurityPolicy.review_container?(policy, provider),
+        do: :private_clone,
+        else: :linked_worktree
+      )
 
   @doc """
-  `for_review_policy/1` for the policy a reviewer in `workspace` and `repo`
-  resolves (`SecurityPolicy.resolve/3`).
+  `for_review_policy/2` for the policy a reviewer in `workspace` and `repo`
+  resolves (`SecurityPolicy.resolve/3`), optionally scoped to `(provider, model)`.
   """
-  @spec for_review_workspace(term(), String.t() | nil) :: t()
-  def for_review_workspace(workspace, repo \\ nil),
-    do: workspace |> SecurityPolicy.resolve(%{}, repo) |> for_review_policy()
+  @spec for_review_workspace(
+          term(),
+          String.t() | nil,
+          atom() | String.t() | nil,
+          String.t() | nil
+        ) :: t()
+  def for_review_workspace(workspace, repo \\ nil, provider \\ nil, model \\ nil) do
+    workspace
+    |> SecurityPolicy.resolve(%{}, repo)
+    |> SecurityPolicy.for_subject(provider, model)
+    |> for_review_policy(provider)
+  end
 
   @doc """
   The layout for a spawn in `workspace` (a struct, a config-bearing map or
-  `nil`), scoped to `repo` and a per-dispatch security `override`, resolved
-  exactly as the spawn's own policy is (`SecurityPolicy.resolve/3`).
+  `nil`), scoped to `repo`, a per-dispatch security `override`, and optional
+  `(provider, model)` for family overrides (`SecurityPolicy.resolve/3`).
   """
-  @spec for_workspace(term(), String.t() | nil, map()) :: t()
-  def for_workspace(workspace, repo \\ nil, override \\ %{}),
-    do: workspace |> SecurityPolicy.resolve(override, repo) |> for_policy()
+  @spec for_workspace(
+          term(),
+          String.t() | nil,
+          map(),
+          atom() | String.t() | nil,
+          String.t() | nil
+        ) :: t()
+  def for_workspace(workspace, repo \\ nil, override \\ %{}, provider \\ nil, model \\ nil) do
+    workspace
+    |> SecurityPolicy.resolve(override, repo)
+    |> SecurityPolicy.for_subject(provider, model)
+    |> for_policy()
+  end
 end

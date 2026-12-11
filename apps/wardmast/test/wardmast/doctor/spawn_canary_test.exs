@@ -397,6 +397,32 @@ defmodule Wardmast.Doctor.SpawnCanaryTest do
       refute calls(ctx.sandbox) =~ "podman"
       refute_received :egress_started
     end
+
+    test "families.google.backend bwrap on a podman workspace runs agy directly through bwrap and labels the override",
+         ctx do
+      Ash.create!(Workspace, %{
+        name: "canary-#{unique()}",
+        config: %{
+          "agent" => %{
+            "type" => ["gemini"],
+            "security" => %{
+              "sandbox" => %{
+                "backend" => "podman",
+                "families" => %{"google" => %{"backend" => "bwrap"}}
+              }
+            }
+          }
+        }
+      })
+
+      report = run_canary!(container_opts: ctx.container_opts)
+
+      assert %{status: "ok", spawned: true, detail: detail} = provider(report, "gemini")
+      assert detail =~ "family_override"
+      assert detail =~ "google -> bwrap"
+      refute detail =~ "podman has no wrap point"
+      refute calls(ctx.sandbox) =~ "podman"
+    end
   end
 
   describe "spawn-path failures fail the report with the first error line" do

@@ -672,8 +672,8 @@ defmodule Wardmast.Board.WalkInputs do
       task_id: issue.id,
       kind: :implementer,
       provider: provider,
-      layout: layout(ws, issue),
-      auto?: auto?(ws, issue),
+      layout: layout(ws, issue, provider),
+      auto?: auto?(ws, issue, provider),
       mode: mode,
       no_pr?: no_pr?,
       # The inspect checkout is what a task/research dispatch gets by default
@@ -690,14 +690,14 @@ defmodule Wardmast.Board.WalkInputs do
   defp string_or_nil(repo) when is_binary(repo) and repo != "", do: repo
   defp string_or_nil(_repo), do: nil
 
-  defp layout(ws, issue) do
+  defp layout(ws, issue, provider) do
     repo =
       case Map.get(issue, :repo) do
         repo when is_binary(repo) and repo != "" -> repo
         _ -> nil
       end
 
-    policy = SecurityPolicy.resolve(ws, %{}, repo)
+    policy = ws |> SecurityPolicy.resolve(%{}, repo) |> SecurityPolicy.for_subject(provider, nil)
 
     # bd-56z2wz: under `sandbox.backend: auto` a node would run the card as podman on a
     # private clone, so that is the layout planning asks about; `Placement.eligible/1`
@@ -705,14 +705,17 @@ defmodule Wardmast.Board.WalkInputs do
     if SecurityPolicy.auto?(policy), do: :private_clone, else: GitLayout.for_policy(policy)
   end
 
-  defp auto?(ws, issue) do
+  defp auto?(ws, issue, provider) do
     repo =
       case Map.get(issue, :repo) do
         repo when is_binary(repo) and repo != "" -> repo
         _ -> nil
       end
 
-    ws |> SecurityPolicy.resolve(%{}, repo) |> SecurityPolicy.auto?()
+    ws
+    |> SecurityPolicy.resolve(%{}, repo)
+    |> SecurityPolicy.for_subject(provider, nil)
+    |> SecurityPolicy.auto?()
   end
 
   # ---- reads ----------------------------------------------------------------

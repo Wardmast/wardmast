@@ -191,7 +191,12 @@ defmodule WardmastWeb.SessionIndexLive do
       # Straight into the dock rather than off to a page of its own: the
       # terminal is in the strip at the bottom of every page, and a redirect
       # would only have thrown away whatever the operator was reading.
-      {:noreply, socket |> refresh() |> reset_launch_params() |> open_in_dock(session.id)}
+      {:noreply,
+       socket
+       |> put_launch_warning(session)
+       |> refresh()
+       |> reset_launch_params()
+       |> open_in_dock(session.id)}
     else
       {:error, reason} ->
         Logger.error("SessionIndexLive: launch failed: #{inspect(reason)}")
@@ -768,6 +773,10 @@ defmodule WardmastWeb.SessionIndexLive do
   def describe({:coordinator_cap_reached, details}),
     do: Wardmast.Sessions.CoordinatorDefaults.describe_refusal(details)
 
+  # bd-cq6kua (HC T10): the quota launch gate under `policy: :refuse`.
+  def describe({:quota_near_limit, details}),
+    do: Wardmast.Sessions.LaunchGate.describe_refusal(details)
+
   def describe({:launch_failed, status, _out}), do: "the launch command exited #{status}"
   # bd-avph78: relaunch refusals.
   def describe(:still_running), do: "it is still running — end it first"
@@ -792,13 +801,29 @@ defmodule WardmastWeb.SessionIndexLive do
   end
 
   defp relaunch_flash_kind(%{resume_mode: :cold}), do: :error
+  defp relaunch_flash_kind(%{launch_warning: warning}) when is_binary(warning), do: :error
   defp relaunch_flash_kind(_session), do: :info
 
-  defp relaunch_flash(%{resume_mode: :cold, resume_note: note}),
+  defp relaunch_flash(session), do: relaunch_note(session) <> launch_warning_note(session)
+
+  defp relaunch_note(%{resume_mode: :cold, resume_note: note}),
     do: "Relaunched cold. #{note}"
 
-  defp relaunch_flash(%{resume_note: note}) when is_binary(note), do: "Relaunched. #{note}"
-  defp relaunch_flash(_session), do: "Relaunched."
+  defp relaunch_note(%{resume_note: note}) when is_binary(note), do: "Relaunched. #{note}"
+  defp relaunch_note(_session), do: "Relaunched."
+
+  # bd-cq6kua (HC T10): a launch the quota gate let through under its `:warn`
+  # policy says so where the operator is looking — the warning is on the row
+  # too (`Session.launch_warning`), and the dock window shows it.
+  defp put_launch_warning(socket, %{launch_warning: warning}) when is_binary(warning),
+    do: put_flash(socket, :error, "Launched, but #{warning}.")
+
+  defp put_launch_warning(socket, _session), do: socket
+
+  defp launch_warning_note(%{launch_warning: warning}) when is_binary(warning),
+    do: " Note: #{warning}."
+
+  defp launch_warning_note(_session), do: ""
 
   @impl true
   def render(assigns) do

@@ -1,0 +1,396 @@
+# Non-publishing FIPS release verification (bd-8brdt5): runs the full
+# `build-fips` pipeline (OTP + OpenSSL 3.5.9 FIPS build, verify probe,
+# mix release, ward escript check, symlink/glibc/shared-libs checks,
+# WARDMAST_FIPS=1 smoke-boot + doctor check, and FIPS controller image build)
+# without publishing a GitHub Release or pushing to GHCR.
+#
+# PATH FILTER. Wardmast's merger reads every check run's conclusion on the PR
+# head SHA and treats any non-success as a failed pipeline (see ci.yml).
+# Filtering on `pull_request` paths means unrelated PRs never see or pay for
+# this job, while any change to FIPS/release scripts runs it before a tag.
+# Also runs on `push` to main (for those paths) and via `workflow_dispatch`.
+name: FIPS Release Build
+
+on:
+  pull_request:
+    paths:
+      - "scripts/build-release-otp.sh"
+      - "scripts/check-release-shared-libs.sh"
+      - "scripts/check-release-glibc.sh"
+      - "scripts/check-release-no-symlinks.sh"
+      - "scripts/check-release-ward.sh"
+      - "scripts/check-release-capture.sh"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/fips.yml"
+      - "apps/wardmast_release_env/lib/wardmast/fips.ex"
+      - "apps/wardmast/lib/wardmast/fips/**"
+      - "apps/wardmast_cli/lib/wardmast_cli/fips_req_plugin.ex"
+      - "apps/wardmast/lib/mix/tasks/wardmast.containerfile.ex"
+      - "rel/env.sh.eex"
+      - "rel/overlays/bin/ward"
+      - "mix.exs"
+      - "config/runtime.exs"
+      - "docs/fips-release.md"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/build-release-otp.sh"
+      - "scripts/check-release-shared-libs.sh"
+      - "scripts/check-release-glibc.sh"
+      - "scripts/check-release-no-symlinks.sh"
+      - "scripts/check-release-ward.sh"
+      - "scripts/check-release-capture.sh"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/fips.yml"
+      - "apps/wardmast_release_env/lib/wardmast/fips.ex"
+      - "apps/wardmast/lib/wardmast/fips/**"
+      - "apps/wardmast_cli/lib/wardmast_cli/fips_req_plugin.ex"
+      - "apps/wardmast/lib/mix/tasks/wardmast.containerfile.ex"
+      - "rel/env.sh.eex"
+      - "rel/overlays/bin/ward"
+      - "mix.exs"
+      - "config/runtime.exs"
+      - "docs/fips-release.md"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Synthetic version tag for the non-publishing build (must look like vX.Y.Z...)"
+        required: false
+        default: "v0.0.0-fips-ci"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fips-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST_VERSION: "1.95.0"
+
+jobs:
+  build-fips:
+    name: Build and smoke-test FIPS OTP Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: redhat/ubi8
+
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      ELIXIR_ERL_OPTIONS: "+fnu"
+      MIX_ENV: prod
+      ARB_BUILD_RELEASE_REPO: ${{ github.repository }}
+      RUSTLER_PRECOMPILED_FORCE_BUILD_ALL: "1"
+      WARDMAST_FIPS_BUILD: "1"
+
+    steps:
+      - name: Install system dependencies
+        run: |
+          dnf install -y \
+            git \
+            curl \
+            make \
+            gcc \
+            gcc-c++ \
+            binutils \
+            perl \
+            perl-IPC-Cmd \
+            ncurses-devel \
+            unzip \
+            tar \
+            gzip \
+            skopeo \
+            which \
+            python3 \
+            glibc-langpack-en
+
+          dnf module enable -y nodejs:22
+          dnf install -y nodejs npm
+          node --version
+
+      - uses: actions/checkout@v4
+
+      - name: Restore FIPS Erlang/OTP build cache
+        id: otp-fips-cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/otp-fips
+          key: otp-fips-openssl-ubi8-${{ hashFiles('scripts/build-release-otp.sh') }}
+
+      - name: Build Erlang/OTP 29 with static OpenSSL + FIPS provider
+        if: steps.otp-fips-cache.outputs.cache-hit != 'true'
+        run: |
+          bash scripts/build-release-otp.sh --fips --prefix /opt/otp-fips
+
+      - name: Put FIPS Erlang/OTP on PATH
+        run: |
+          echo "/opt/otp-fips/bin" >> "$GITHUB_PATH"
+          OPENSSL_CONF=/opt/otp-fips/openssl/ssl/openssl-fips.cnf \
+          OPENSSL_MODULES=/opt/otp-fips/openssl/lib/ossl-modules \
+          /opt/otp-fips/bin/erl -crypto fips_mode true -noshell -eval \
+            'ok = application:ensure_started(crypto), enabled = crypto:info_fips(), io:format("~p~n", [crypto:info()]), halt().'
+
+      - name: Install Elixir 1.20
+        run: |
+          ELIXIR_VERSION="1.20.4"
+          OTP_MAJOR="29"
+          curl -fsSL "https://repo.hex.pm/builds/elixir/v${ELIXIR_VERSION}-otp-${OTP_MAJOR}.zip" -o /tmp/elixir.zip
+          mkdir -p /opt/elixir
+          unzip -q /tmp/elixir.zip -d /opt/elixir
+          echo "/opt/elixir/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}" --no-modify-path
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          "${HOME}/.cargo/bin/cargo" --version
+          "${HOME}/.cargo/bin/rustc" --version
+
+      - name: Bootstrap Hex and Rebar
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+
+      - name: Determine synthetic tag name
+        id: tag
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v0.0.0-fips-ci"
+          fi
+          echo "name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Get production dependencies
+        run: |
+          MIX_ENV=prod mix deps.get --only prod
+
+      - name: Install asset build tools
+        run: |
+          MIX_ENV=prod mix cmd --app wardmast_web mix assets.setup
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.name }}
+
+      - name: Compile (prod)
+        run: |
+          MIX_ENV=prod mix compile
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.name }}
+
+      - name: Build and digest web assets
+        run: |
+          MIX_ENV=prod mix cmd --app wardmast_web mix assets.deploy
+
+      - name: Build FIPS OTP release
+        run: |
+          MIX_ENV=prod mix release wardmast
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.name }}
+          WARDMAST_FIPS_OPENSSL_DIR: /opt/otp-fips/openssl
+
+      - name: Verify the release vendors playwright-core (bd-71t1wd)
+        run: |
+          scripts/check-release-capture.sh _build/prod/rel/wardmast "${RELEASE_VERSION}"
+
+      - name: Build ward escript and smoke-test on FIPS ERTS
+        run: |
+          (cd apps/wardmast_cli && MIX_ENV=prod mix escript.build)
+          cp apps/wardmast_cli/ward _build/prod/rel/wardmast/bin/ward.escript
+          scripts/check-release-ward.sh _build/prod/rel/wardmast apps/wardmast_cli/ward
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.name }}
+
+      - name: Package and checksum FIPS release
+        run: |
+          TAG="${{ steps.tag.outputs.name }}"
+          TARBALL="wardmast-${TAG}-fips.tar.gz"
+          tar -czf "${TARBALL}" -C _build/prod/rel/wardmast .
+          sha256sum "${TARBALL}" > "${TARBALL}.sha256"
+          echo "TARBALL=${TARBALL}" >> "$GITHUB_ENV"
+
+      - name: Check the FIPS tarball contains no symlinks
+        run: |
+          bash scripts/check-release-no-symlinks.sh "${TARBALL}"
+
+      - name: Check FIPS binaries against the ubi8 glibc baseline
+        run: |
+          bash scripts/check-release-glibc.sh --baseline 2.28 "${TARBALL}"
+
+      - name: Check FIPS binaries only link allowlisted system libraries
+        run: |
+          bash scripts/check-release-shared-libs.sh "${TARBALL}"
+
+      - name: Smoke-boot FIPS release with WARDMAST_FIPS=1 and verify doctor check
+        run: |
+          SMOKE_ROOT="$(mktemp -d)"
+          SMOKE_DATA="$(mktemp -d)"
+          SERVER_PID=""
+          cleanup() {
+            if [ -n "$SERVER_PID" ]; then
+              kill "$SERVER_PID" 2>/dev/null || true
+              wait "$SERVER_PID" 2>/dev/null || true
+            fi
+            rm -rf "$SMOKE_ROOT" "$SMOKE_DATA"
+          }
+          trap cleanup EXIT
+
+          tar -xzf "${TARBALL}" -C "$SMOKE_ROOT"
+          test -f "$SMOKE_ROOT/openssl/openssl.cnf"
+          test -f "$SMOKE_ROOT/openssl/ossl-modules/fips.so"
+
+          export WARDMAST_FIPS=1
+          export WARDMAST_DATA_HOME="$SMOKE_DATA"
+          export WARDMAST_PORT=4949
+          export RELEASE_DISTRIBUTION=none
+          export RELEASE_NODE=wardmast_fips_smoke
+          export WARDMAST_CLOAK_KEY="$(/opt/otp-fips/openssl/bin/openssl rand -base64 32)"
+          export SECRET_KEY_BASE="$(/opt/otp-fips/openssl/bin/openssl rand -hex 32)"
+
+          # Direct eval proves crypto:info_fips() == enabled, non-approved MD5 is refused,
+          # and session/LiveView PBKDF2 salts satisfy the >= 16-byte FIPS lower bound.
+          # (Endpoint's ETS table is not started under `eval`, so read the runtime
+          # :live_view config directly and also verify apply_fips_live_view/1.)
+          "$SMOKE_ROOT/bin/wardmast" eval '
+            :enabled = :crypto.info_fips()
+            %{fips_provider_available: true} = :crypto.info()
+            try do
+              :crypto.hash(:md5, "probe")
+              raise "expected MD5 to fail under FIPS"
+            rescue
+              ErlangError -> :ok
+            end
+            session_salt = WardmastWeb.Endpoint.session_signing_salt()
+            true = byte_size(session_salt) >= 16
+            lv_salt =
+              :wardmast_web
+              |> Application.fetch_env!(WardmastWeb.Endpoint)
+              |> Keyword.fetch!(:live_view)
+              |> Keyword.fetch!(:signing_salt)
+            true = byte_size(lv_salt) >= 16
+            lv_app_salt =
+              []
+              |> WardmastWeb.Application.apply_fips_live_view()
+              |> Keyword.fetch!(:live_view)
+              |> Keyword.fetch!(:signing_salt)
+            true = byte_size(lv_app_salt) >= 16
+            {:ok, _} = Application.ensure_all_started(:plug_crypto)
+            secret = String.duplicate("s", 64)
+            signed = Plug.Crypto.sign(secret, session_salt, %{ok: true})
+            {:ok, %{ok: true}} = Plug.Crypto.verify(secret, session_salt, signed)
+            lv_signed = Plug.Crypto.sign(secret, lv_salt, %{ok: true})
+            {:ok, %{ok: true}} = Plug.Crypto.verify(secret, lv_salt, lv_signed)
+            IO.puts("eval check OK: crypto:info_fips() == enabled")
+          '
+
+          # Boot server and check GET /api/server/fips via `bin/ward server doctor --json`.
+          "$SMOKE_ROOT/bin/wardmast" start >"$SMOKE_DATA/server.log" 2>&1 &
+          SERVER_PID=$!
+
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:${WARDMAST_PORT}/api/version" >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            cat "$SMOKE_DATA/server.log" >&2
+            exit 1
+          fi
+
+          # Browser route that sets and verifies the signed session cookie via Plug.Session + PBKDF2.
+          login_status="$(curl -sS -D "$SMOKE_DATA/login.headers" -c "$SMOKE_DATA/cookies.txt" -o /dev/null -w "%{http_code}" "http://127.0.0.1:${WARDMAST_PORT}/login?token=smoke")"
+          if [ "$login_status" -ge 500 ]; then
+            echo "error: GET /login?token=smoke returned HTTP $login_status" >&2
+            cat "$SMOKE_DATA/server.log" >&2
+            exit 1
+          fi
+          grep -qi "^set-cookie: _wardmast_web_key=" "$SMOKE_DATA/login.headers"
+
+          cookie_status="$(curl -sS -b "$SMOKE_DATA/cookies.txt" -o /dev/null -w "%{http_code}" "http://127.0.0.1:${WARDMAST_PORT}/login?token=smoke")"
+          if [ "$cookie_status" -ge 500 ]; then
+            echo "error: session cookie round-trip returned HTTP $cookie_status" >&2
+            cat "$SMOKE_DATA/server.log" >&2
+            exit 1
+          fi
+
+          "$SMOKE_ROOT/bin/ward" server doctor --json >"$SMOKE_DATA/doctor.json" || true
+          python3 - "$SMOKE_DATA/doctor.json" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          fips = [c for c in doc["checks"] if c["id"] == "fips_mode"]
+          assert len(fips) == 1, f"missing fips_mode check: {doc}"
+          c = fips[0]
+          assert c["status"] == "ok", f"fips_mode not ok: {c}"
+          assert "crypto:info_fips() == enabled" in c["detail"], f"unexpected detail: {c}"
+          print("doctor fips_mode OK:", c["detail"])
+          PY
+
+          # Negative check: booting with WARDMAST_FIPS=1 without bundled FIPS provider fails fast.
+          rm -rf "$SMOKE_ROOT/openssl"
+          if "$SMOKE_ROOT/bin/wardmast" eval ':ok' >"$SMOKE_DATA/neg.out" 2>&1; then
+            echo "error: expected WARDMAST_FIPS=1 without openssl provider to fail" >&2
+            exit 1
+          fi
+          grep -q "WARDMAST_FIPS=1 requested" "$SMOKE_DATA/neg.out"
+
+      - name: Render the FIPS container build inputs
+        run: |
+          mkdir -p dist-fips
+          (cd apps/wardmast \
+            && mix wardmast.containerfile controller --pin --out "${GITHUB_WORKSPACE}/dist-fips/Containerfile.controller")
+          tar -czf dist-fips/release.tar.gz -C _build/prod/rel wardmast
+
+      - name: Upload the FIPS container build inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-inputs-fips
+          path: dist-fips/
+          if-no-files-found: error
+          retention-days: 1
+
+  controller-image-fips:
+    name: Build and smoke-test FIPS controller image
+    needs: build-fips
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Download the FIPS container build inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: container-inputs-fips
+          path: dist-fips/
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build FIPS controller image locally (no push)
+        run: |
+          docker buildx build --platform linux/amd64 --load \
+            --file dist-fips/Containerfile.controller \
+            --tag wardmast-controller-fips:smoke \
+            dist-fips
+
+      - name: Smoke-test FIPS controller image under WARDMAST_FIPS=1
+        run: |
+          docker run --rm \
+            -e WARDMAST_FIPS=1 \
+            -e SECRET_KEY_BASE="$(openssl rand -hex 32)" \
+            --entrypoint /opt/wardmast/bin/wardmast \
+            wardmast-controller-fips:smoke \
+            eval '
+              :enabled = :crypto.info_fips()
+              %{fips_provider_available: true} = :crypto.info()
+              try do
+                :crypto.hash(:md5, "probe")
+                raise "expected MD5 to fail under FIPS"
+              rescue
+                ErlangError -> :ok
+              end
+              IO.puts("controller image FIPS OK")
+            '

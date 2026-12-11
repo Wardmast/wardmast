@@ -653,7 +653,23 @@ The hardcoded safe baseline lives in `Wardmast.Agents.SecurityPolicy.base/0`.
 → `workspace.config["agent"]["security"]["repos"][repo]` (only when a repo name
 is passed) → per-dispatch override. `allow`/`deny`/`safe_defaults_exclude`
 and `sandbox.writable_paths` / `sandbox.egress_tunnels` / `sandbox.allow_hosts` **union** across layers; `mode` and the other
-`sandbox` fields are **replaced** by the highest layer that sets them. `safe_defaults` itself is never set directly —
+`sandbox` fields follow most-restrictive-wins (`bwrap < auto < podman`).
+
+#### Per-model-family backend overrides (`sandbox.families`)
+
+`agent.security.sandbox.families.<family>.{backend, local_backend, review_backend}` lets an operator select a different backend for one model family across author runs, fix/conflict passes, reviewers and revise passes:
+
+* **Keys and aliases:** canonical family keys are `anthropic`, `openai`, `google`, `xai`, `local`; provider aliases `claude`, `codex`, `gemini` / `agy` / `antigravity`, `grok`, and `ollama` are normalized to their canonical family.
+* **Operator rule of thumb:** **agy on the subscription keyring = bwrap override** — on a workspace whose generic policy uses `podman` (`backend: auto` with `local_backend: podman` and `review_backend: podman`, or `backend: podman`), set `families.google.{local_backend, review_backend}: bwrap` (or `backend: bwrap`) so `agy` runs locally on the primary using the keyring login instead of requiring a paid service-account key, while `claude` and `codex` stay on `podman`.
+* **Precedence with workspace and repo layers:**
+  * Generic backend keys keep "most restrictive wins" (`bwrap < auto < podman`).
+  * An explicit `families.<family>.<key>` entry in a layer replaces the generic backend for that family — including picking `bwrap` over an inherited `podman` or `auto`.
+  * Across layers, an earlier and later explicit override for the **same** family still merge most-restrictive-wins.
+  * When a repo pin (`agent.security.repos.<repo>.sandbox.<key>`) sets a generic backend without re-overriding `<family>`, most-restrictive-wins tightens the inherited workspace family override too; adding `repos.<repo>.sandbox.families.<family>.<key>` re-overrides it for that repo.
+  * Families with no override continue using the generic most-restrictive resolution unchanged.
+* **Visibility:** `arb server doctor` (`sandbox_family_overrides` + spawn canary details) and each run's `routing_decision["placement"]` (`family_override`) report when a family override decided the backend.
+
+`safe_defaults` itself is never set directly —
 it is always recomputed as `safe_default_categories() -- safe_defaults_exclude`
 after every layer is applied, so it always reflects the current default set
 minus whatever any layer has excluded by name. The legacy `safe_defaults`

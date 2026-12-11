@@ -786,7 +786,11 @@ defmodule Wardmast.Agents.ReviewerRouting do
          %{guardrail: %{profile: %Profile{} = profile}, adapter: adapter} = entry,
          ctx
        ) do
-    floored = ctx.security |> SecurityPolicy.for_review_spawn() |> Guardrails.floor(profile)
+    floored =
+      ctx.security
+      |> entry_policy(entry)
+      |> SecurityPolicy.for_review_spawn()
+      |> Guardrails.floor(profile)
 
     case Guardrails.enforceable(adapter, floored, profile,
            write_confinement: ctx.confinement,
@@ -803,7 +807,9 @@ defmodule Wardmast.Agents.ReviewerRouting do
   defp check_guardrail_floor(entry, _ctx), do: {:ok, entry}
 
   defp check_confinement(%{type: type} = entry, ctx) do
-    case Agents.strict_eligible_provider(type, ctx.security, [], explicit: true) do
+    policy = entry_policy(ctx.security, entry)
+
+    case Agents.strict_eligible_provider(type, policy, [], explicit: true) do
       {:ok, _} ->
         {:ok, entry}
 
@@ -816,7 +822,7 @@ defmodule Wardmast.Agents.ReviewerRouting do
   # wrap point serves the task implementer only (bd-b2t0kw): an agy reviewer has no
   # container path, so it is dropped under podman as before.
   defp check_sandbox_backend(%{type: type} = entry, ctx) do
-    policy = SecurityPolicy.for_review_spawn(ctx.security)
+    policy = ctx.security |> entry_policy(entry) |> SecurityPolicy.for_review_spawn()
 
     case Sandbox.module(policy, type) do
       {:ok, _} ->
@@ -826,6 +832,13 @@ defmodule Wardmast.Agents.ReviewerRouting do
 
       {:error, {:sandbox_backend_unavailable, backend, _}} ->
         {:drop, "sandbox_backend", "#{type} unsupported by #{backend}"}
+    end
+  end
+
+  defp entry_policy(policy, entry) do
+    case Map.get(entry, :family) do
+      nil -> SecurityPolicy.for_subject(policy, Map.get(entry, :type), Map.get(entry, :model))
+      family -> SecurityPolicy.for_family(policy, family)
     end
   end
 

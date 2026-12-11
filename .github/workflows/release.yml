@@ -477,6 +477,8 @@ jobs:
 
           # Direct eval proves crypto:info_fips() == enabled, non-approved MD5 is refused,
           # and session/LiveView PBKDF2 salts satisfy the >= 16-byte FIPS lower bound.
+          # (Endpoint's ETS table is not started under `eval`, so read the runtime
+          # :live_view config directly and also verify apply_fips_live_view/1.)
           "$SMOKE_ROOT/bin/wardmast" eval '
             :enabled = :crypto.info_fips()
             %{fips_provider_available: true} = :crypto.info()
@@ -488,8 +490,19 @@ jobs:
             end
             session_salt = WardmastWeb.Endpoint.session_signing_salt()
             true = byte_size(session_salt) >= 16
-            lv_salt = Phoenix.LiveView.Utils.salt!(WardmastWeb.Endpoint)
+            lv_salt =
+              :wardmast_web
+              |> Application.fetch_env!(WardmastWeb.Endpoint)
+              |> Keyword.fetch!(:live_view)
+              |> Keyword.fetch!(:signing_salt)
             true = byte_size(lv_salt) >= 16
+            lv_app_salt =
+              []
+              |> WardmastWeb.Application.apply_fips_live_view()
+              |> Keyword.fetch!(:live_view)
+              |> Keyword.fetch!(:signing_salt)
+            true = byte_size(lv_app_salt) >= 16
+            {:ok, _} = Application.ensure_all_started(:plug_crypto)
             secret = String.duplicate("s", 64)
             signed = Plug.Crypto.sign(secret, session_salt, %{ok: true})
             {:ok, %{ok: true}} = Plug.Crypto.verify(secret, session_salt, signed)

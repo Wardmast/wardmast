@@ -94,6 +94,7 @@ defmodule Wardmast.Sessions.Provisioning do
   alias Wardmast.MCP.AgentConfig.Gemini, as: AgyMCP
   alias Wardmast.Quota.GrantFile
   alias Wardmast.Sessions.CoordinatorSkills
+  alias Wardmast.Sessions.FirstRun
   alias Wardmast.Sessions.Instructions
   alias Wardmast.Sessions.Layout
   alias Wardmast.Sessions.Memory
@@ -521,9 +522,32 @@ defmodule Wardmast.Sessions.Provisioning do
       # and nothing when it is about to declare none (bd-5xlkkj). Without this a
       # first launch stops on "New MCP server found in this project: arbiter"
       # with nobody at the keyboard to answer it.
-      mcp_servers: mcp_servers(opts)
+      mcp_servers: mcp_servers(opts),
+      first_run_brief: first_run_brief(session, opts)
     )
   end
+
+  defp first_run_brief(%Session{kind: :coordinator, issue_id: nil} = session, opts) do
+    if mcp_servers(opts) != [] do
+      case Keyword.get(opts, :first_run) do
+        false ->
+          nil
+
+        true ->
+          FirstRun.brief(
+            FirstRun.state(exclude_session_id: session.id, can_dispatch: session.can_dispatch)
+          )
+
+        nil ->
+          state =
+            FirstRun.state(exclude_session_id: session.id, can_dispatch: session.can_dispatch)
+
+          if state.first_run?, do: FirstRun.brief(state)
+      end
+    end
+  end
+
+  defp first_run_brief(%Session{}, _opts), do: nil
 
   # The Claude session's posture (`Interactive.settings/1`) translated for agy:
   # the interactive floor, not the headless worker's, plus §10.2 layer 3's

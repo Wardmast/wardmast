@@ -822,5 +822,27 @@ defmodule Wardmast.Board.WalkInputsTest do
       plan = Scheduler.plan(%{ready: [card(ticket)], running: [], walk: walk})
       assert plan.promote == ticket.id
     end
+
+    test "cluster-only placement keeps google local when families.google.backend is bwrap on a podman workspace" do
+      ws =
+        workspace!(%{
+          "worker" => %{"placement" => "remote_only"},
+          "agent" => %{
+            "security" => %{
+              "sandbox" => %{
+                "backend" => "podman",
+                "families" => %{"google" => %{"backend" => "bwrap"}}
+              }
+            }
+          }
+        })
+
+      ticket = issue!(ws)
+
+      assert {:local_only, :not_podman} =
+               WalkInputs.eligibility(ws, ticket, :gemini, :remote_only)
+
+      assert :ok = WalkInputs.eligibility(ws, ticket, :claude, :remote_only)
+    end
   end
 end

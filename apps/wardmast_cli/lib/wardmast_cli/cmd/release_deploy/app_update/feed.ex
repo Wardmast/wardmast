@@ -115,6 +115,11 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.AppUpdate.Feed do
   def download!(url) do
     unless allowed_url?(url), do: Output.die("refusing to download from #{url}: not an https URL")
 
+    case WardmastCli.BoundaryCheck.check_url(url) do
+      :ok -> :ok
+      {:error, msg} -> Output.die(msg)
+    end
+
     case Req.request(
            [
              method: :get,
@@ -134,6 +139,11 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.AppUpdate.Feed do
   defp allowed_url?(url), do: match?({:ok, _}, parse(url))
 
   defp get_json!(url, what) do
+    case WardmastCli.BoundaryCheck.check_url(url) do
+      :ok -> :ok
+      {:error, msg} -> Output.die(msg)
+    end
+
     case Req.request(
            [
              method: :get,
@@ -169,12 +179,7 @@ defmodule WardmastCli.Cmd.ReleaseDeploy.AppUpdate.Feed do
     end)
   end
 
-  defp api do
-    case System.get_env("ARB_GITHUB_API") do
-      url when is_binary(url) and url != "" -> String.trim_trailing(url, "/")
-      _ -> @github_api
-    end
-  end
+  defp api, do: WardmastCli.BoundaryCheck.github_api(@github_api)
 
   defp test_opts, do: Process.get(:bd2_req_options, [])
 end

@@ -60,6 +60,27 @@ if ca = System.get_env("WARDMAST_FORGE_CA_BUNDLE") do
   config :wardmast, forge_ca_bundle: ca
 end
 
+# BND-2: Boundary mode (`WARDMAST_BOUNDARY_MODE=true|1`) and optional internal
+# registry prefix (`WARDMAST_INTERNAL_REGISTRY`) for mirrored container images.
+case Wardmast.Env.get("WARDMAST_BOUNDARY_MODE") do
+  v when v in ["1", "true", "TRUE", "True"] ->
+    config :wardmast, :boundary_mode, true
+
+  v when v in ["0", "false", "FALSE", "False"] ->
+    config :wardmast, :boundary_mode, false
+
+  v when v in [nil, ""] ->
+    :ok
+
+  other ->
+    raise "WARDMAST_BOUNDARY_MODE must be true/1 or false/0, got: #{inspect(other)}"
+end
+
+if reg = Wardmast.Env.get("WARDMAST_INTERNAL_REGISTRY") do
+  trimmed = reg |> String.trim() |> String.trim_trailing("/")
+  if trimmed != "", do: config(:wardmast, :internal_registry, trimmed)
+end
+
 # Single source of truth for the SQLite DB path. Applies to all environments
 # (dev, prod) except test, which sets its own tmp path in config/test.exs.
 #

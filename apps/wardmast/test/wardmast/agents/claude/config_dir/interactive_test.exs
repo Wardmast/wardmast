@@ -508,6 +508,35 @@ defmodule Wardmast.Agents.Claude.ConfigDir.InteractiveTest do
       assert context =~ "compact"
       assert context =~ "$ARB_SESSION_ROOT/CLAUDE.md"
       assert context =~ "ticket_show"
+
+      # By default (first_run unset) no first-run brief is injected.
+      refute context =~ "ward doctor"
+      refute context =~ "coordinator.first_run_completed"
+    end
+
+    test "injects the first-run brief into SessionStart when first_run_brief is set (bd-bn7brt)",
+         %{
+           config: config,
+           tmp: tmp
+         } do
+      brief = Wardmast.Sessions.FirstRun.brief(%{has_workspace?: false, can_dispatch?: false})
+
+      assert :ok =
+               Interactive.ensure(config,
+                 cwd: Path.join(tmp, "workspace"),
+                 source_dir: nil,
+                 mcp_servers: ["wardmast"],
+                 first_run_brief: brief
+               )
+
+      [%{"hooks" => [hook]}] = settings!(config)["hooks"]["SessionStart"]
+      output = System.cmd("sh", ["-c", hook["command"]]) |> elem(0) |> Jason.decode!()
+      context = output["hookSpecificOutput"]["additionalContext"]
+
+      assert context =~ "Monitor"
+      assert context =~ "ward doctor"
+      assert context =~ "workspace_list"
+      assert context =~ "coordinator.first_run_completed"
     end
 
     test "omits the event-monitor hook when the session has no MCP server", %{

@@ -794,8 +794,9 @@ defmodule Wardmast.Agents.ProviderRouting do
   # from the workspace's `agent.type` pool, as in `Dispatch.backend_unrouted/3`.
   defp backend_aware(provider, fallback, task, workspace, opts) do
     policy = legacy_policy(task, workspace, opts)
+    scoped = scope_policy_for(policy, provider, nil)
 
-    case backend_refusal(policy, provider) do
+    case backend_refusal(scoped, provider) do
       nil ->
         {provider, fallback}
 
@@ -806,7 +807,9 @@ defmodule Wardmast.Agents.ProviderRouting do
         alt =
           pool
           |> then(&ProviderConstraint.filter(constraint, &1))
-          |> Enum.find(&(&1 != provider and is_nil(backend_refusal(policy, &1))))
+          |> Enum.find(
+            &(&1 != provider and is_nil(backend_refusal(scope_policy_for(policy, &1, nil), &1)))
+          )
 
         if alt,
           do: {alt, "fell back from #{provider}: #{detail}"},
@@ -849,6 +852,8 @@ defmodule Wardmast.Agents.ProviderRouting do
   def backend_refusal(policy, provider, workspace \\ nil)
 
   def backend_refusal(%SecurityPolicy{} = policy, provider, workspace) do
+    policy = scope_policy_if_unscoped(policy, provider, nil)
+
     case Sandbox.module(policy, provider) do
       {:error, {:sandbox_backend_unavailable, backend, _}} ->
         "#{provider}: not supported by sandbox.backend #{backend}"
@@ -876,6 +881,8 @@ defmodule Wardmast.Agents.ProviderRouting do
         ) :: boolean()
   def auto_local_bwrap?(%SecurityPolicy{} = policy, provider, workspace)
       when not is_nil(provider) do
+    policy = scope_policy_if_unscoped(policy, provider, nil)
+
     SecurityPolicy.auto?(policy) and
       not Placement.container_capable?(%{
         provider: provider,
@@ -1234,6 +1241,7 @@ defmodule Wardmast.Agents.ProviderRouting do
          %{guardrail: %{profile: %Guardrails.Profile{} = profile}, adapter: adapter} = entry,
          %{security: %SecurityPolicy{} = policy} = ctx
        ) do
+    policy = entry_policy(policy, entry)
     floored = Guardrails.floor(policy, profile)
 
     case Guardrails.enforceable(adapter, floored, profile,
@@ -1273,8 +1281,9 @@ defmodule Wardmast.Agents.ProviderRouting do
          %{security: %SecurityPolicy{} = policy} = ctx
        ) do
     workspace = if Map.get(ctx, :role, :main) in [:main, :resume], do: Map.get(ctx, :ws)
+    scoped = entry_policy(policy, entry)
 
-    case backend_refusal(policy, type, workspace) do
+    case backend_refusal(scoped, type, workspace) do
       nil -> {:ok, entry}
       detail -> {:drop, "sandbox_backend", detail}
     end
@@ -1384,12 +1393,34 @@ defmodule Wardmast.Agents.ProviderRouting do
          %{adapter: adapter} = entry,
          %{security: %SecurityPolicy{} = policy} = ctx
        ) do
+    policy = entry_policy(policy, entry)
+
     if policy.permissions.mode == :strict and ctx.confinement.(adapter, policy) == :none,
       do: {:drop, "write_confinement_none", "cannot confine writes under a :strict scope"},
       else: {:ok, entry}
   end
 
   defp check_confinement(entry, _ctx), do: {:ok, entry}
+
+  defp entry_policy(policy, entry) do
+    case Map.get(entry, :family) do
+      nil -> scope_policy_for(policy, Map.get(entry, :agent_type), Map.get(entry, :model))
+      family -> SecurityPolicy.for_family(policy, family)
+    end
+  end
+
+  defp scope_policy_for(nil, _provider, _model), do: nil
+
+  defp scope_policy_for(%SecurityPolicy{} = policy, provider, model),
+    do: SecurityPolicy.for_subject(policy, provider, model)
+
+  defp scope_policy_if_unscoped(%SecurityPolicy{sandbox: sandbox} = policy, provider, model) do
+    target_family = SecurityPolicy.family_for_subject(provider, model)
+
+    if Map.get(sandbox, :applied_family) == target_family,
+      do: policy,
+      else: SecurityPolicy.for_family(policy, target_family)
+  end
 
   # bd-57uzkl: a hard gate after availability and before quota (design §6.1).
   defp check_capability(entry, %{capability: nil}), do: {:ok, entry}

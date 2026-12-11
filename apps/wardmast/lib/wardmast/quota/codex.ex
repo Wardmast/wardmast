@@ -159,16 +159,24 @@ defmodule Wardmast.Quota.Codex do
   """
   @spec fetch(String.t(), keyword()) :: result()
   def fetch(workspace_id, opts \\ []) when is_binary(workspace_id) do
-    case resolve_credentials(opts) do
-      {:ok, creds} ->
-        fetch_with_credentials(workspace_id, creds, opts)
+    if Wardmast.BoundaryMode.quota_usage_allowed?(:codex, opts) do
+      case resolve_credentials(opts) do
+        {:ok, creds} ->
+          fetch_with_credentials(workspace_id, creds, opts)
 
-      {:error, _reason} ->
-        %{
-          codex: nil,
-          message: "Codex CLI not authenticated for this workspace",
-          auth_expired: false
-        }
+        {:error, _reason} ->
+          %{
+            codex: nil,
+            message: "Codex CLI not authenticated for this workspace",
+            auth_expired: false
+          }
+      end
+    else
+      %{
+        codex: nil,
+        message: "Codex quota polling is disabled in boundary mode",
+        auth_expired: false
+      }
     end
   rescue
     e ->
@@ -980,56 +988,69 @@ defmodule Wardmast.Quota.Codex do
   # ---- HTTP --------------------------------------------------------------
 
   defp request_usage(creds, opts) do
-    url = Keyword.get(opts, :usage_url) || cfg(:usage_url, @default_usage_url)
+    url =
+      Keyword.get(opts, :usage_url) ||
+        cfg(:usage_url, Wardmast.Env.get("WARDMAST_CODEX_USAGE_URL") || @default_usage_url)
 
-    headers =
-      [
-        {"authorization", "Bearer " <> creds.access_token},
-        {"accept", "application/json"},
-        {"originator", "codex_cli_rs"}
-      ] ++ account_header(creds)
+    if Wardmast.BoundaryMode.quota_usage_allowed?(:codex, usage_url: url) do
+      headers =
+        [
+          {"authorization", "Bearer " <> creds.access_token},
+          {"accept", "application/json"},
+          {"originator", "codex_cli_rs"}
+        ] ++ account_header(creds)
 
-    req =
-      Req.new(
-        url: url,
-        method: :get,
-        headers: headers,
-        receive_timeout: @request_timeout_ms,
-        retry: false
-      )
-      |> maybe_stub()
+      req =
+        Req.new(
+          url: url,
+          method: :get,
+          headers: headers,
+          receive_timeout: @request_timeout_ms,
+          retry: false
+        )
+        |> maybe_stub()
 
-    case Req.request(req) do
-      {:ok, %Req.Response{status: status, body: body}} -> {:ok, status, body}
-      {:error, reason} -> {:error, reason}
+      case Req.request(req) do
+        {:ok, %Req.Response{status: status, body: body}} -> {:ok, status, body}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, :boundary_mode}
     end
   end
 
   defp request_refresh(refresh_token, opts) do
-    url = Keyword.get(opts, :refresh_url) || cfg(:refresh_url, @default_refresh_url)
-    client_id = Keyword.get(opts, :client_id) || cfg(:client_id, @default_client_id)
+    url =
+      Keyword.get(opts, :refresh_url) ||
+        cfg(:refresh_url, Wardmast.Env.get("WARDMAST_CODEX_REFRESH_URL") || @default_refresh_url)
 
-    req =
-      Req.new(
-        url: url,
-        method: :post,
-        headers: [
-          {"accept", "application/json"},
-          {"originator", "codex_cli_rs"}
-        ],
-        form: [
-          grant_type: "refresh_token",
-          client_id: client_id,
-          refresh_token: refresh_token
-        ],
-        receive_timeout: @request_timeout_ms,
-        retry: false
-      )
-      |> maybe_stub()
+    if Wardmast.BoundaryMode.quota_usage_allowed?(:codex_refresh, refresh_url: url) do
+      client_id = Keyword.get(opts, :client_id) || cfg(:client_id, @default_client_id)
 
-    case Req.request(req) do
-      {:ok, %Req.Response{status: status, body: body}} -> {:ok, status, body}
-      {:error, reason} -> {:error, reason}
+      req =
+        Req.new(
+          url: url,
+          method: :post,
+          headers: [
+            {"accept", "application/json"},
+            {"originator", "codex_cli_rs"}
+          ],
+          form: [
+            grant_type: "refresh_token",
+            client_id: client_id,
+            refresh_token: refresh_token
+          ],
+          receive_timeout: @request_timeout_ms,
+          retry: false
+        )
+        |> maybe_stub()
+
+      case Req.request(req) do
+        {:ok, %Req.Response{status: status, body: body}} -> {:ok, status, body}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, :boundary_mode}
     end
   end
 

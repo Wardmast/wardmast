@@ -103,6 +103,7 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
        plain(&check_agy_ssh_transport/0)},
       {"egress_jail", :sandboxes, nil, :egress, &check_egress_jail/1},
       {"podman_sandbox", :sandboxes, nil, :podman, &check_podman_sandbox/1},
+      {"sandbox_family_overrides", :sandboxes, nil, :always, &check_sandbox_family_overrides/1},
       {"sandbox_backend_key", :sandboxes, nil, :always, plain(&SandboxKey.check/0)},
       {"private_clone_records", :sandboxes, nil, :always, plain(&check_private_clone_records/0)},
       {"worker_tmp", :sandboxes, nil, :always, plain(&check_worker_tmp/0)},
@@ -113,6 +114,7 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
       {"worker_jail_unmask", :sandboxes, nil, :always, plain(&check_worker_jail_unmask/0)},
       {"bind_address", :security, nil, :always, plain(&check_bind_address/0)},
       {"fips_mode", :security, nil, :always, plain(&check_fips_mode/0)},
+      {"boundary_mode", :security, nil, :always, plain(&check_boundary_mode/0)},
       {"db_encryption", :security, nil, :always, plain(&check_db_encryption/0)},
       {"anonymous_api", :security, nil, :always, plain(&check_anonymous_api/0)},
       {"dashboard_auth", :security, nil, :always, plain(&check_dashboard_auth/0)},
@@ -2728,6 +2730,46 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
     end
   end
 
+  @doc """
+  bd-28qpm9: surfaces active `agent.security.sandbox.families.<family>.*`
+  overrides so operators see when a family override decides the backend instead
+  of the workspace default or repo pin.
+  """
+  @spec check_sandbox_family_overrides(Scope.t()) :: Result.t()
+  def check_sandbox_family_overrides(%Scope{sandbox_family_overrides: rows}) do
+    case List.wrap(rows) do
+      [] ->
+        %Result{
+          name: "sandbox family overrides",
+          status: :na,
+          detail: "no workspace sets sandbox.families overrides",
+          blocks_readiness: false
+        }
+
+      overrides ->
+        entries =
+          Enum.map_join(overrides, "; ", fn row ->
+            pairs =
+              row["overrides"]
+              |> Kernel.||(%{})
+              |> Enum.sort_by(&elem(&1, 0))
+              |> Enum.map_join(", ", fn {k, v} ->
+                inherited = get_in(row, ["inherited", k]) || "bwrap"
+                "#{k}=#{v} (overrides #{inherited})"
+              end)
+
+            "#{row["workspace"]}[#{row["scope"]}].#{row["family"]}: #{pairs}"
+          end)
+
+        %Result{
+          name: "sandbox family overrides",
+          status: :ok,
+          detail: entries,
+          blocks_readiness: false
+        }
+    end
+  end
+
   defp nodes_results(resp, nodes) do
     url = resp["public_url"]
 
@@ -3594,6 +3636,81 @@ defmodule WardmastCli.Cmd.Doctor.Checks do
   end
 
   defp fips_field(body, key, default), do: body[key] || default
+
+  defp check_boundary_mode do
+    case Client.get("/api/server/boundary_mode") do
+      {:ok, %{"enabled" => enabled, "sources" => sources} = body}
+      when is_boolean(enabled) and is_list(sources) ->
+        boundary_mode_result(body)
+
+      {:ok, other} ->
+        unknown_result("boundary mode", {:ok, other})
+
+      {:error, %Client.Error{kind: :http, status: status} = err} when status >= 500 ->
+        server_error_result("boundary mode", err)
+
+      other ->
+        unknown_result("boundary mode", other)
+    end
+  end
+
+  defp boundary_mode_result(%{"enabled" => enabled, "sources" => sources} = body) do
+    source_lines = Enum.map(sources, &format_egress_source/1)
+    prefix = body["internal_registry_prefix"]
+    problems = Map.get(body, "problems", [])
+    headline = boundary_mode_headline(enabled, prefix, problems)
+    detail = Enum.join([headline | source_lines], "\n          ")
+    {status, hint} = boundary_mode_status(enabled, problems)
+
+    %Result{
+      name: "boundary mode",
+      status: status,
+      detail: detail,
+      hint: hint,
+      meta: %{
+        enabled: enabled,
+        env_forced: body["env_forced"] == true,
+        internal_registry_prefix: prefix,
+        problems: problems,
+        sources: sources
+      },
+      blocks_readiness: false
+    }
+  end
+
+  defp boundary_mode_headline(true, _prefix, [_ | _] = problems) do
+    "boundary mode enabled with #{length(problems)} problem(s)"
+  end
+
+  defp boundary_mode_headline(true, prefix, []) when is_binary(prefix) do
+    "boundary mode enabled (internal registry: #{prefix})"
+  end
+
+  defp boundary_mode_headline(true, _prefix, []),
+    do: "boundary mode enabled (public egress disabled/refused)"
+
+  defp boundary_mode_headline(false, _prefix, _problems),
+    do: "boundary mode off (set WARDMAST_BOUNDARY_MODE=true or boundary_mode=true to enforce)"
+
+  defp boundary_mode_status(true, []), do: {:ok, nil}
+
+  defp boundary_mode_status(true, problems),
+    do: {:fail, "Resolve public endpoints under boundary mode: " <> Enum.join(problems, "; ")}
+
+  defp boundary_mode_status(false, _problems), do: {:na, nil}
+
+  defp format_egress_source(%{"name" => name, "state" => state} = src) do
+    endpoint = src["endpoint"]
+
+    suffix =
+      if is_binary(endpoint) and endpoint != "",
+        do: " (#{endpoint})",
+        else: ""
+
+    "#{name}: #{state}#{suffix}"
+  end
+
+  defp format_egress_source(other), do: inspect(other)
 
   # bd-asawcq: loopback is not an identity — every worker runs on this host as
   # the operator's own user — so `/api` must refuse a caller with no token, on

@@ -305,6 +305,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
     policy =
       workspace
       |> SecurityPolicy.resolve(%{}, repo)
+      |> SecurityPolicy.for_subject(provider, nil)
       |> Wardmast.Worker.GitLayout.concretize(checkout)
 
     if podman?(policy) and provider in [:claude, "claude"], do: policy

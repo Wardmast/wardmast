@@ -333,6 +333,74 @@ defmodule WardmastCli.Scripts.CheckReleaseSharedLibsTest do
     end
   end
 
+  describe "scanning a single ELF file" do
+    test "passes on a clean single shared object such as OpenSSL fips.so" do
+      dir = tmp_dir!("single_ok")
+
+      fips_so =
+        write_elf!(Path.join(dir, "openssl/lib/ossl-modules/fips.so"), [
+          "libdl.so.2",
+          "libpthread.so.0",
+          "libc.so.6"
+        ])
+
+      {out, code} = run([fips_so])
+      assert code == 0, out
+      assert out =~ "Scanned 1 ELF binaries"
+      assert out =~ "fips.so"
+    end
+
+    test "fails on a single ELF file with a disallowed NEEDED library" do
+      dir = tmp_dir!("single_bad")
+
+      fips_so =
+        write_elf!(Path.join(dir, "openssl/lib/ossl-modules/fips.so"), [
+          "libcrypto.so.3",
+          "libc.so.6"
+        ])
+
+      {out, code} = run([fips_so])
+      assert code == 1
+      assert out =~ ~r/^ERROR: .*fips\.so needs libcrypto\.so\.3/m
+    end
+
+    test "fails on a single corrupt ELF file" do
+      dir = tmp_dir!("single_corrupt")
+      path = Path.join(dir, "broken.so")
+      File.write!(path, <<0x7F, "ELF", 2, 1, 1, 0>> <> :binary.copy(<<0xFF>>, 32))
+
+      {out, code} = run([path])
+      assert code == 1
+      assert out =~ ~r/^ERROR: .*broken\.so/m
+    end
+
+    test "refuses a non-ELF regular file that is not a tarball" do
+      dir = tmp_dir!("single_nonelf")
+      path = Path.join(dir, "notes.txt")
+      File.write!(path, "not an elf")
+
+      {out, code} = run([path])
+      assert code == 1
+      assert out =~ path
+    end
+
+    test "accepts a mix of directory and single ELF file paths" do
+      dir = tmp_dir!("mixed_dir") |> release_tree!()
+
+      fips_so =
+        write_elf!(Path.join(tmp_dir!("mixed_so"), "fips.so"), [
+          "libdl.so.2",
+          "libc.so.6"
+        ])
+
+      {out, code} = run([dir, fips_so])
+      assert code == 0, out
+      assert out =~ "beam.smp"
+      assert out =~ "fips.so"
+      assert out =~ "Scanned 6 ELF binaries"
+    end
+  end
+
   describe "release workflow wiring" do
     @workflow Path.expand("../../../../.github/workflows/release.yml", __DIR__)
 

@@ -44,8 +44,8 @@ usage() {
 Usage: scripts/check-release-shared-libs.sh [--allow LIB]... [--host] <path>...
 
   <path>       An assembled release directory (e.g. _build/prod/rel/wardmast),
-               an OTP install root, or a release tarball (.tar.gz / .tgz /
-               .tar). May be repeated.
+               an OTP install root, a release tarball (.tar.gz / .tgz /
+               .tar), or a single ELF binary/shared object. May be repeated.
 
   --allow LIB  Also accept a dependency on LIB (an exact soname, e.g.
                libz.so.1). May be repeated.
@@ -150,10 +150,12 @@ allowed() {
   [ "$HOST_MODE" -eq 1 ] && grep -qxF -- "$lib" <<<"$HOST_LIBS"
 }
 
-# Resolve each argument to a directory to walk: tarballs are unpacked into a
-# scratch dir so the guard can run against exactly the artifact that ships.
+# Resolve each argument to a directory to walk (or a single ELF file):
+# tarballs are unpacked into a scratch dir so the guard can run against
+# exactly the artifact that ships.
 ROOTS=()
 LABELS=()
+KINDS=()
 
 for p in "${PATHS[@]}"; do
   if [ -d "$p" ]; then
@@ -163,6 +165,7 @@ for p in "${PATHS[@]}"; do
     done
     ROOTS+=("$norm")
     LABELS+=("$p")
+    KINDS+=("dir")
   elif [ -f "$p" ]; then
     case "$p" in
       *.tar.gz | *.tgz | *.tar)
@@ -175,10 +178,17 @@ for p in "${PATHS[@]}"; do
         tar -xzf "$p" -C "$dest" 2>/dev/null || tar -xf "$p" -C "$dest"
         ROOTS+=("$dest")
         LABELS+=("$p")
+        KINDS+=("dir")
         ;;
       *)
-        echo "error: not a directory or a release tarball: $p" >&2
-        exit 1
+        if is_elf "$p"; then
+          ROOTS+=("$p")
+          LABELS+=("$p")
+          KINDS+=("file")
+        else
+          echo "error: not an ELF binary, directory, or release tarball: $p" >&2
+          exit 1
+        fi
         ;;
     esac
   else
@@ -191,44 +201,53 @@ scanned=0
 offenders=0
 unreadable=0
 
+scan_file() {
+  local file="$1" rel="$2" dyn needed lib
+  local -a bad=()
+
+  scanned=$((scanned + 1))
+
+  if ! dyn=$(LC_ALL=C "$READELF" -d -W "$file" 2>&1) || grep -q 'Error:' <<<"$dyn"; then
+    unreadable=$((unreadable + 1))
+    printf '  %-10s %s\n' "UNREADABLE" "$rel"
+    echo "ERROR: $rel is an ELF file readelf could not parse — cannot verify its dependencies" >&2
+    return
+  fi
+
+  needed=$(printf '%s\n' "$dyn" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')
+
+  while IFS= read -r lib; do
+    [ -n "$lib" ] || continue
+    allowed "$lib" || bad+=("$lib")
+  done <<<"$needed"
+
+  if [ ${#bad[@]} -eq 0 ]; then
+    printf '  %-10s %s  (%s)\n' "ok" "$rel" "$(printf '%s' "$needed" | paste -sd, - | sed 's/,/, /g')"
+    return
+  fi
+
+  printf '  %-10s %s  <-- %s\n' "DISALLOWED" "$rel" "${bad[*]}"
+  for lib in "${bad[@]}"; do
+    offenders=$((offenders + 1))
+    echo "ERROR: $rel needs $lib, which is not on the shared-library allowlist" >&2
+  done
+}
+
 for i in "${!ROOTS[@]}"; do
   root="${ROOTS[$i]}"
   label="${LABELS[$i]}"
+  kind="${KINDS[$i]}"
 
   echo "Scanning $label for shared-library dependencies…"
 
-  while IFS= read -r -d '' file; do
-    is_elf "$file" || continue
-
-    scanned=$((scanned + 1))
-    rel="${file#"$root"/}"
-
-    if ! dyn=$(LC_ALL=C "$READELF" -d -W "$file" 2>&1) || grep -q 'Error:' <<<"$dyn"; then
-      unreadable=$((unreadable + 1))
-      printf '  %-10s %s\n' "UNREADABLE" "$rel"
-      echo "ERROR: $rel is an ELF file readelf could not parse — cannot verify its dependencies" >&2
-      continue
-    fi
-
-    needed=$(printf '%s\n' "$dyn" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')
-
-    bad=()
-    while IFS= read -r lib; do
-      [ -n "$lib" ] || continue
-      allowed "$lib" || bad+=("$lib")
-    done <<<"$needed"
-
-    if [ ${#bad[@]} -eq 0 ]; then
-      printf '  %-10s %s  (%s)\n' "ok" "$rel" "$(printf '%s' "$needed" | paste -sd, - | sed 's/,/, /g')"
-      continue
-    fi
-
-    printf '  %-10s %s  <-- %s\n' "DISALLOWED" "$rel" "${bad[*]}"
-    for lib in "${bad[@]}"; do
-      offenders=$((offenders + 1))
-      echo "ERROR: $rel needs $lib, which is not on the shared-library allowlist" >&2
-    done
-  done < <(find "$root" -type f -print0 | sort -z)
+  if [ "$kind" = "file" ]; then
+    scan_file "$root" "$label"
+  else
+    while IFS= read -r -d '' file; do
+      is_elf "$file" || continue
+      scan_file "$file" "${file#"$root"/}"
+    done < <(find "$root" -type f -print0 | sort -z)
+  fi
 done
 
 if [ "$scanned" -eq 0 ]; then

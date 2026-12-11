@@ -1663,6 +1663,67 @@ defmodule Wardmast.Tasks.WorkspaceTest do
       assert Exception.message(err) =~ "agent.security.repos.tonic.sandbox.review_backend"
     end
 
+    test "accepts sandbox.families per-model-family overrides (canonical names and aliases)" do
+      for family <-
+            ~w(anthropic openai google xai local claude codex gemini agy antigravity grok ollama) do
+        assert {:ok, _} =
+                 Ash.create(Workspace, %{
+                   name: "fam-ok-#{family}-#{System.unique_integer([:positive])}",
+                   config:
+                     security_config(
+                       %{
+                         "backend" => "auto",
+                         "local_backend" => "podman",
+                         "families" => %{
+                           family => %{
+                             "backend" => "auto",
+                             "local_backend" => "bwrap",
+                             "review_backend" => "bwrap"
+                           }
+                         }
+                       },
+                       %{
+                         "families" => %{
+                           family => %{"backend" => "bwrap"}
+                         }
+                       }
+                     )
+                 })
+      end
+    end
+
+    test "rejects invalid sandbox.families key, non-map, or invalid backend values" do
+      assert {:error, %Ash.Error.Invalid{} = err} =
+               Ash.create(Workspace, %{
+                 name: "fam-bad-key",
+                 config: security_config(%{"families" => %{"bedrock" => %{"backend" => "bwrap"}}})
+               })
+
+      assert Exception.message(err) =~ "agent.security.sandbox.families.bedrock"
+
+      assert {:error, %Ash.Error.Invalid{} = err} =
+               Ash.create(Workspace, %{
+                 name: "fam-bad-local",
+                 config:
+                   security_config(%{"families" => %{"google" => %{"local_backend" => "auto"}}})
+               })
+
+      assert Exception.message(err) =~
+               "agent.security.sandbox.families.google.local_backend must be one of"
+
+      assert {:error, %Ash.Error.Invalid{} = err} =
+               Ash.create(Workspace, %{
+                 name: "fam-bad-repo",
+                 config:
+                   security_config(%{}, %{
+                     "families" => %{"google" => %{"review_backend" => "auto"}}
+                   })
+               })
+
+      assert Exception.message(err) =~
+               "agent.security.repos.tonic.sandbox.families.google.review_backend must be one of"
+    end
+
     test "rejects malformed allow_hosts, naming the offending entry" do
       for bad <- [["no-port"], ["bad host:443"], ["*:443"], [7], "repo.hex.pm:443"] do
         assert {:error, %Ash.Error.Invalid{} = err} =

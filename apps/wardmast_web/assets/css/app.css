@@ -1,9 +1,8 @@
 /* See the Tailwind configuration guide for advanced usage
    https://tailwindcss.com/docs/configuration */
 
-/* Geist + Geist Mono, served from Google Fonts. The app ships no font
-   binaries yet; swap this for self-hosted @font-face rules if we get them. */
-@import url("https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@300;400;500;600&display=swap");
+/* Geist + Geist Mono, self-hosted from /fonts/*. */
+@import "./fonts.css";
 
 @import "tailwindcss" source(none);
 

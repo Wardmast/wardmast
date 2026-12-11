@@ -286,6 +286,7 @@ defmodule WardmastWeb.ApiPolicy do
     {:post, "/api/server/update_check"} => :coordinator,
     {:get, "/api/server/bind_address"} => :coordinator,
     {:get, "/api/server/fips"} => :coordinator,
+    {:get, "/api/server/boundary_mode"} => :coordinator,
     {:get, "/api/server/db_encryption"} => :coordinator,
     {:get, "/api/server/agy_write_jail"} => :coordinator,
     {:get, "/api/server/agy_models"} => :coordinator,
@@ -374,7 +375,8 @@ defmodule WardmastWeb.ApiPolicy do
     {:post, "/api/images/prune"} => :coordinator,
     {:post, "/api/scheduler/pause"} => :coordinator,
     {:post, "/api/scheduler/resume"} => :coordinator,
-    {:get, "/api/scheduler/status"} => :coordinator
+    {:get, "/api/scheduler/status"} => :coordinator,
+    {:get, "/api/sessions/first_run"} => :coordinator
   }
 
   @doc "Every classified route, as `{verb, route_pattern} => policy`."

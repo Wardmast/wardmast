@@ -674,4 +674,70 @@ defmodule Wardmast.Worker.ReviewGateRemotePlacementTest do
         do_wait(fun, deadline)
     end
   end
+
+  describe "sandbox.families per-model-family overrides (bd-28qpm9)" do
+    test "vstim-like config with families.google.review_backend bwrap keeps cross-family agy review local under remote_only",
+         ctx do
+      {:ok, ws} =
+        Ash.create(Workspace, %{
+          name: "rg-fam-#{System.unique_integer([:positive])}",
+          prefix: "rfm",
+          config: %{
+            "review" => %{"required" => true, "require_ci_green" => false},
+            "review_gate" => %{"max_fix_rounds" => 0},
+            "worker" => %{"placement" => "remote_only"},
+            "review_agent" => %{
+              "type" => ["claude", "gemini"],
+              "cross_family" => true
+            },
+            "agent" => %{
+              "security" => %{
+                "sandbox" => %{
+                  "backend" => "auto",
+                  "local_backend" => "podman",
+                  "review_backend" => "podman",
+                  "families" => %{
+                    "google" => %{"local_backend" => "bwrap", "review_backend" => "bwrap"}
+                  }
+                }
+              }
+            }
+          }
+        })
+
+      ctx = Map.put(ctx, :ws, ws)
+      rig = rig(ctx, "feature/rp-fam-1")
+
+      # Pin implementer family to :anthropic so cross-family routing picks :gemini.
+      rig.task
+      |> Ash.Changeset.for_update(:pin_implementer, %{implementer_family: "anthropic"})
+      |> Ash.update!()
+
+      # No agy-capable node in cluster, and remote_only: agy must stay local on bwrap, not hold.
+      gate =
+        start_gate(rig, ctx,
+          command: [@probe, ctx.log],
+          command_provider: "gemini",
+          placement_opts: placement([node_row("a")])
+        )
+
+      assert_gate_reports(gate, rig)
+      assert [%{verdict: :approve, round: 1, reviewer_provider: "gemini"}] = review_rounds(rig)
+
+      # Checkout used linked_worktree (not private_clone) for the agy reviewer.
+      assert [line] = probe_lines(ctx)
+      assert line =~ "head=" <> rig.head
+
+      # Meanwhile, a Claude reviewer on the same workspace still resolves podman.
+      claude_policy =
+        ReviewGate.session_security_policy(ws, %{repo: "trib/repo"}, :reviewer, :claude)
+
+      assert Wardmast.Agents.SecurityPolicy.sandbox_backend(claude_policy) == :podman
+
+      gemini_policy =
+        ReviewGate.session_security_policy(ws, %{repo: "trib/repo"}, :reviewer, :gemini)
+
+      assert Wardmast.Agents.SecurityPolicy.sandbox_backend(gemini_policy) == :bwrap
+    end
+  end
 end
