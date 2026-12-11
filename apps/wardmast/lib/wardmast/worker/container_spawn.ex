@@ -297,7 +297,8 @@ defmodule Wardmast.Worker.ContainerSpawn do
   posture scoped to `repo` exactly as the task worker does
   (`SecurityPolicy.resolve/3`), so the egress decisions and `egress_events` match
   the implementer's; it runs in the container when that is podman and the
-  provider has a container wrap point (`Sandbox.container_provider?/1`). For anything else the pass spawns as it always did.
+  provider has a container wrap point (`Sandbox.container_provider?/1`). For anything
+  else the pass spawns as it always did.
   """
   @spec pass_policy(term(), String.t() | nil, atom() | String.t(), Path.t() | nil) ::
           SecurityPolicy.t() | nil
@@ -308,7 +309,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
       |> SecurityPolicy.for_subject(provider, nil)
       |> Wardmast.Worker.GitLayout.concretize(checkout)
 
-    if podman?(policy) and Wardmast.Worker.Sandbox.container_provider?(provider), do: policy
+    if podman?(policy) and Sandbox.container_provider?(provider), do: policy
   end
 
   @doc """
