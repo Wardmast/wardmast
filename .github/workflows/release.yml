@@ -29,9 +29,6 @@ jobs:
 
     permissions:
       contents: write
-      # BND-9: keyless cosign signing + build-provenance attestations.
-      id-token: write
-      attestations: write
 
     outputs:
       tag: ${{ steps.tag.outputs.name }}
@@ -253,36 +250,6 @@ jobs:
         env:
           TAG: ${{ steps.tag.outputs.name }}
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@v3
-
-      - name: Sign the release assets (cosign keyless, BND-9)
-        # One Sigstore bundle per asset: <asset>.sigstore.json. Verify with the
-        # command in docs/release-process.md (or `ward server deploy --verify-signature`).
-        run: |
-          mkdir -p "${RUNNER_TEMP}/sigs"
-          for f in "${TARBALL}" "${TARBALL}.sha256" apps/wardmast_cli/ward ward.sha256 arb arb.sha256 "${SBOM}" "${MANIFEST}"; do
-            out="$(basename "$f").sigstore.json"
-            cosign sign-blob --yes --bundle "${out}" "$f"
-            echo "${out}" >> "${RUNNER_TEMP}/sigs/list"
-          done
-          # Bundles are published beside the artefacts they sign.
-          echo "SIGS<<EOF" >> "$GITHUB_ENV"; cat "${RUNNER_TEMP}/sigs/list" >> "$GITHUB_ENV"; echo "EOF" >> "$GITHUB_ENV"
-
-      - name: Attest build provenance (SLSA, BND-9)
-        # Verify with `gh attestation verify <file> --repo <owner>/<repo>`.
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: |
-            ${{ env.TARBALL }}
-            ${{ env.TARBALL }}.sha256
-            apps/wardmast_cli/ward
-            ward.sha256
-            arb
-            arb.sha256
-            ${{ env.SBOM }}
-            ${{ env.MANIFEST }}
-
       - name: Render the container build inputs for the GHCR job
         # KH7 (docs/design/remote-workers.md §20.8): the controller image and the
         # shared worker base are built from the Containerfiles the primary itself
@@ -321,7 +288,6 @@ jobs:
             arb
             arb.sha256
             ${{ env.SBOM }}
-            ${{ env.SIGS }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -644,8 +610,6 @@ jobs:
 
     permissions:
       contents: write
-      id-token: write
-      attestations: write
 
     env:
       LANG: en_US.UTF-8
@@ -812,22 +776,6 @@ jobs:
         run: |
           bash scripts/check-release-macho-libs.sh "${TARBALL}"
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@v3
-
-      - name: Sign the darwin tarball and checksum (cosign keyless, BND-9)
-        run: |
-          for f in "${TARBALL}" "${TARBALL}.sha256"; do
-            cosign sign-blob --yes --bundle "${f}.sigstore.json" "$f"
-          done
-
-      - name: Attest build provenance (SLSA, BND-9)
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: |
-            ${{ env.TARBALL }}
-            ${{ env.TARBALL }}.sha256
-
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -836,8 +784,6 @@ jobs:
           files: |
             ${{ env.TARBALL }}
             ${{ env.TARBALL }}.sha256
-            ${{ env.TARBALL }}.sigstore.json
-            ${{ env.TARBALL }}.sha256.sigstore.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -1129,8 +1075,6 @@ jobs:
 
     permissions:
       contents: write
-      id-token: write
-      attestations: write
 
     env:
       LANG: en_US.UTF-8
@@ -1297,22 +1241,6 @@ jobs:
         run: |
           bash scripts/check-release-macho-libs.sh "${TARBALL}"
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@v3
-
-      - name: Sign the darwin tarball and checksum (cosign keyless, BND-9)
-        run: |
-          for f in "${TARBALL}" "${TARBALL}.sha256"; do
-            cosign sign-blob --yes --bundle "${f}.sigstore.json" "$f"
-          done
-
-      - name: Attest build provenance (SLSA, BND-9)
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: |
-            ${{ env.TARBALL }}
-            ${{ env.TARBALL }}.sha256
-
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -1321,8 +1249,6 @@ jobs:
           files: |
             ${{ env.TARBALL }}
             ${{ env.TARBALL }}.sha256
-            ${{ env.TARBALL }}.sigstore.json
-            ${{ env.TARBALL }}.sha256.sigstore.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -1622,3 +1548,70 @@ jobs:
               echo "The \`UPDATE_SIGNING_KEY\` secret is not set (or no tarball was found), so no in-app update is offered for this release. See docs/self-update.md, \"Signing key\"."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # BND-9: keyless cosign signatures and SLSA build provenance for the release
+  # assets (Linux + darwin tarballs, their checksums, the ward/arb CLI assets, the
+  # SBOM, the migrations manifest and the update manifest). This is the only
+  # non-image job holding `id-token: write` / `attestations: write`: the build jobs
+  # stay at `contents: write` and merely publish the assets, which this job then
+  # downloads from the release, signs and attests. Opt-in with the same SIGN gate
+  # as the image signing (dispatch input `sign` or RELEASE_COSIGN=true).
+  # Verification: docs/release-process.md.
+  sign-and-attest:
+    name: Sign and attest the release assets
+    needs: [build, build-macos, build-macos-intel, update-manifest]
+    # Sign whichever assets exist, like update-manifest does.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      SIGN: ${{ inputs.sign == true || vars.RELEASE_COSIGN == 'true' }}
+
+    steps:
+      - name: Download the release assets
+        if: env.SIGN == 'true'
+        run: |
+          mkdir -p "${RUNNER_TEMP}/assets" "${RUNNER_TEMP}/bundles"
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir "${RUNNER_TEMP}/assets" \
+            --pattern "arbiter-${TAG}-linux.tar.gz*" \
+            --pattern "arbiter-${TAG}-darwin-*.tar.gz*" \
+            --pattern "arbiter-${TAG}-sbom.cdx.json" \
+            --pattern "arbiter-${TAG}-migrations.txt" \
+            --pattern "arbiter-${TAG}-update.json" \
+            --pattern "ward" --pattern "ward.sha256" \
+            --pattern "arb" --pattern "arb.sha256"
+          ls -l "${RUNNER_TEMP}/assets"
+
+      - name: Install cosign
+        if: env.SIGN == 'true'
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign the release assets (cosign keyless)
+        if: env.SIGN == 'true'
+        # One Sigstore bundle per asset: <asset>.sigstore.json. Verify with the
+        # command in docs/release-process.md (or `ward server deploy --verify-signature`).
+        run: |
+          for f in "${RUNNER_TEMP}"/assets/*; do
+            cosign sign-blob --yes --bundle "${RUNNER_TEMP}/bundles/$(basename "$f").sigstore.json" "$f"
+          done
+          ls -l "${RUNNER_TEMP}/bundles"
+
+      - name: Attest build provenance (SLSA)
+        if: env.SIGN == 'true'
+        # Verify with `gh attestation verify <file> --repo <owner>/<repo>`.
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ runner.temp }}/assets/*
+
+      - name: Upload the signature bundles to the release
+        if: env.SIGN == 'true'
+        run: |
+          gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" --clobber "${RUNNER_TEMP}"/bundles/*.sigstore.json

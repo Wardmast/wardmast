@@ -95,49 +95,44 @@ defmodule Mix.Tasks.Wardmast.ContainerfileTest do
       assert @workflow =~ "helm push"
     end
 
-    # The image/chart signing in `publish-oci` is opt-in (SIGN). The `build` job's
-    # and macOS jobs' keyless signing of the release assets (BND-9) is deliberately
-    # unconditional, so it is excluded here and pinned by the next test.
-    test "image cosign is only ever run behind the SIGN flag" do
+    test "cosign is only ever run behind the SIGN flag" do
       {:ok, workflow} = YamlElixir.read_from_string(@workflow)
 
       signing =
-        for {job, %{"steps" => steps}} <- workflow["jobs"],
-            job not in ["build", "build-macos", "build-macos-intel"],
+        for {_job, %{"steps" => steps}} <- workflow["jobs"],
             step <- steps,
             String.contains?("#{step["run"]} #{step["uses"]}", ["cosign sign", "cosign-installer"]),
             do: step
 
-      # Two cosign steps (installer + sign) in publish-oci and two in publish-oci-fips.
-      assert length(signing) == 4
+      # Two cosign steps (installer + sign) in each of publish-oci, publish-oci-fips
+      # and sign-and-attest (BND-9, sign-blob).
+      assert length(signing) == 6
       assert Enum.all?(signing, &(&1["if"] == "env.SIGN == 'true'"))
     end
 
-    test "release assets are signed keyless in the build job, with sign-blob only" do
+    test "only sign-and-attest and the image jobs hold id-token or attestations" do
       {:ok, workflow} = YamlElixir.read_from_string(@workflow)
+      allowed = ["sign-and-attest", "publish-oci", "publish-oci-fips"]
 
-      runs =
-        for step <- workflow["jobs"]["build"]["steps"],
-            String.contains?(step["run"] || "", "cosign sign"),
-            do: step["run"]
+      holders =
+        for {job, spec} <- workflow["jobs"],
+            perms = spec["permissions"],
+            is_map(perms),
+            Map.has_key?(perms, "id-token") or Map.has_key?(perms, "attestations"),
+            do: job
 
-      assert runs != []
-      assert Enum.all?(runs, &String.contains?(&1, "cosign sign-blob"))
-    end
+      assert "sign-and-attest" in holders
+      assert holders -- allowed == []
 
-    test "darwin tarballs are signed keyless with sign-blob and published with their bundles" do
-      {:ok, workflow} = YamlElixir.read_from_string(@workflow)
+      builds = ["build", "build-macos", "build-macos-intel"]
 
-      for job <- ["build-macos", "build-macos-intel"] do
-        steps = workflow["jobs"][job]["steps"]
-        runs = for s <- steps, String.contains?(s["run"] || "", "cosign sign"), do: s["run"]
-        assert runs != [], job
-        assert Enum.all?(runs, &String.contains?(&1, "cosign sign-blob"))
-        assert workflow["jobs"][job]["permissions"]["id-token"] == "write"
-
-        publish = Enum.find(steps, &(&1["name"] == "Publish to GitHub Release"))
-        assert publish["with"]["files"] =~ ".sigstore.json"
+      for job <- builds do
+        assert workflow["jobs"][job]["permissions"] == %{"contents" => "write"}
       end
+
+      sign = workflow["jobs"]["sign-and-attest"]
+      assert sign["permissions"]["attestations"] == "write"
+      assert Enum.all?(builds, &(&1 in sign["needs"]))
     end
   end
 end
