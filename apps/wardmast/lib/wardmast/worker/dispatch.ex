@@ -69,6 +69,7 @@ defmodule Wardmast.Worker.Dispatch do
   alias Wardmast.Agents.CapabilityMatrix
   alias Wardmast.Agents.Claude.CredentialCheck
   alias Wardmast.Agents.CliDetection
+  alias Wardmast.Agents.Codex.ConfigDir, as: CodexConfigDir
   alias Wardmast.Agents.Floors
   alias Wardmast.Agents.Gemini.Config, as: GeminiConfig
   alias Wardmast.Agents.GrokRouting
@@ -1090,8 +1091,8 @@ defmodule Wardmast.Worker.Dispatch do
   end
 
   defp codex_host_home(worktree_path) do
-    if Wardmast.Agents.Codex.ConfigDir.enabled?() and is_binary(worktree_path) do
-      Wardmast.Agents.Codex.ConfigDir.path(worktree_path: worktree_path)
+    if CodexConfigDir.enabled?() and is_binary(worktree_path) do
+      CodexConfigDir.path(worktree_path: worktree_path)
     else
       Wardmast.Usage.CodexSessionFile.home_dir()
     end

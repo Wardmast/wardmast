@@ -3571,7 +3571,7 @@ defmodule Wardmast.Worker do
         with :ok <- ensure_session_rollout(provider, port_args, sid, opts),
              {:ok, resumed_args} <- inject_resume_argv(port_args, sid, prompt, provider) do
           Logger.info("Worker: bd-1z7624 session-resume task=#{state.task_id} session=#{sid}")
-          state = %State{state | meta: Map.put(meta || %{}, :last_resume_session_id, sid)}
+          state = %State{state | meta: Map.put(meta, :last_resume_session_id, sid)}
           {resumed_args, port_args, state}
         else
           {:missing_rollout, reason} ->
@@ -6959,7 +6959,9 @@ defmodule Wardmast.Worker do
     state =
       state
       |> maybe_record_fresh_fallback(provider, session)
-      |> then(fn st -> %State{st | meta: Map.put(st.meta, :fresh_session_retries, 1)} end)
+      |> then(fn %State{} = st ->
+        %State{st | meta: Map.put(st.meta || %{}, :fresh_session_retries, 1)}
+      end)
 
     case respawn_with_nudge(state, prompt,
            attempts_key: :fresh_session_attempts,
@@ -7833,45 +7835,49 @@ defmodule Wardmast.Worker do
         reviewer: (meta || %{})[:role] == :reviewer
       )
 
-    with %{} = port_args <- meta_spawn(state) || :no_spawn_args do
-      case ensure_session_rollout(provider, port_args, session_id,
-             remote?: Wardmast.Worker.ClaudeSession.needs_placement?(port_args)
-           ) do
-        :ok ->
-          case inject_resume_argv(port_args, session_id, prompt, provider) do
-            {:ok, new_args} ->
-              {:ok, %{new_args: new_args, prompt: prompt, provider: provider, model: model}}
+    case meta_spawn(state) || :no_spawn_args do
+      %{} = port_args ->
+        build_resume_with_spawn(state, port_args, session_id, prompt, provider, model)
 
-            {:error, _} = err ->
-              err
-          end
+      :no_spawn_args ->
+        {:error, :no_spawn_args}
 
-        {:missing_rollout, reason} ->
-          Logger.warning(
-            "Worker: bd-16rqa5 codex rollout missing on auto-resume for task=#{state.task_id} " <>
-              "thread=#{session_id} — falling back to briefing resume"
-          )
+      other ->
+        {:error, {:unexpected, other}}
+    end
+  end
 
-          briefed = resume_briefing_prompt(state, prompt)
+  defp build_resume_with_spawn(state, port_args, session_id, prompt, provider, model) do
+    opts = [remote?: Wardmast.Worker.ClaudeSession.needs_placement?(port_args)]
 
-          case Wardmast.Agents.Codex.splice_prompt(port_args.argv, [briefed]) do
-            {:ok, fresh_argv} ->
-              {:ok,
-               %{
-                 new_args: %{port_args | argv: fresh_argv},
-                 prompt: briefed,
-                 provider: provider,
-                 model: model,
-                 resume_fallback: reason
-               }}
+    case ensure_session_rollout(provider, port_args, session_id, opts) do
+      :ok ->
+        with {:ok, new_args} <- inject_resume_argv(port_args, session_id, prompt, provider) do
+          {:ok, %{new_args: new_args, prompt: prompt, provider: provider, model: model}}
+        end
 
-            {:error, _} = err ->
-              err
-          end
-      end
-    else
-      :no_spawn_args -> {:error, :no_spawn_args}
-      other -> {:error, {:unexpected, other}}
+      {:missing_rollout, reason} ->
+        build_briefing_resume(state, port_args, session_id, prompt, provider, model, reason)
+    end
+  end
+
+  defp build_briefing_resume(state, port_args, session_id, prompt, provider, model, reason) do
+    Logger.warning(
+      "Worker: bd-16rqa5 codex rollout missing on auto-resume for task=#{state.task_id} " <>
+        "thread=#{session_id} — falling back to briefing resume"
+    )
+
+    briefed = resume_briefing_prompt(state, prompt)
+
+    with {:ok, fresh_argv} <- Wardmast.Agents.Codex.splice_prompt(port_args.argv, [briefed]) do
+      {:ok,
+       %{
+         new_args: %{port_args | argv: fresh_argv},
+         prompt: briefed,
+         provider: provider,
+         model: model,
+         resume_fallback: reason
+       }}
     end
   end
 
@@ -7947,7 +7953,7 @@ defmodule Wardmast.Worker do
           reason when is_binary(reason) ->
             new_state
             |> record_resume_fallback(reason)
-            |> then(fn st -> %State{st | meta: Map.delete(st.meta, :session_id)} end)
+            |> then(fn %State{} = st -> %State{st | meta: Map.delete(st.meta, :session_id)} end)
 
           _ ->
             new_state
