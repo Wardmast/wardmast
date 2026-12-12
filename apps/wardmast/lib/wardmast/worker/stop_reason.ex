@@ -480,9 +480,13 @@ defmodule Wardmast.Worker.StopReason do
     | receive[ _]timeout
   /ix
 
-  # `claude --resume <sid>` for a session whose JSONL is not in the run's config
-  # dir. Deterministic: a retry with the same `--resume` fails identically.
-  @session_not_found_signature ~r/no[ _]conversation[ _]found[ _]with[ _]session[ _]id/i
+  # `claude --resume <sid>` or `codex exec resume <thread>` for a session whose
+  # history / rollout is not in the run's config dir. Deterministic: a retry with
+  # the same resume fails identically.
+  @session_not_found_signature ~r/
+      no[ _]conversation[ _]found[ _]with[ _]session[ _]id
+    | no[ _]rollout[ _]found[ _]for[ _]thread[ _]id
+  /ix
 
   # bd-aje0xn: Codex's own report of a transient transport failure — a `turn.failed`
   # (rendered `⚠ codex turn failed: …`) or an `error` item / event (`⚠ codex: …`)
@@ -694,11 +698,18 @@ defmodule Wardmast.Worker.StopReason do
       # the gateway signature: the container's socat "Connection reset by peer"
       # on exit is collateral noise, not a transport failure.
       exit_status != 0 and Regex.match?(@session_not_found_signature, haystack) ->
+        summary =
+          if Regex.match?(~r/no[ _]rollout[ _]found[ _]for[ _]thread[ _]id/i, haystack) do
+            "the Codex CLI has no rollout for the thread it was told to resume " <>
+              "(no rollout found for thread id)"
+          else
+            "the agent CLI has no record of the session it was told to --resume " <>
+              "(No conversation found with session ID)"
+          end
+
         %__MODULE__{
           category: :session_not_found,
-          summary:
-            "the agent CLI has no record of the session it was told to --resume " <>
-              "(No conversation found with session ID)",
+          summary: summary,
           remediation:
             "The prior run's session history is not in this run's config dir. Resume in " <>
               "briefing mode (`arb worker resume <id> --mode briefing`) instead of --resume.",

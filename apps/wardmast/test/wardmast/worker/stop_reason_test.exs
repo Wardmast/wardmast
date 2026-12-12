@@ -16,6 +16,22 @@ defmodule Wardmast.Worker.StopReasonTest do
       assert reason.exit_status == 1
       assert reason.summary =~ "session"
     end
+
+    test "Codex \"no rollout found for thread id\" is :session_not_found, not :crashed" do
+      reason =
+        StopReason.classify(
+          1,
+          [
+            "Error: thread/resume: thread/resume failed: no rollout found for thread id 01a25ccc-ef24-7362-9497-9a9c8593dbed (code -32600)",
+            "arbiter entry: the command exited with status 1"
+          ],
+          "codex"
+        )
+
+      assert reason.category == :session_not_found
+      assert reason.exit_status == 1
+      assert reason.summary =~ "rollout"
+    end
   end
 
   describe "classify/2 — auth expiry (provider-agnostic)" do

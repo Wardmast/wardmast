@@ -79,6 +79,16 @@ defmodule Wardmast.NodeAgent.RunSpecTest do
       assert path == session()["path"]
     end
 
+    test "accepts a codex rollout path under sessions/YYYY/MM/DD/" do
+      rollout =
+        "sessions/2026/12/10/rollout-2026-12-10T04-38-00-0b5e7a4c-55d6-4c1f-9a51-6f3a1f2d9c01.jsonl"
+
+      assert {:ok, %RunSpec{mounts: mounts}} =
+               RunSpec.validate(with_session(session(%{"path" => rollout})))
+
+      assert %{session: %{path: ^rollout}} = Enum.find(mounts, &(&1.kind == "config_dir"))
+    end
+
     test "rides alongside the config files" do
       spec =
         spec(%{

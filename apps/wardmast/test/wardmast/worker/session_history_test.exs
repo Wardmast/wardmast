@@ -232,4 +232,166 @@ defmodule Wardmast.Worker.SessionHistoryTest do
       assert [] = SessionHistory.preserve(Path.join(base, "nothing"))
     end
   end
+
+  describe "codex rollouts (bd-16rqa5)" do
+    @tid "01a25ccc-ef24-7362-9497-9a9c8593dbed"
+
+    defp rollout_path(codex_home, date \\ "2026/12/10", ts \\ "2026-12-10T04-38-00") do
+      [y, m, d] = String.split(date, "/")
+      Path.join([codex_home, "sessions", y, m, d, "rollout-#{ts}-#{@tid}.jsonl"])
+    end
+
+    defp rollout_body(ts \\ "2026-12-10T04:38:00.000Z") do
+      ~s({"timestamp":"#{ts}","type":"session_meta","payload":{"id":"#{@tid}","timestamp":"#{ts}"}}\n)
+    end
+
+    test "resume_session_id/1 reads thread id from codex exec resume argv" do
+      argv = [
+        "sh",
+        "-c",
+        "exec \"$@\" < /dev/null",
+        "sh",
+        "/usr/bin/codex",
+        "exec",
+        "resume",
+        "--json",
+        "--skip-git-repo-check",
+        "--",
+        @tid,
+        "continue"
+      ]
+
+      assert SessionHistory.resume_session_id(argv) == @tid
+
+      fresh = [
+        "sh",
+        "-c",
+        "exec \"$@\" < /dev/null",
+        "sh",
+        "/usr/bin/codex",
+        "exec",
+        "--json",
+        "--",
+        "do work"
+      ]
+
+      assert SessionHistory.resume_session_id(fresh) == nil
+    end
+
+    test "seeds a codex rollout from the prior run's config_dir", %{base: base, new_config: new} do
+      prior = Path.join(base, "prior-codex")
+      path = rollout_path(prior)
+      File.mkdir_p!(Path.dirname(path))
+      body = rollout_body()
+      File.write!(path, body)
+      File.write!(Path.join(prior, "auth.json"), "secret")
+
+      {:ok, _run} =
+        Ash.create(Run, %{
+          task_id: "bd-codex-live",
+          task_title: "t",
+          repo: "r/r",
+          state: :finished,
+          outcome: :interrupted,
+          started_at: DateTime.utc_now(),
+          session_id: @tid,
+          config_dir: prior,
+          provider: "codex"
+        })
+
+      assert SessionHistory.available?(@tid)
+      assert :ok = SessionHistory.seed(new, @cwd, @tid, provider: "codex")
+
+      assert {:ok, seeded} = Wardmast.Usage.CodexSessionFile.locate(new, @tid)
+      assert File.read!(seeded) == body
+      refute File.exists?(Path.join(new, "auth.json"))
+    end
+
+    test "preserves codex rollouts from run_tmp/codex-home and seeds after tmp is gone", %{
+      base: base,
+      new_config: new
+    } do
+      tmp = Path.join(base, "run-tmp-codex")
+      path = rollout_path(Path.join(tmp, "codex-home"))
+      File.mkdir_p!(Path.dirname(path))
+      body = rollout_body()
+      File.write!(path, body)
+
+      assert [@tid] = SessionHistory.preserve(tmp)
+      File.rm_rf!(tmp)
+
+      assert SessionHistory.available?(@tid)
+      assert :ok = SessionHistory.seed(new, @cwd, @tid, provider: "codex")
+
+      assert {:ok, seeded} = Wardmast.Usage.CodexSessionFile.locate(new, @tid)
+      assert File.read!(seeded) == body
+    end
+
+    test "falls back to the run archive for a codex rollout when config_dir is gone", %{
+      base: base,
+      new_config: new
+    } do
+      {:ok, run} =
+        Ash.create(Run, %{
+          task_id: "bd-codex-arch",
+          task_title: "t",
+          repo: "r/r",
+          state: :finished,
+          outcome: :interrupted,
+          started_at: DateTime.utc_now(),
+          session_id: @tid,
+          config_dir: Path.join(base, "gone-codex"),
+          provider: "codex"
+        })
+
+      body = rollout_body()
+      File.mkdir_p!(Path.dirname(SessionArchive.path_for(run.id)))
+      File.write!(SessionArchive.path_for(run.id), :zlib.gzip(body))
+
+      assert SessionHistory.available?(@tid)
+      assert :ok = SessionHistory.seed(new, @cwd, @tid, provider: "codex")
+      assert {:ok, seeded} = Wardmast.Usage.CodexSessionFile.locate(new, @tid)
+      assert File.read!(seeded) == body
+    end
+
+    test "seed_redacted/5 places a codex rollout under sessions/YYYY/MM/DD/", %{
+      base: base,
+      new_config: new
+    } do
+      prior = Path.join(base, "prior-codex")
+      path = rollout_path(prior)
+      File.mkdir_p!(Path.dirname(path))
+
+      body =
+        rollout_body() <>
+          ~s({"timestamp":"2026-12-10T04:39:00Z","type":"event_msg","payload":{"token":"tok_SUPERSECRET"}}\n)
+
+      File.write!(path, body)
+
+      {:ok, _run} =
+        Ash.create(Run, %{
+          task_id: "bd-codex-red",
+          task_title: "t",
+          repo: "r/r",
+          state: :finished,
+          outcome: :interrupted,
+          started_at: DateTime.utc_now(),
+          session_id: @tid,
+          config_dir: prior,
+          provider: "codex"
+        })
+
+      assert {:ok, %{path: rel, bytes: bytes, sha256: sha}} =
+               SessionHistory.seed_redacted(new, @cwd, @tid, ["tok_SUPERSECRET"],
+                 provider: "codex"
+               )
+
+      assert rel =~ ~r/\Asessions\/\d{4}\/\d{2}\/\d{2}\/rollout-.*#{@tid}\.jsonl\z/
+      seeded = File.read!(Path.join(new, rel))
+      assert byte_size(seeded) == bytes
+      assert Base.encode16(:crypto.hash(:sha256, seeded), case: :lower) == sha
+      refute seeded =~ "tok_SUPERSECRET"
+      assert seeded =~ "[REDACTED]"
+    end
+  end
 end

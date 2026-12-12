@@ -69,6 +69,7 @@ defmodule Wardmast.Worker.Dispatch do
   alias Wardmast.Agents.CapabilityMatrix
   alias Wardmast.Agents.Claude.CredentialCheck
   alias Wardmast.Agents.CliDetection
+  alias Wardmast.Agents.Codex.ConfigDir, as: CodexConfigDir
   alias Wardmast.Agents.Floors
   alias Wardmast.Agents.Gemini.Config, as: GeminiConfig
   alias Wardmast.Agents.GrokRouting
@@ -1000,7 +1001,8 @@ defmodule Wardmast.Worker.Dispatch do
       # the old fallback dropped resume_session_id but never built the
       # briefing it claimed to fall back to).
       resume_opts =
-        if provider == session_provider and session_history_present?(provider, session_id) do
+        if provider == session_provider and
+             session_history_present?(provider, session_id, task, worktree_path, opts) do
           Logger.info(
             "Dispatch.resume_session: resuming #{task.id} in session mode (--resume #{session_id})"
           )
@@ -1010,12 +1012,22 @@ defmodule Wardmast.Worker.Dispatch do
           require Logger
 
           target_branch = resolve_target_branch(task, Keyword.put(opts, :repo, repo))
+          reason_note = no_resume_reason(provider, session_provider, session_id)
+
+          base_opts =
+            Keyword.put(
+              base_opts,
+              :resume_fallback,
+              truncate_resume_fallback(
+                resume_fallback_reason(provider, session_provider, session_id)
+              )
+            )
 
           case ResumeContext.build(task, worktree_path, target_branch) do
             {:ok, context} ->
               Logger.info(
                 "Dispatch.resume_session: dropping session_id for #{task.id} — " <>
-                  "#{no_resume_reason(provider, session_provider, session_id)}; " <>
+                  "#{reason_note}; " <>
                   "resuming #{task.id} in briefing mode (git-derived resume briefing)"
               )
 
@@ -1024,7 +1036,7 @@ defmodule Wardmast.Worker.Dispatch do
             {:error, reason} ->
               Logger.warning(
                 "Dispatch.resume_session: dropping session_id for #{task.id} — " <>
-                  "#{no_resume_reason(provider, session_provider, session_id)}; failed to build a git-derived resume briefing " <>
+                  "#{reason_note}; failed to build a git-derived resume briefing " <>
                   "(#{inspect(reason)}), proceeding with no briefing"
               )
 
@@ -1047,25 +1059,74 @@ defmodule Wardmast.Worker.Dispatch do
     end
   end
 
-  # bd-atsde3: `claude --resume <sid>` only works when the session's JSONL can
-  # be put in the new run's config dir (podman runs get a fresh one). A Claude
-  # session whose history is neither on disk nor archived would fail with "No
-  # conversation found" — resume it as a briefing instead. Other providers
-  # keep their own session stores and are not checked.
-  defp session_history_present?(:claude, session_id),
+  # bd-atsde3 / bd-16rqa5: `claude --resume <sid>` and `codex exec resume <sid>`
+  # only work when the session's JSONL / rollout exists in the new run's config
+  # dir or can be carried there from `SessionHistory` (podman/remote runs start
+  # with an empty one). When missing, fall back to a briefing resume and record
+  # why on the run.
+  defp session_history_present?(:claude, session_id, _task, _worktree_path, _opts),
     do: Wardmast.Worker.SessionHistory.available?(session_id)
 
-  defp session_history_present?(_provider, _session_id), do: true
+  defp session_history_present?(:codex, session_id, task, worktree_path, opts) do
+    Wardmast.Worker.SessionHistory.available?(session_id) or
+      (not containerized_codex_resume?(task, opts) and
+         Wardmast.Agents.Codex.rollout_exists?(codex_host_home(worktree_path), session_id))
+  end
 
-  defp no_resume_reason(provider, session_provider, session_id) do
-    if provider == session_provider do
-      "session #{session_id} has no history on disk or in the run archive " <>
-        "(--resume would fail with \"No conversation found\")"
+  defp session_history_present?(_provider, _session_id, _task, _worktree_path, _opts), do: true
+
+  defp containerized_codex_resume?(task, opts) do
+    workspace = load_workspace(task)
+
+    policy =
+      workspace
+      |> routing_security(opts)
+      |> SecurityPolicy.for_subject(:codex, nil)
+      |> concretize_auto(opts)
+
+    ContainerSpawn.podman?(policy) or
+      (Placement.remote_execution_available?() and Placement.mode(workspace) != :local_only)
+  rescue
+    _ -> false
+  end
+
+  defp codex_host_home(worktree_path) do
+    if CodexConfigDir.enabled?() and is_binary(worktree_path) do
+      CodexConfigDir.path(worktree_path: worktree_path)
     else
-      "session provider #{inspect(session_provider)} does not match resolved provider " <>
-        inspect(provider)
+      Wardmast.Usage.CodexSessionFile.home_dir()
     end
   end
+
+  defp no_resume_reason(provider, session_provider, session_id) do
+    cond do
+      provider != session_provider ->
+        "session provider #{inspect(session_provider)} does not match resolved provider " <>
+          inspect(provider)
+
+      provider == :codex ->
+        "codex thread #{session_id} has no rollout in CODEX_HOME or archive " <>
+          "(exec resume would fail with \"no rollout found for thread id\")"
+
+      true ->
+        "session #{session_id} has no history on disk or in the run archive " <>
+          "(--resume would fail with \"No conversation found\")"
+    end
+  end
+
+  defp resume_fallback_reason(:codex, :codex, session_id),
+    do: "no rollout found for codex thread #{session_id}; fell back to briefing resume"
+
+  defp resume_fallback_reason(provider, provider, session_id),
+    do: "session #{session_id} history missing for #{provider}; fell back to briefing resume"
+
+  defp resume_fallback_reason(provider, session_provider, _session_id),
+    do: "provider changed from #{session_provider} to #{provider}; fell back to briefing resume"
+
+  defp truncate_resume_fallback(reason) when byte_size(reason) > 255,
+    do: String.slice(reason, 0, 255)
+
+  defp truncate_resume_fallback(reason), do: reason
 
   # bd-92mx1m: may this resume re-enter the task at all, given the cap? Asked
   # after every check that could refuse the resume on its own merits (a missing
@@ -4172,6 +4233,7 @@ defmodule Wardmast.Worker.Dispatch do
         # worker's first spawn opens with `claude --print --resume <id>`. nil on
         # a fresh dispatch or the bd-auma3z fresh-agent resume.
         |> put_if_present(:resume_session_id, Keyword.get(opts, :resume_session_id))
+        |> put_if_present(:resume_fallback, Keyword.get(opts, :resume_fallback))
         |> put_if_present(:visual_actual_brief, Keyword.get(opts, :visual_actual_brief))
         # bd-8eheb6: how many times the Watchdog has auto-resumed this task out
         # of an `{:awaiting_review_timeout, _}`. Each auto-resume mints a fresh

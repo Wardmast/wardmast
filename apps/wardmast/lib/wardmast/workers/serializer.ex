@@ -222,6 +222,7 @@ defmodule Wardmast.Workers.Serializer do
     |> Map.take([
       :provider,
       :provider_fallback,
+      :resume_fallback,
       :provider_account_id,
       :model_family,
       :routing_decision,
@@ -241,6 +242,7 @@ defmodule Wardmast.Workers.Serializer do
       model: Stats.short_model_name(Map.get(meta, :model) || Map.get(routing, :model)),
       provider: Worker.provider(meta) || Map.get(routing, :provider),
       provider_fallback: Map.get(meta, :provider_fallback),
+      resume_fallback: Map.get(meta, :resume_fallback),
       provider_account_id: Map.get(meta, :provider_account_id),
       model_family: Map.get(meta, :model_family),
       routing_decision: Map.get(meta, :routing_decision),
@@ -289,6 +291,7 @@ defmodule Wardmast.Workers.Serializer do
       difficulty_at_dispatch: r.difficulty_at_dispatch,
       provider: r.provider,
       provider_fallback: r.provider_fallback,
+      resume_fallback: r.resume_fallback,
       # bd-40pzpj: what provider routing chose and why (nil when not routed).
       provider_account_id: r.provider_account_id,
       model_family: r.model_family,

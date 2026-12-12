@@ -543,6 +543,68 @@ defmodule Wardmast.Worker.ContainerSpawnCodexTest do
     end
   end
 
+  describe "wrap_port/1 with a codex exec resume argv (bd-16rqa5)" do
+    test "seeds the preserved rollout into the container's CODEX_HOME", ctx do
+      prev_logs = Application.get_env(:wardmast, :output_log_root)
+      Application.put_env(:wardmast, :output_log_root, Path.join(ctx.dir, "logs"))
+
+      on_exit(fn ->
+        if prev_logs,
+          do: Application.put_env(:wardmast, :output_log_root, prev_logs),
+          else: Application.delete_env(:wardmast, :output_log_root)
+      end)
+
+      tid = "01a25ccc-ef24-7362-9497-9a9c8593dbed"
+      prior_tmp = Path.join(ctx.dir, "prior-run-tmp")
+
+      prior_rollout =
+        Path.join([
+          prior_tmp,
+          "codex-home",
+          "sessions",
+          "2026",
+          "12",
+          "10",
+          "rollout-2026-12-10T04-38-00-#{tid}.jsonl"
+        ])
+
+      body =
+        ~s({"timestamp":"2026-12-10T04:38:00.000Z","type":"session_meta","payload":{"id":"#{tid}","timestamp":"2026-12-10T04:38:00.000Z"}}\n)
+
+      File.mkdir_p!(Path.dirname(prior_rollout))
+      File.write!(prior_rollout, body)
+      assert [^tid] = Wardmast.Worker.SessionHistory.preserve(prior_tmp)
+      File.rm_rf!(prior_tmp)
+
+      assert {:ok, request} = ContainerSpawn.prepare(ctx.opts)
+
+      port_args = %{
+        exec: "/bin/sh",
+        argv: [
+          "sh",
+          "-c",
+          "exec \"$@\" < /dev/null",
+          "sh",
+          "/opt/arbiter/cli/codex",
+          "exec",
+          "resume",
+          "--json",
+          "--skip-git-repo-check",
+          "--",
+          tid,
+          "continue"
+        ],
+        cd: ctx.clone,
+        env: ContainerSpawn.apply_env([], request),
+        sandbox: request
+      }
+
+      assert {:ok, _wrapped} = ContainerSpawn.wrap_port(port_args)
+      assert {:ok, seeded} = Wardmast.Usage.CodexSessionFile.locate(request.config_dir, tid)
+      assert File.read!(seeded) == body
+    end
+  end
+
   defp free_port do
     {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
     {:ok, port} = :inet.port(socket)

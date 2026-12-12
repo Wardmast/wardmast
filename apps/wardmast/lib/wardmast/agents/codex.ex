@@ -381,17 +381,10 @@ defmodule Wardmast.Agents.Codex do
         {head, new_tail} =
           case insert do
             ["--resume", session_id, prompt] ->
-              # Replace "exec" with "exec", "resume" in head
-              head =
-                Enum.flat_map(head, fn
-                  "exec" -> ["exec", "resume"]
-                  other -> [other]
-                end)
-
-              {head, [session_id, prompt]}
+              {put_resume_subcommand(head), [session_id, prompt]}
 
             [nudge] ->
-              {head, [nudge]}
+              {drop_resume_subcommand(head), [nudge]}
           end
 
         # If it was using stdin delivery (i.e., temporary file positional at index 4),
@@ -425,6 +418,42 @@ defmodule Wardmast.Agents.Codex do
       idx -> Enum.split(argv, idx + 1)
     end
   end
+
+  defp put_resume_subcommand(["exec", "resume" | _] = head), do: head
+  defp put_resume_subcommand(["exec" | rest]), do: ["exec", "resume" | rest]
+  defp put_resume_subcommand([h | t]), do: [h | put_resume_subcommand(t)]
+  defp put_resume_subcommand([]), do: []
+
+  defp drop_resume_subcommand(["exec", "resume" | rest]), do: ["exec" | rest]
+  defp drop_resume_subcommand([h | t]), do: [h | drop_resume_subcommand(t)]
+  defp drop_resume_subcommand([]), do: []
+
+  @doc """
+  Extract the thread id from a `codex exec resume ... -- <thread_id> <prompt>`
+  argv, or `nil` for any non-resume argv.
+  """
+  @spec resume_thread_id([String.t()] | nil) :: String.t() | nil
+  def resume_thread_id(argv) when is_list(argv) do
+    {_jail, inner} = split_jail(argv)
+
+    with ["exec", "resume" | rest] <- Enum.drop_while(inner, &(&1 != "exec")),
+         ["--", thread_id, _prompt | _] when is_binary(thread_id) and thread_id != "" <-
+           Enum.drop_while(rest, &(&1 != "--")) do
+      thread_id
+    else
+      _ -> nil
+    end
+  end
+
+  def resume_thread_id(_), do: nil
+
+  @doc """
+  True when the rollout file for `thread_id` exists under `codex_home`
+  (`Wardmast.Usage.CodexSessionFile.locate/2`).
+  """
+  @spec rollout_exists?(String.t() | nil, String.t() | nil) :: boolean()
+  def rollout_exists?(codex_home, thread_id),
+    do: match?({:ok, _}, Wardmast.Usage.CodexSessionFile.locate(codex_home, thread_id))
 
   # A review dispatch is the one carrying the `Write` deny (see
   # `Dispatch.review_security_policy/2`); `strict` is already `-s read-only`.

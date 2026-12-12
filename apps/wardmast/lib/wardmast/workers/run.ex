@@ -121,6 +121,7 @@ defmodule Wardmast.Workers.Run do
         :role,
         :provider,
         :provider_fallback,
+        :resume_fallback,
         :provider_account_id,
         :node_id,
         :model_family,
@@ -170,6 +171,7 @@ defmodule Wardmast.Workers.Run do
         :role,
         :provider,
         :provider_fallback,
+        :resume_fallback,
         :provider_account_id,
         :node_id,
         :model_family,
@@ -261,6 +263,14 @@ defmodule Wardmast.Workers.Run do
 
       description "Recorded fallback explanation when the original provider was unavailable; " <>
                     "nil when no fallback occurred."
+    end
+
+    attribute :resume_fallback, :string do
+      public? true
+      constraints max_length: 255, trim?: true
+
+      description "Recorded fallback explanation when a session resume degraded to a briefing / " <>
+                    "fresh session (e.g. missing Codex rollout); nil when no fallback occurred."
     end
 
     attribute :harness_version, :string do

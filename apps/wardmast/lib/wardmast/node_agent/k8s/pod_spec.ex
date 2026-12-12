@@ -427,6 +427,7 @@ defmodule Wardmast.NodeAgent.K8s.PodSpec do
     case {Map.get(mount, :tmpfs), Map.get(mount, :session)} do
       {flag, _session} when flag in [nil, false] -> {:ok, planned}
       {true, nil} -> {:ok, Map.put(planned, :tmpfs, true)}
+      {true, %{path: "sessions/" <> _}} -> {:ok, Map.put(planned, :tmpfs, true)}
       {true, _session} -> bad_spec({:bad_value, "mounts.config_dir.session"})
       {_other, _session} -> bad_spec({:bad_value, "mounts.config_dir.tmpfs"})
     end
