@@ -376,9 +376,25 @@ defmodule WardmastCli.Cmd.ReleaseDeployTest do
 
       assert code == 0
       assert_received {:cosign, ["verify-blob" | args]}
-      assert "--bundle" in args
-      assert "--certificate-oidc-issuer" in args
-      assert Enum.any?(args, &(&1 =~ "acme/arbiter/\\.github/workflows/release"))
+
+      assert [
+               "--bundle",
+               _bundle,
+               "--certificate-identity-regexp",
+               regexp,
+               "--certificate-oidc-issuer",
+               "https://token.actions.githubusercontent.com",
+               _blob
+             ] = args
+
+      assert regexp =~ "(?i:acme/arbiter)/\\.github/workflows/release"
+
+      assert regexp
+             |> Regex.compile!()
+             |> Regex.match?(
+               "https://github.com/Acme/Arbiter/.github/workflows/release.yml@refs/tags/#{@vsn}"
+             )
+
       assert File.exists?(Path.join([home, "releases", @vsn, "bin/wardmast"]))
     end
   end
