@@ -1113,6 +1113,28 @@ defmodule Wardmast.NodeAgent.K8s.PodSpecTest do
                PodSpec.build(bad, config())
     end
 
+    test "a tmpfs config dir accepts a codex rollout under sessions/", _ctx do
+      {:ok, spec} = Wardmast.NodeAgent.RunSpec.validate(codex_wire_spec())
+
+      ok = %{
+        spec
+        | mounts:
+            Enum.map(spec.mounts, fn
+              %{kind: "config_dir"} = m ->
+                Map.put(m, :session, %{
+                  path: "sessions/2026/12/10/rollout-2026-12-10T04-38-00-s.jsonl",
+                  bytes: 1,
+                  sha256: String.duplicate("a", 64)
+                })
+
+              m ->
+                m
+            end)
+      }
+
+      assert {:ok, _pod} = PodSpec.build(put_ref(ok), config())
+    end
+
     test "a spec env var cannot shadow the config home or the credential link" do
       for name <- ~w(ARB_CONFIG_HOME ARB_CREDENTIAL_LINK) do
         {:ok, spec} =

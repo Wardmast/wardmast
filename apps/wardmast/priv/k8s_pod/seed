@@ -172,7 +172,7 @@ if [ -n "$session" ]; then
   session_path=$(session_field path)
   session_sha=$(session_field sha256)
   case $session_path in
-    projects/*/*.jsonl) ;;
+    projects/*/*.jsonl|sessions/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/rollout-*.jsonl) ;;
     *) die "the manifest names a bad session path" ;;
   esac
   case $session_path in

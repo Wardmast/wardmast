@@ -74,6 +74,7 @@ defmodule Wardmast.Workers.Runs do
     :session_id,
     :resumed_from_run_id,
     :provider_fallback,
+    :resume_fallback,
     :provider_account_id,
     :node_id,
     :model_family,

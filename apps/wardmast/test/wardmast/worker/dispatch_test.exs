@@ -5155,6 +5155,103 @@ defmodule Wardmast.Worker.DispatchTest do
       end
     end
 
+    # bd-16rqa5: a Codex session resume whose rollout is missing in the run's
+    # CODEX_HOME (and not in SessionHistory) must fall back to a briefing resume
+    # automatically and record why on the run; one whose rollout exists resumes
+    # with `codex exec resume`.
+    for {label, with_rollout?} <- [{"missing", false}, {"present", true}] do
+      test "resume_session/2 with codex rollout #{label} (bd-16rqa5)", %{ws: ws, tmp: tmp} do
+        argv_file = Path.join(tmp, "codex-resume-session-argv.txt")
+        :ok = stub_sleeping_on_path(tmp, "codex", argv_file)
+        sid = "01a25ccc-ef24-7362-9497-#{:erlang.unique_integer([:positive])}"
+
+        {:ok, task} = Ash.create(Issue, %{title: "codex resume session", workspace_id: ws.id})
+
+        {:ok, first} =
+          Dispatch.dispatch(task.id,
+            force: true,
+            repo: "rs/repo",
+            start_driver: false,
+            start_claude: true,
+            agent_type: :codex,
+            preflight: false
+          )
+
+        _ = wait_for_argv!(argv_file)
+        :ok = Worker.fail(first.worker_pid, :token_exhausted)
+
+        config_dir = Path.join(tmp, "prior-codex-config")
+
+        if unquote(with_rollout?) do
+          rollout =
+            Path.join([
+              config_dir,
+              "sessions",
+              "2026",
+              "12",
+              "10",
+              "rollout-2026-12-10T04-38-00-#{sid}.jsonl"
+            ])
+
+          File.mkdir_p!(Path.dirname(rollout))
+
+          File.write!(
+            rollout,
+            ~s({"timestamp":"2026-12-10T04:38:00Z","type":"session_meta","payload":{"id":"#{sid}","timestamp":"2026-12-10T04:38:00Z"}}\n)
+          )
+        end
+
+        {:ok, _run} =
+          Ash.create(Run, %{
+            task_id: task.id,
+            task_title: task.title,
+            repo: "rs/repo",
+            workspace_id: ws.id,
+            state: :finished,
+            outcome: :failed,
+            started_at: DateTime.utc_now(),
+            session_id: sid,
+            config_dir: config_dir,
+            provider: "codex"
+          })
+
+        {:ok, _event} =
+          Ash.create(UsageEvent, %{
+            task_id: task.id,
+            workspace_id: ws.id,
+            repo: "rs/repo",
+            step: :work,
+            provider: "codex",
+            session_id: sid,
+            occurred_at: DateTime.utc_now()
+          })
+
+        File.rm!(argv_file)
+
+        assert {:ok, res} =
+                 Dispatch.resume_session(task.id, start_driver: false, preflight: false)
+
+        args = wait_for_argv!(argv_file)
+        %{run_id: run_id} = Worker.state(res.worker_pid)
+        {:ok, run} = Ash.get(Run, run_id)
+        {:ok, reloaded_task} = Ash.get(Issue, task.id)
+        assert is_nil(reloaded_task.attention_cause)
+
+        if unquote(with_rollout?) do
+          assert ["exec", "resume" | _] = Enum.drop_while(args, &(&1 != "exec"))
+          assert sid in args
+          assert is_nil(run.resume_fallback)
+        else
+          assert ["exec" | rest] = Enum.drop_while(args, &(&1 != "exec"))
+          refute List.first(rest) == "resume"
+          refute sid in args
+          assert Enum.join(args, "\n") =~ "You are RESUMING work on task"
+          assert is_binary(run.resume_fallback)
+          assert run.resume_fallback =~ "rollout"
+        end
+      end
+    end
+
     # The first launch pre-assigns the session (`--session-id <uuid>`, stored on
     # the run row); a later session resume needs no usage event or parsed
     # output — it finds that id on the run and builds `--resume <same uuid>`.

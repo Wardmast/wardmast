@@ -974,6 +974,7 @@ defmodule Wardmast.Worker.ContainerSpawn do
 
     with :ok <- File.mkdir_p(home),
          {:ok, %{auth: auth}} <- CodexConfigDir.seed_run_home(codex_home, seed_opts) do
+      seed_session(codex_home, opts, "codex")
       {:ok, home, codex_home, auth}
     else
       {:error, reason} -> {:error, {:run_dirs_failed, reason}}
@@ -1059,19 +1060,26 @@ defmodule Wardmast.Worker.ContainerSpawn do
 
   defp track_codex_auth(_opts, nil), do: :ok
 
-  # bd-atsde3: a `--resume <sid>` argv needs that session's JSONL in THIS run's
-  # config dir, which starts empty. Copy in that one session's history; when it
-  # is gone the CLI says so and the stop is classified `:session_not_found`.
-  defp seed_session(config_dir, opts),
-    do: seed_resume(config_dir, Keyword.get(opts, :argv), Keyword.get(opts, :worktree_path))
+  # bd-atsde3 / bd-16rqa5: a `--resume <sid>` (Claude) or `exec resume ... <sid>`
+  # (Codex) argv needs that session's JSONL / rollout in THIS run's config dir,
+  # which starts empty. Copy in that one session's history; when it is gone the
+  # CLI says so and the stop is classified `:session_not_found`.
+  defp seed_session(config_dir, opts, provider \\ "claude"),
+    do:
+      seed_resume(
+        config_dir,
+        Keyword.get(opts, :argv),
+        Keyword.get(opts, :worktree_path),
+        provider
+      )
 
-  # `Worker` splices `--resume <sid>` into the argv when the port opens, after
-  # `prepare/1` ran with the pristine argv (bd-9qazat), so `wrap_port/1` seeds
-  # again with the final one. Seeding is idempotent.
-  defp seed_resume(config_dir, argv, cwd) do
+  # `Worker` splices `--resume <sid>` / `exec resume` into the argv when the port
+  # opens, after `prepare/1` ran with the pristine argv (bd-9qazat), so
+  # `wrap_port/1` seeds again with the final one. Seeding is idempotent.
+  defp seed_resume(config_dir, argv, cwd, provider) do
     with sid when is_binary(sid) <- SessionHistory.resume_session_id(argv),
-         cwd when is_binary(cwd) <- cwd,
-         {:error, reason} <- SessionHistory.seed(config_dir, cwd, sid) do
+         true <- provider == "codex" or is_binary(cwd),
+         {:error, reason} <- SessionHistory.seed(config_dir, cwd || "", sid, provider: provider) do
       Logger.warning("ContainerSpawn: cannot carry session #{sid} over: #{inspect(reason)}")
     end
 
@@ -2013,14 +2021,17 @@ defmodule Wardmast.Worker.ContainerSpawn do
 
   defp withheld_value?(_value, _withheld), do: false
 
-  # bd-4ic681: the session a `--resume` argv continues, seeded for the node. Only a
-  # Claude run with a checkout context can fetch it; a session nobody holds is left
-  # to the CLI to report ("No conversation found"), as a local run's is.
-  defp remote_session(%{provider: "claude", checkout: %{}} = request, %{argv: argv} = port_args) do
+  # bd-4ic681 / bd-16rqa5: the session a `--resume` or `exec resume` argv continues,
+  # seeded for the node. Only a Claude/Codex run with a checkout context can fetch
+  # it; a session nobody holds is left to the CLI (or pre-flight check) to handle.
+  defp remote_session(%{provider: provider, checkout: %{}} = request, %{argv: argv} = port_args)
+       when provider in ["claude", "codex"] do
     with sid when is_binary(sid) <- SessionHistory.resume_session_id(argv),
          {:ok, secrets} <- transcript_secrets(request, port_args),
          {:ok, seeded} <-
-           SessionHistory.seed_redacted(request.config_dir, request.worktree, sid, secrets) do
+           SessionHistory.seed_redacted(request.config_dir, request.worktree, sid, secrets,
+             provider: provider
+           ) do
       seeded
     else
       nil ->
@@ -2212,8 +2223,8 @@ defmodule Wardmast.Worker.ContainerSpawn do
   def wrap_port(%{sandbox: %{} = request, argv: [_ | _] = argv} = port_args) do
     sync_codex_auth(request, :reopen)
 
-    if request.provider == "claude",
-      do: seed_resume(request.config_dir, argv, request.mounts[:worktree])
+    if request.provider in ["claude", "codex"],
+      do: seed_resume(request.config_dir, argv, request.mounts[:worktree], request.provider)
 
     wrap_argv(port_args)
   end

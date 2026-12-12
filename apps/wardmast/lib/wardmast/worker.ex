@@ -1736,7 +1736,8 @@ defmodule Wardmast.Worker do
   defp record_run_started(%State{} = state) do
     role_tag = role_tag_from_meta(state.meta)
     provider = provider(state.meta) || default_run_provider(state, role_tag)
-    provider_fallback = provider_fallback_from_meta(state.meta)
+    provider_fallback = fallback_from_meta(state.meta, :provider_fallback, "provider_fallback")
+    resume_fallback = fallback_from_meta(state.meta, :resume_fallback, "resume_fallback")
 
     attrs = %{
       task_id: state.task_id,
@@ -1763,7 +1764,8 @@ defmodule Wardmast.Worker do
       base_task_id: Wardmast.Worker.ReviewGate.base_task_id(state.task_id),
       role: role_tag_to_role(role_tag),
       provider: provider,
-      provider_fallback: provider_fallback
+      provider_fallback: provider_fallback,
+      resume_fallback: resume_fallback
     }
 
     # bd-40pzpj: what provider routing chose, and why — absent unless the
@@ -1844,14 +1846,14 @@ defmodule Wardmast.Worker do
 
   defp default_run_provider(_state, _role_tag), do: nil
 
-  defp provider_fallback_from_meta(meta) when is_map(meta) do
-    case Map.get(meta, :provider_fallback) || Map.get(meta, "provider_fallback") do
+  defp fallback_from_meta(meta, atom_key, str_key) when is_map(meta) do
+    case Map.get(meta, atom_key) || Map.get(meta, str_key) do
       fb when is_binary(fb) and fb != "" -> fb
       _ -> nil
     end
   end
 
-  defp provider_fallback_from_meta(_), do: nil
+  defp fallback_from_meta(_meta, _atom_key, _str_key), do: nil
 
   defp routing_from_meta(meta) when is_map(meta),
     do:
@@ -1932,7 +1934,8 @@ defmodule Wardmast.Worker do
     meta = state.meta || %{}
     model = Map.get(meta, :model)
     provider = provider(meta)
-    provider_fallback = provider_fallback_from_meta(meta)
+    provider_fallback = fallback_from_meta(meta, :provider_fallback, "provider_fallback")
+    resume_fallback = fallback_from_meta(meta, :resume_fallback, "resume_fallback")
 
     attrs = %{
       state: :finished,
@@ -1949,6 +1952,9 @@ defmodule Wardmast.Worker do
 
     attrs =
       if provider_fallback, do: Map.put(attrs, :provider_fallback, provider_fallback), else: attrs
+
+    attrs =
+      if resume_fallback, do: Map.put(attrs, :resume_fallback, resume_fallback), else: attrs
 
     # bd-9rdwe4: the structured terminal record (#1017 gap G5) — nil on a run
     # whose session never reached a terminal `result` event (crashed,
@@ -3023,7 +3029,7 @@ defmodule Wardmast.Worker do
   end
 
   def handle_call({:first_spawn_args, port_args}, _from, %State{} = state) do
-    {spawn_args, _pristine} = resume_spawn_args(state, port_args)
+    {spawn_args, _pristine, state} = prepare_resume_spawn_args(state, port_args, remote?: true)
     {:reply, spawn_args, state}
   end
 
@@ -3032,10 +3038,10 @@ defmodule Wardmast.Worker do
   # by the port itself so multiple concurrent sessions (future) wouldn't
   # collide.
   def handle_call({:__claude_session_open__, port_args, session_config}, from, %State{} = state) do
-    {spawn_args, _pristine} = resume_spawn_args(state, port_args)
+    needs_placement? = Wardmast.Worker.ClaudeSession.needs_placement?(port_args)
 
     cond do
-      not Wardmast.Worker.ClaudeSession.needs_placement?(spawn_args) ->
+      not needs_placement? ->
         {reply, new_state} = open_claude_session(state, port_args, session_config, nil)
         {:reply, reply, new_state}
 
@@ -3046,6 +3052,9 @@ defmodule Wardmast.Worker do
       # so it happens in a helper and the caller is answered when it is done; this process
       # stays answerable (snapshot, stop) meanwhile.
       true ->
+        {spawn_args, _pristine, state} =
+          prepare_resume_spawn_args(state, port_args, remote?: true)
+
         {:noreply,
          start_placement(state, spawn_args,
            live_only?: false,
@@ -3077,7 +3086,9 @@ defmodule Wardmast.Worker do
     # stash the PRISTINE argv as :claude_spawn — the bd-t9uq25 auto-resume
     # rebuilds each `--resume` from pristine args + the latest session id, so a
     # polluted spawn would stack duplicate flags. One-shot: consumed below.
-    {spawn_args, pristine_args} = resume_spawn_args(state, port_args)
+    {spawn_args, pristine_args, state} =
+      prepare_resume_spawn_args(state, port_args, remote?: Map.has_key?(port_args, :remote))
+
     spawn_args = placed || spawn_args
 
     # bd-11abk2: an oversized original prompt is delivered via a temp file
@@ -3507,6 +3518,10 @@ defmodule Wardmast.Worker do
     backfill_run_fields(run_id, %{provider_fallback: to_string(value)}, task_id)
   end
 
+  defp backfill_report(run_id, task_id, :resume_fallback, value) when not is_nil(value) do
+    backfill_run_fields(run_id, %{resume_fallback: to_string(value)}, task_id)
+  end
+
   defp backfill_report(run_id, task_id, :run_provenance, %{} = value) do
     backfill_run_fields(run_id, value, task_id)
   end
@@ -3547,29 +3562,101 @@ defmodule Wardmast.Worker do
   # is the untouched argv to stash as :claude_spawn so later auto-resumes rebuild
   # cleanly. With no resume marker — or a custom/fixture argv lacking a `--print`
   # slot — both are the original args (no injection).
-  defp resume_spawn_args(%State{meta: meta} = state, port_args) do
+  defp prepare_resume_spawn_args(%State{meta: meta} = state, port_args, opts) do
     case meta && Map.get(meta, :resume_session_id) do
       sid when is_binary(sid) and sid != "" ->
         {provider, _model} = respawn_routing(state)
+        prompt = visual_actual_prefix(meta) <> manual_resume_prompt(state.task_id)
 
-        case inject_resume_argv(
-               port_args,
-               sid,
-               visual_actual_prefix(meta) <> manual_resume_prompt(state.task_id),
-               provider
-             ) do
-          {:ok, resumed_args} ->
-            Logger.info("Worker: bd-1z7624 session-resume task=#{state.task_id} session=#{sid}")
+        with :ok <- ensure_session_rollout(provider, port_args, sid, opts),
+             {:ok, resumed_args} <- inject_resume_argv(port_args, sid, prompt, provider) do
+          Logger.info("Worker: bd-1z7624 session-resume task=#{state.task_id} session=#{sid}")
+          state = %State{state | meta: Map.put(meta || %{}, :last_resume_session_id, sid)}
+          {resumed_args, port_args, state}
+        else
+          {:missing_rollout, reason} ->
+            Logger.warning(
+              "Worker: bd-16rqa5 codex rollout missing for task=#{state.task_id} " <>
+                "thread=#{sid} — falling back to briefing resume"
+            )
 
-            {resumed_args, port_args}
+            fallback_state = record_resume_fallback(state, reason)
+            {briefed_codex_spawn(fallback_state, port_args, prompt), port_args, fallback_state}
 
           _ ->
-            {port_args, port_args}
+            {port_args, port_args, state}
         end
 
       _ ->
-        {port_args, port_args}
+        {port_args, port_args, state}
     end
+  end
+
+  defp ensure_session_rollout("codex", port_args, sid, opts) do
+    remote? = Keyword.get(opts, :remote?, false)
+
+    ok? =
+      cond do
+        remote? ->
+          Wardmast.Worker.SessionHistory.available?(sid)
+
+        match?(%{sandbox: %{config_dir: _}}, port_args) ->
+          Wardmast.Agents.Codex.rollout_exists?(port_args.sandbox.config_dir, sid) or
+            Wardmast.Worker.SessionHistory.available?(sid)
+
+        true ->
+          codex_home = effective_config_dir(port_args, "codex")
+
+          Wardmast.Agents.Codex.rollout_exists?(codex_home, sid) or
+            Wardmast.Worker.SessionHistory.seed(
+              codex_home,
+              Map.get(port_args, :cd),
+              sid,
+              provider: "codex"
+            ) == :ok
+      end
+
+    if ok?,
+      do: :ok,
+      else: {:missing_rollout, codex_missing_rollout_reason(sid)}
+  end
+
+  defp ensure_session_rollout(_provider, _port_args, _sid, _opts), do: :ok
+
+  defp codex_missing_rollout_reason(sid),
+    do: "no rollout found for codex thread #{sid}; fell back to briefing resume"
+
+  defp briefed_codex_spawn(state, %{argv: argv} = port_args, prompt) when is_list(argv) do
+    briefed = resume_briefing_prompt(state, prompt)
+
+    case Wardmast.Agents.Codex.splice_prompt(argv, [briefed]) do
+      {:ok, fresh_argv} -> %{port_args | argv: fresh_argv}
+      _ -> port_args
+    end
+  end
+
+  defp briefed_codex_spawn(_state, port_args, _prompt), do: port_args
+
+  defp resume_briefing_prompt(%State{task_id: task_id, meta: meta}, prompt) do
+    wt = meta && Map.get(meta, :worktree_path)
+    target = (meta && Map.get(meta, :target_branch)) || "main"
+
+    with true <- is_binary(wt) and File.dir?(wt),
+         %Wardmast.Tasks.Issue{} = task <- load_issue(task_id),
+         {:ok, context} <- Wardmast.Worker.ResumeContext.build(task, wt, target) do
+      fresh_session_briefing(context <> "\n\n" <> prompt)
+    else
+      _ -> fresh_session_briefing(prompt)
+    end
+  end
+
+  defp record_resume_fallback(%State{meta: meta} = state, reason) when is_binary(reason) do
+    bounded = String.slice(reason, 0, 255)
+
+    if state.run_id,
+      do: backfill_run_fields(state.run_id, %{resume_fallback: bounded}, state.task_id)
+
+    %State{state | meta: Map.put(meta || %{}, :resume_fallback, bounded)}
   end
 
   # GitHub #1598: the `.arbiter/visual-actual/` brief for a session-mode resume.
@@ -6776,6 +6863,26 @@ defmodule Wardmast.Worker do
   # lookup (the CLI itself just said the session is missing). Returns
   # `{argv, prompt, fresh_session_id | nil}`; anything that is not a Claude
   # `--print --resume <sid> <prompt>` argv is returned untouched.
+  defp session_checked_argv(%{argv: argv} = port_args, nudge, "codex" = provider, force?)
+       when is_list(argv) do
+    with Wardmast.Agents.Codex <- agent_adapter_for_provider(provider),
+         sid = Wardmast.Agents.Codex.resume_thread_id(argv),
+         true <-
+           force? or
+             (is_binary(sid) and ensure_session_rollout("codex", port_args, sid, []) != :ok),
+         briefed = fresh_session_briefing(nudge),
+         {:ok, fresh_argv} <- Wardmast.Agents.Codex.splice_prompt(argv, [briefed]) do
+      Logger.warning(
+        "Worker: codex rollout #{sid || "(unknown)"} is unavailable; " <>
+          "relaunching with a fresh session and a briefing instead of exec resume"
+      )
+
+      {%{port_args | argv: fresh_argv}, briefed, nil}
+    else
+      _ -> {port_args, nudge, nil}
+    end
+  end
+
   defp session_checked_argv(%{argv: argv} = port_args, nudge, provider, force?)
        when is_list(argv) do
     with Wardmast.Agents.Claude <- agent_adapter_for_provider(provider),
@@ -6839,10 +6946,20 @@ defmodule Wardmast.Worker do
          %State{meta: meta} = state,
          session
        ) do
-    prompt =
-      stashed_prompt(meta) || "Continue the task and print `arb done` when it is complete."
+    {provider, _model} = respawn_routing(state)
 
-    state = %State{state | meta: Map.put(meta, :fresh_session_retries, 1)}
+    prompt =
+      stashed_prompt(meta) ||
+        fresh_retry_prompt(
+          state,
+          provider,
+          "Continue the task and print `arb done` when it is complete."
+        )
+
+    state =
+      state
+      |> maybe_record_fresh_fallback(provider, session)
+      |> then(fn st -> %State{st | meta: Map.put(st.meta, :fresh_session_retries, 1)} end)
 
     case respawn_with_nudge(state, prompt,
            attempts_key: :fresh_session_attempts,
@@ -6855,6 +6972,37 @@ defmodule Wardmast.Worker do
       {:error, _} -> maybe_resume_continuation(state, session)
     end
   end
+
+  defp fresh_retry_prompt(state, "codex", fallback_prompt) do
+    wt = state.meta && Map.get(state.meta, :worktree_path)
+    target = (state.meta && Map.get(state.meta, :target_branch)) || "main"
+
+    with true <- is_binary(wt) and File.dir?(wt),
+         %Wardmast.Tasks.Issue{} = task <- load_issue(state.task_id),
+         {:ok, context} <- Wardmast.Worker.ResumeContext.build(task, wt, target) do
+      context <> "\n\n" <> fallback_prompt
+    else
+      _ -> fallback_prompt
+    end
+  end
+
+  defp fresh_retry_prompt(_state, _provider, fallback_prompt), do: fallback_prompt
+
+  defp maybe_record_fresh_fallback(%State{meta: meta} = state, "codex", session) do
+    sid =
+      (meta && (Map.get(meta, :session_id) || Map.get(meta, :last_resume_session_id))) ||
+        get_in(session || %{}, [:usage, :session_id])
+
+    reason =
+      if is_binary(sid) and sid != "",
+        do: codex_missing_rollout_reason(sid),
+        else: "no rollout found for codex thread; fell back to briefing resume"
+
+    state = record_resume_fallback(state, reason)
+    %State{state | meta: Map.delete(state.meta, :session_id)}
+  end
+
+  defp maybe_record_fresh_fallback(state, _provider, _session), do: state
 
   defp commit_nudge_cap(meta), do: (meta && Map.get(meta, :commit_nudge_cap)) || 1
 
@@ -7685,12 +7833,44 @@ defmodule Wardmast.Worker do
         reviewer: (meta || %{})[:role] == :reviewer
       )
 
-    with %{} = port_args <- meta_spawn(state) || :no_spawn_args,
-         {:ok, new_args} <- inject_resume_argv(port_args, session_id, prompt, provider) do
-      {:ok, %{new_args: new_args, prompt: prompt, provider: provider, model: model}}
+    with %{} = port_args <- meta_spawn(state) || :no_spawn_args do
+      case ensure_session_rollout(provider, port_args, session_id,
+             remote?: Wardmast.Worker.ClaudeSession.needs_placement?(port_args)
+           ) do
+        :ok ->
+          case inject_resume_argv(port_args, session_id, prompt, provider) do
+            {:ok, new_args} ->
+              {:ok, %{new_args: new_args, prompt: prompt, provider: provider, model: model}}
+
+            {:error, _} = err ->
+              err
+          end
+
+        {:missing_rollout, reason} ->
+          Logger.warning(
+            "Worker: bd-16rqa5 codex rollout missing on auto-resume for task=#{state.task_id} " <>
+              "thread=#{session_id} — falling back to briefing resume"
+          )
+
+          briefed = resume_briefing_prompt(state, prompt)
+
+          case Wardmast.Agents.Codex.splice_prompt(port_args.argv, [briefed]) do
+            {:ok, fresh_argv} ->
+              {:ok,
+               %{
+                 new_args: %{port_args | argv: fresh_argv},
+                 prompt: briefed,
+                 provider: provider,
+                 model: model,
+                 resume_fallback: reason
+               }}
+
+            {:error, _} = err ->
+              err
+          end
+      end
     else
       :no_spawn_args -> {:error, :no_spawn_args}
-      {:error, _} = err -> err
       other -> {:error, {:unexpected, other}}
     end
   end
@@ -7705,7 +7885,7 @@ defmodule Wardmast.Worker do
          build,
          placed
        ) do
-    with {:ok, %{new_args: new_args, prompt: prompt, provider: provider, model: model}} <-
+    with {:ok, %{new_args: new_args, prompt: prompt, provider: provider, model: model} = built} <-
            build,
          {:ok, port, scope} <- safe_open_port(placed || new_args, state.task_id) do
       next_attempts = ((meta && Map.get(meta, :resume_attempts)) || 0) + 1
@@ -7750,17 +7930,30 @@ defmodule Wardmast.Worker do
 
       sessions = Map.put(state.claude_sessions, port, session)
 
-      {:ok,
-       note_scope(
-         %State{
-           state
-           | claude_sessions: sessions,
-             meta: new_meta,
-             state: :working,
-             step_started_at: now
-         },
-         scope
-       )}
+      new_state =
+        note_scope(
+          %State{
+            state
+            | claude_sessions: sessions,
+              meta: new_meta,
+              state: :working,
+              step_started_at: now
+          },
+          scope
+        )
+
+      new_state =
+        case Map.get(built, :resume_fallback) do
+          reason when is_binary(reason) ->
+            new_state
+            |> record_resume_fallback(reason)
+            |> then(fn st -> %State{st | meta: Map.delete(st.meta, :session_id)} end)
+
+          _ ->
+            new_state
+        end
+
+      {:ok, new_state}
     else
       {:error, _} = err -> err
       other -> {:error, {:unexpected, other}}

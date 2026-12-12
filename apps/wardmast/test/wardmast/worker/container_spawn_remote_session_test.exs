@@ -204,4 +204,73 @@ defmodule Wardmast.Worker.ContainerSpawnRemoteSessionTest do
     assert path == config_mount(spec)["session"]["path"]
     assert ContainerSpawn.checkout_context(%{ctx.request | checkout: nil}, spec) == nil
   end
+
+  test "a codex exec resume argv seeds the redacted rollout under sessions/", ctx do
+    prior_config = Path.join(ctx.base, "prior-codex")
+
+    prior_rollout =
+      Path.join([
+        prior_config,
+        "sessions",
+        "2026",
+        "12",
+        "10",
+        "rollout-2026-12-10T04-38-00-#{@sid}.jsonl"
+      ])
+
+    File.mkdir_p!(Path.dirname(prior_rollout))
+
+    File.write!(
+      prior_rollout,
+      ~s({"timestamp":"2026-12-10T04:38:00.000Z","type":"session_meta","payload":{"id":"#{@sid}","timestamp":"2026-12-10T04:38:00.000Z"}}\n) <>
+        ~s({"timestamp":"2026-12-10T04:39:00.000Z","type":"event_msg","payload":{"secret":"#{@workspace_secret}"}}\n)
+    )
+
+    {:ok, _} =
+      Ash.create(Run, %{
+        task_id: ctx.task.id,
+        task_title: "t",
+        repo: "r/r",
+        state: :finished,
+        outcome: :interrupted,
+        started_at: DateTime.utc_now(),
+        session_id: @sid,
+        config_dir: prior_config,
+        provider: "codex"
+      })
+
+    codex_request = %{
+      ctx.request
+      | provider: "codex",
+        config_dir: Path.join(ctx.base, "run/codex-home")
+    }
+
+    File.mkdir_p!(codex_request.config_dir)
+
+    argv = [
+      "sh",
+      "-c",
+      "exec \"$@\" < /dev/null",
+      "sh",
+      "/opt/arbiter/cli/codex",
+      "exec",
+      "resume",
+      "--json",
+      "--",
+      @sid,
+      "continue"
+    ]
+
+    assert {:ok, spec} =
+             ContainerSpawn.remote_spec(codex_request, %{argv: argv, env: []}, "run-c1")
+
+    assert %{"path" => rel, "bytes" => bytes, "sha256" => sha} = config_mount(spec)["session"]
+    assert rel =~ ~r/\Asessions\/\d{4}\/\d{2}\/\d{2}\/rollout-.*#{@sid}\.jsonl\z/
+
+    seeded = File.read!(Path.join(codex_request.config_dir, rel))
+    assert byte_size(seeded) == bytes
+    assert Base.encode16(:crypto.hash(:sha256, seeded), case: :lower) == sha
+    refute seeded =~ @workspace_secret
+    assert seeded =~ "[REDACTED]"
+  end
 end

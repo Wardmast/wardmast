@@ -294,6 +294,26 @@ defmodule Wardmast.WorkerRunPersistenceTest do
     end
   end
 
+  test "resume_fallback is persisted from worker meta onto the Run row (bd-16rqa5)" do
+    task_id = "bd-runrf-#{System.unique_integer([:positive])}"
+    reason = "no rollout found for codex thread 01a25ccc; fell back to briefing resume"
+
+    {:ok, pid} =
+      Worker.start(
+        task_id: task_id,
+        repo: "arbiter",
+        workspace_id: "ws-runs",
+        meta: %{resume: true, resume_fallback: reason}
+      )
+
+    on_exit(fn -> Wardmast.Test.ProcessCleanup.stop(pid, :normal) end)
+    :ok = Worker.advance(pid, :implement)
+    :ok = Worker.complete(pid, :done)
+
+    [run] = runs_for(task_id)
+    assert run.resume_fallback == reason
+  end
+
   test "difficulty_at_dispatch is captured from meta at Run creation (bd-dzz6ly)" do
     task_id = "bd-rundiff-#{System.unique_integer([:positive])}"
 

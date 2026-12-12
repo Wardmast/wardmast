@@ -112,7 +112,7 @@ defmodule Wardmast.NodeAgent.RunSpec do
   @max_secret_bytes 65_536
   @max_prompt_bytes 4_194_304
   @max_session_bytes 536_870_912
-  @session_path_re ~r/\Aprojects\/[A-Za-z0-9-]{1,255}\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.jsonl\z/
+  @session_path_re ~r/\A(?:projects\/[A-Za-z0-9-]{1,255}\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}|sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-[A-Za-z0-9_-]{1,200})\.jsonl\z/
   # Container-side paths a spec may never mount over.
   @forbidden_dest ["/proc", "/sys", "/dev", "/run/arbiter", "/etc"]
 

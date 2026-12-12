@@ -1099,6 +1099,86 @@ defmodule Wardmast.Agents.CodexTest do
                "continue prompt"
              ]
     end
+
+    test "splice_prompt/2 with a plain prompt drops `resume` from an existing exec resume argv" do
+      argv = [
+        "sh",
+        "-c",
+        "exec \"$@\" < /dev/null",
+        "sh",
+        "/path/to/codex",
+        "exec",
+        "resume",
+        "--json",
+        "--",
+        "sess-123",
+        "continue prompt"
+      ]
+
+      assert {:ok, new_argv} = Codex.splice_prompt(argv, ["fresh prompt"])
+
+      assert new_argv == [
+               "sh",
+               "-c",
+               "exec \"$@\" < /dev/null",
+               "sh",
+               "/path/to/codex",
+               "exec",
+               "--json",
+               "--",
+               "fresh prompt"
+             ]
+    end
+
+    test "resume_thread_id/1 extracts thread id from exec resume argv and ignores plain exec" do
+      resumed = [
+        "sh",
+        "-c",
+        "exec \"$@\" < /dev/null",
+        "sh",
+        "/path/to/codex",
+        "exec",
+        "resume",
+        "--json",
+        "--",
+        "01a25ccc-ef24-7362-9497-9a9c8593dbed",
+        "continue"
+      ]
+
+      fresh = [
+        "sh",
+        "-c",
+        "exec \"$@\" < /dev/null",
+        "sh",
+        "/path/to/codex",
+        "exec",
+        "--json",
+        "--",
+        "do work"
+      ]
+
+      assert Codex.resume_thread_id(resumed) == "01a25ccc-ef24-7362-9497-9a9c8593dbed"
+      assert Codex.resume_thread_id(fresh) == nil
+      assert Codex.resume_thread_id(nil) == nil
+    end
+
+    test "rollout_exists?/2 checks CODEX_HOME for the thread rollout via CodexSessionFile" do
+      home =
+        Path.join(System.tmp_dir!(), "codex-rollout-exists-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(home)
+      on_exit(fn -> File.rm_rf!(home) end)
+
+      tid = "01a25ccc-ef24-7362-9497-9a9c8593dbed"
+      refute Codex.rollout_exists?(home, tid)
+
+      dir = Path.join([home, "sessions", "2026", "12", "10"])
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "rollout-2026-12-10T04-38-00-#{tid}.jsonl"), "{}\n")
+
+      assert Codex.rollout_exists?(home, tid)
+      refute Codex.rollout_exists?(home, "other-thread")
+    end
   end
 
   # Test config points the codex home at a nonexistent dir, so the backend is
