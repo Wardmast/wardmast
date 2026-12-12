@@ -44,6 +44,9 @@ defmodule Wardmast.Nodes.Bridge.StreamTlsTest do
     end
   end
 
+  # Wall-clock waits scale with the host (Wardmast.Test.Timing): macOS smoke (bd-bdlpk9).
+  defp scaled(ms), do: Wardmast.Test.Timing.scale(ms)
+
   defp flush_tap do
     receive do
       {:tap_from_server, _} -> flush_tap()
@@ -69,20 +72,20 @@ defmodule Wardmast.Nodes.Bridge.StreamTlsTest do
         {stream, client} = connect(ctx, tap: true)
         flush_tap()
         Stream.shutdown_write(stream)
-        assert_receive {:tap_from_server, n} when n > 0, 2_000
-        assert {:error, :closed} = :ssl.recv(client, 0, 2_000)
+        assert_receive {:tap_from_server, n} when n > 0, scaled(2_000)
+        assert {:error, :closed} = :ssl.recv(client, 0, scaled(2_000))
       end
 
       test "a large reply followed by the close is delivered in full to a slow reader", ctx do
         {stream, client} = connect(ctx)
         payload = :crypto.strong_rand_bytes(2_000_000)
         Stream.write(stream, payload)
-        assert_receive {:bridge_stream, :s, {:wrote, 2_000_000}}, 5_000
+        assert_receive {:bridge_stream, :s, {:wrote, 2_000_000}}, scaled(5_000)
         Stream.shutdown_write(stream)
 
         got = slow_read(client, [])
         assert got == payload
-        assert {:error, :closed} = :ssl.recv(client, 0, 2_000)
+        assert {:error, :closed} = :ssl.recv(client, 0, scaled(2_000))
       end
 
       test "an egress-first close does not fail the stream", ctx do
@@ -90,12 +93,12 @@ defmodule Wardmast.Nodes.Bridge.StreamTlsTest do
         ref = Process.monitor(stream)
         Stream.write(stream, "reply")
         Stream.shutdown_write(stream)
-        assert {:ok, "reply"} = :ssl.recv(client, 5, 2_000)
-        assert {:error, :closed} = :ssl.recv(client, 0, 2_000)
+        assert {:ok, "reply"} = :ssl.recv(client, 5, scaled(2_000))
+        assert {:error, :closed} = :ssl.recv(client, 0, scaled(2_000))
         :ssl.close(client)
 
-        assert_receive {:bridge_stream, :s, :eof}, 2_000
-        assert_receive {:DOWN, ^ref, :process, ^stream, :normal}, 2_000
+        assert_receive {:bridge_stream, :s, :eof}, scaled(2_000)
+        assert_receive {:DOWN, ^ref, :process, ^stream, :normal}, scaled(2_000)
         refute_received {:bridge_stream, :s, {:failed, _}}
       end
     end
@@ -128,28 +131,28 @@ defmodule Wardmast.Nodes.Bridge.StreamTlsTest do
 
     acceptor =
       Task.async(fn ->
-        {:ok, t} = :ssl.transport_accept(lsock, 5_000)
-        {:ok, s} = :ssl.handshake(t, 5_000)
+        {:ok, t} = :ssl.transport_accept(lsock, scaled(5_000))
+        {:ok, s} = :ssl.handshake(t, scaled(5_000))
         {:ok, pid} = Stream.start_link(owner: me, id: :s, socket: s, transport: :ssl)
         :ok = :ssl.controlling_process(s, pid)
         Stream.go(pid)
         pid
       end)
 
-    {:ok, client} = :ssl.connect(~c"localhost", port, client_opts, 5_000)
+    {:ok, client} = :ssl.connect(~c"localhost", port, client_opts, scaled(5_000))
     {Task.await(acceptor), client}
   end
 
   defp close_and_drain(stream, client, _) do
     Stream.shutdown_write(stream)
-    assert {:error, :closed} = :ssl.recv(client, 0, 2_000)
+    assert {:error, :closed} = :ssl.recv(client, 0, scaled(2_000))
     :ssl.close(client)
-    assert_receive {:bridge_stream, :s, :eof}, 2_000
+    assert_receive {:bridge_stream, :s, :eof}, scaled(2_000)
     refute_received {:bridge_stream, :s, {:failed, _}}
   end
 
   defp slow_read(client, acc) do
-    case :ssl.recv(client, 0, 2_000) do
+    case :ssl.recv(client, 0, scaled(2_000)) do
       {:ok, bytes} ->
         Process.sleep(1)
         slow_read(client, [acc, bytes])
