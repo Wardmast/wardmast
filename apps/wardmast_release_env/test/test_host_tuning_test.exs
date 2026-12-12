@@ -13,7 +13,28 @@ defmodule WardmastReleaseEnv.TestHostTuningTest do
 
   describe "ex_unit_opts" do
     test "darwin widens assert_receive_timeout", %{tuning: t} do
-      assert t.ex_unit_opts.(%{}, {:unix, :darwin}) == [assert_receive_timeout: 1_000]
+      assert t.ex_unit_opts.(%{}, {:unix, :darwin})[:assert_receive_timeout] == 1_000
+    end
+
+    # bd-bdlpk9: ExUnit's default max_cases is 2x schedulers, i.e. 6 concurrent async
+    # cases on a 3-core macOS runner. Hand-written wall-clock budgets (heartbeat
+    # intervals, 300 ms refute windows) then lose to a starved scheduler. One case per
+    # scheduler leaves headroom without serialising the suite.
+    test "darwin runs one async case per scheduler, not ExUnit's two", %{tuning: t} do
+      assert t.ex_unit_opts.(%{}, {:unix, :darwin})[:max_cases] == System.schedulers_online()
+    end
+
+    test "an explicit ARB_TEST_MAX_CASES or a worker session keeps test_max_cases.exs in charge",
+         %{tuning: t} do
+      refute Keyword.has_key?(
+               t.ex_unit_opts.(%{"ARB_TEST_MAX_CASES" => "5"}, {:unix, :darwin}),
+               :max_cases
+             )
+
+      refute Keyword.has_key?(
+               t.ex_unit_opts.(%{"ARB_WORKER_BEAD_ID" => "bd-x"}, {:unix, :darwin}),
+               :max_cases
+             )
     end
 
     test "linux leaves ExUnit's defaults alone", %{tuning: t} do
@@ -22,7 +43,7 @@ defmodule WardmastReleaseEnv.TestHostTuningTest do
 
     test "WARDMAST_TEST_EXCLUDE_LINUX=1 reproduces the macOS subset on any host", %{tuning: t} do
       assert t.ex_unit_opts.(%{"WARDMAST_TEST_EXCLUDE_LINUX" => "1"}, {:unix, :linux}) ==
-               [assert_receive_timeout: 1_000]
+               [assert_receive_timeout: 1_000, max_cases: System.schedulers_online()]
 
       assert t.ex_unit_opts.(%{"WARDMAST_TEST_EXCLUDE_LINUX" => "0"}, {:unix, :linux}) == []
     end

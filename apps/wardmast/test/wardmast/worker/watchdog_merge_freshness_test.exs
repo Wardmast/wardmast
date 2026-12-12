@@ -180,11 +180,11 @@ defmodule Wardmast.Worker.WatchdogMergeFreshnessTest do
 
     wpid = start_watchdog(task, "!mf3", ws)
 
-    wait_until(fn -> :sys.get_state(wpid).last_block_reason == :conflict end)
+    wait_until(fn -> watchdog_state(wpid).last_block_reason == :conflict end)
 
     assert StubMerger.merge_count("!mf3") == 0
     assert StubMerger.update_branch_count("!mf3") == 1
-    assert :sys.get_state(wpid).freshness_failed_head == "sha-reviewed"
+    assert watchdog_state(wpid).freshness_failed_head == "sha-reviewed"
   end
 
   test "a sync the forge never applies is capped and fails closed: parked, never merged" do
@@ -193,9 +193,13 @@ defmodule Wardmast.Worker.WatchdogMergeFreshnessTest do
 
     StubMerger.queue_get("!mf7", [open("sha-reviewed", %{pipeline: :success, ci_clean: true})])
 
-    wpid = start_watchdog(task, "!mf7", ws, max_polls: 500)
+    # `:infinity`, not a poll count: how many polls the three syncs take depends on
+    # how fast the merge train hands its place on, which tracks the runner's speed
+    # (bd-bdlpk9). A finite cap lets a slow runner's watchdog time out and exit
+    # `:normal` before it ever parks.
+    wpid = start_watchdog(task, "!mf7", ws, max_polls: :infinity)
 
-    wait_until(fn -> :sys.get_state(wpid).last_block_reason == :behind_base end, 10_000)
+    wait_until(fn -> watchdog_state(wpid).last_block_reason == :behind_base end, 10_000)
 
     assert StubMerger.merge_count("!mf7") == 0
     assert StubMerger.update_branch_count("!mf7") == 3
@@ -292,9 +296,9 @@ defmodule Wardmast.Worker.WatchdogMergeFreshnessTest do
 
     StubMerger.queue_get("!mf10", [open("sha-reviewed", %{pipeline: :success, ci_clean: true})])
 
-    wpid = start_watchdog(task, "!mf10", ws, max_polls: 500)
+    wpid = start_watchdog(task, "!mf10", ws, max_polls: :infinity)
 
-    wait_until(fn -> :sys.get_state(wpid).last_block_reason == :behind_base end, 10_000)
+    wait_until(fn -> watchdog_state(wpid).last_block_reason == :behind_base end, 10_000)
 
     assert StubMerger.update_branch_count("!mf10") == 1
   end
@@ -312,6 +316,15 @@ defmodule Wardmast.Worker.WatchdogMergeFreshnessTest do
     start_watchdog(task, "!mf11", ws, max_auto_resolve_attempts: 2)
 
     wait_until(fn -> StubMerger.update_branch_count("!mf11") >= 4 end, 5_000)
+  end
+
+  # `:sys.get_state/1` on a Watchdog that already stopped exits with a bare
+  # `normal`, which reads as a harness crash. Fail with what actually happened.
+  defp watchdog_state(wpid) do
+    :sys.get_state(wpid)
+  catch
+    :exit, reason ->
+      flunk("watchdog exited (#{inspect(reason)}) before the awaited state was observed")
   end
 
   defp wait_until(fun, timeout \\ 2_000) do

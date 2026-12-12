@@ -147,6 +147,11 @@ jobs:
         run: |
           uname -a
           sw_vers
+          # bd-bdlpk9: the CPU count the BEAM schedules on decides ExUnit's max_cases
+          # (scripts/test_host_tuning.exs sets it to schedulers_online on macOS), so a
+          # flaky shard can be read against it.
+          echo "hw.ncpu: $(sysctl -n hw.ncpu 2>/dev/null || echo -)"
+          elixir -e 'IO.puts("schedulers_online: #{System.schedulers_online()}")'
           for b in git tmux python3 node timeout setsid bwrap systemctl podman; do
             printf '%-10s %s\n' "$b" "$(command -v "$b" || echo '-')"
           done

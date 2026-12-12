@@ -30,6 +30,14 @@ defmodule Wardmast.NodeAgent.WsClientTest do
     %{port: FakeNode.port()}
   end
 
+  # The heartbeat interval is also the deadline for answering the previous one
+  # (an unanswered heartbeat closes the socket as `:heartbeat_timeout`), so a
+  # fixed 20 ms is a bet that the loopback round trip fits in it. It scales with
+  # the host like every other wall-clock budget here (bd-bdlpk9); the quiet
+  # window stays a fixed number of heartbeats long.
+  @quiet_heartbeats 15
+  defp heartbeat_ms, do: WardmastWeb.Test.Timing.scale(20)
+
   defp url(port, token \\ @token),
     do: "ws://127.0.0.1:#{port}/node/socket/websocket?vsn=2.0.0&token=#{token}&proto=1"
 
@@ -105,13 +113,15 @@ defmodule Wardmast.NodeAgent.WsClientTest do
   end
 
   test "phoenix-level heartbeats keep an otherwise idle socket open", %{port: port} do
-    {:ok, client} = WsClient.start(url: url(port), owner: self(), phoenix_heartbeat_ms: 20)
+    {:ok, client} =
+      WsClient.start(url: url(port), owner: self(), phoenix_heartbeat_ms: heartbeat_ms())
+
     join = WsClient.join(client, "node:fake", %{})
     assert_receive {:ws, ^client, :reply, ^join, "ok", _}, WardmastWeb.Test.Timing.scale(5_000)
 
     # many heartbeat intervals pass; the client does not report them to the owner
     # and does not time out because every one is answered
-    refute_receive {:ws, ^client, :closed, _}, 300
+    refute_receive {:ws, ^client, :closed, _}, heartbeat_ms() * @quiet_heartbeats
     refute_receive {:ws, ^client, :reply, _, _, _}, 10
   end
 
@@ -124,7 +134,7 @@ defmodule Wardmast.NodeAgent.WsClientTest do
           url: url(port),
           owner: self(),
           proxy: {:http, "127.0.0.1", proxy_port, []},
-          phoenix_heartbeat_ms: 20
+          phoenix_heartbeat_ms: heartbeat_ms()
         )
 
       assert_receive {:proxy_request, "GET http://127.0.0.1:" <> _},
@@ -134,7 +144,7 @@ defmodule Wardmast.NodeAgent.WsClientTest do
       join = WsClient.join(client, "node:fake", %{})
       assert_receive {:ws, ^client, :reply, ^join, "ok", _}, WardmastWeb.Test.Timing.scale(5_000)
 
-      refute_receive {:ws, ^client, :closed, _}, 300
+      refute_receive {:ws, ^client, :closed, _}, heartbeat_ms() * @quiet_heartbeats
     end
 
     test "a proxy URL string is accepted", %{port: port} do
