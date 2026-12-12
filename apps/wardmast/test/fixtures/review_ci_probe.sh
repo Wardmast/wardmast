@@ -17,10 +17,16 @@ mode="${1:-APPROVE}"
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
 n=0
 [ -f "$common/review_ci_passes" ] && n="$(cat "$common/review_ci_passes")"
+# Publish the reviewed head BEFORE the pass count, each via tmp + mv: tests poll
+# `review_ci_passes` and then read `review_ci_reviewed_head`, so the head must
+# already be complete when the count becomes visible (a plain `>` redirect
+# truncates the file first, and a reader in that window sees "").
+head_tmp="$common/review_ci_reviewed_head.tmp.$$"
+git rev-parse HEAD > "$head_tmp"
+mv -f "$head_tmp" "$common/review_ci_reviewed_head"
 passes_tmp="$common/review_ci_passes.tmp.$$"
 echo $((n + 1)) > "$passes_tmp"
 mv -f "$passes_tmp" "$common/review_ci_passes"
-git rev-parse HEAD > "$common/review_ci_reviewed_head"
 
 echo "reviewing the diff (pass $((n + 1)))"
 case "$mode" in
