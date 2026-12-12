@@ -42,6 +42,12 @@ defmodule Wardmast.Board.AutopilotTest do
       # The registry gate reads VM-global state (`Drain`, `ResumeGate`) that
       # concurrent async tests mutate; this suite is about the pass itself.
       registry_settled?: fn -> true end,
+      # Every pass reads this (`dispatch_holds/1`, `promote_or_hold/3`). The default is
+      # `Settings.publish_timeout_ms/0`, a DB read from the autopilot process, which this
+      # sandbox-less suite has no connection for: each read raised an ownership error that
+      # was rescued, on the pass's critical path, twice per pass. It cost ~15 ms cold and
+      # more under a loaded runner, eating into the reactive-trigger tests' 500 ms budget.
+      publish_timeout_ms: fn -> Wardmast.Settings.default_publish_timeout_ms() end,
       record_shadow: fn _attrs -> :ok end,
       snapshot: fn opts -> board("bd-1", opts[:paused]) end
     ]
@@ -866,7 +872,7 @@ defmodule Wardmast.Board.AutopilotTest do
 
       send(pid, {:task_lifecycle, :closed, %{id: "bd-2"}})
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     test "a card promoted to Ready (:queued) runs a pass" do
@@ -874,7 +880,7 @@ defmodule Wardmast.Board.AutopilotTest do
 
       send(pid, {:task_lifecycle, :updated, %{id: "bd-2"}})
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     test "a worker finishing runs a pass" do
@@ -882,7 +888,7 @@ defmodule Wardmast.Board.AutopilotTest do
 
       send(pid, {:event, %{topic: "worker_done", task_id: "bd-9"}})
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     test "a worker failing runs a pass" do
@@ -890,7 +896,7 @@ defmodule Wardmast.Board.AutopilotTest do
 
       send(pid, {:event, %{topic: "worker_failed", task_id: "bd-9"}})
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     # bd-dtdeff: an account slot frees without a worker finishing or failing —
@@ -902,7 +908,7 @@ defmodule Wardmast.Board.AutopilotTest do
 
       send(pid, {:event, %{topic: "worker_phase", phase: "in_review", task_id: "bd-9"}})
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     test "a worker releasing its account slot runs a pass" do
@@ -910,7 +916,7 @@ defmodule Wardmast.Board.AutopilotTest do
 
       send(pid, {:event, %{topic: "worker_slot_released", task_id: "bd-9"}})
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     test "a ticket leaving In progress for Merging runs a pass" do
@@ -918,7 +924,7 @@ defmodule Wardmast.Board.AutopilotTest do
 
       send(pid, {:event, %{topic: "task_state", state: "merging", task_id: "bd-9"}})
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     test "a pass that promotes nothing reports why each Ready card is held" do
@@ -980,7 +986,7 @@ defmodule Wardmast.Board.AutopilotTest do
 
       Phoenix.PubSub.broadcast(Wardmast.PubSub, topic, {:task_lifecycle, :closed, %{id: "bd-2"}})
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     test "a dependency edge add/remove runs a pass when delivered over real PubSub" do
@@ -992,7 +998,7 @@ defmodule Wardmast.Board.AutopilotTest do
 
       Phoenix.PubSub.broadcast(Wardmast.PubSub, topic, {:task_lifecycle, :updated, %{id: "bd-2"}})
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     test "a worker finishing runs a pass when delivered over real PubSub" do
@@ -1005,7 +1011,7 @@ defmodule Wardmast.Board.AutopilotTest do
         {:event, %{topic: "worker_done", task_id: "bd-9"}}
       )
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     test "a burst of triggers in quick succession yields exactly one pass" do
@@ -1035,7 +1041,7 @@ defmodule Wardmast.Board.AutopilotTest do
 
       for _ <- 1..5, do: send(pid, {:task_lifecycle, :updated, %{id: "bd-2"}})
 
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
       # Give any (incorrect) extra passes time to land before checking the
       # count — the debounce window is 20ms, so 200ms is generous.
       Process.sleep(200)
@@ -1086,10 +1092,10 @@ defmodule Wardmast.Board.AutopilotTest do
       send(task, :release)
 
       # The first (failed) attempt completes...
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
       # ...and the queued re-plan from the trigger above runs once it does,
       # with no further external trigger or explicit tick.
-      assert_receive {:dispatched, "bd-1"}, 500
+      assert_receive {:dispatched, "bd-1"}, 2_000
     end
 
     test "a successful dispatch runs an immediate follow-up pass while cards remain" do

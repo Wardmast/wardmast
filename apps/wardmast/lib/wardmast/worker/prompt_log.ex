@@ -51,8 +51,19 @@ defmodule Wardmast.Worker.PromptLog do
   def write(run_id, content) when is_binary(run_id) and run_id != "" and is_binary(content) do
     path = path_for(run_id)
 
-    with :ok <- File.mkdir_p(Path.dirname(path)) do
-      File.write(path, content)
+    # Atomic: write a sibling temp file, then rename over the target. A plain
+    # `File.write/2` truncates first, so a concurrent `read/1` (the prompt
+    # viewer, a test) could observe "" or a prefix of the prompt.
+    tmp = "#{path}.tmp-#{System.unique_integer([:positive])}"
+
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(tmp, content),
+         :ok <- File.rename(tmp, path) do
+      :ok
+    else
+      {:error, _} = err ->
+        _ = File.rm(tmp)
+        err
     end
   end
 

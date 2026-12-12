@@ -1017,12 +1017,22 @@ defmodule Wardmast.Nodes.SessionTest do
 
     test "the hold timer is cancelled by the adoption: the adopted run is never quiesced",
          %{node: node, clock: c} do
-      {pid, id} = held!(node, c, %{}, hold_ms: 80)
+      # The hold is long so the test never races it (an 80 ms hold could expire on a
+      # loaded runner before the adoption below, quiescing the run so no `adopt` was
+      # ever pushed). Cancellation is asserted on the timer itself, not by waiting
+      # past a short hold to see nothing happen.
+      {pid, id} = held!(node, c, %{}, hold_ms: 60_000)
+      hold_timer = Map.fetch!(:sys.get_state(pid).held, id)
+      assert is_integer(Process.read_timer(hold_timer))
+
       task = adopt_async(pid, id)
       assert_receive {:node_session, {:push, "adopt", _}}
       Session.node_event(pid, "run.ready", %{"run" => id, "adopted" => true, "acked" => 42})
       assert {:ok, _handle, 42} = Task.await(task)
-      refute_receive {:node_session, {:push, "quiesce", _}}, 250
+
+      assert Process.read_timer(hold_timer) == false
+      refute Map.has_key?(:sys.get_state(pid).held, id)
+      refute_received {:node_session, {:push, "quiesce", _}}
     end
 
     test "adopt.refused gives the run back to the hold, without a cancel, and it is still collected once",

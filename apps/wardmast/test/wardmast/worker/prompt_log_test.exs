@@ -72,4 +72,34 @@ defmodule Wardmast.Worker.PromptLogTest do
     assert content =~ "nudge: please commit"
     assert content =~ ~r/original prompt.*nudge: please commit/s
   end
+
+  test "a reader racing an overwrite never sees an empty or partial prompt", %{run_id: run_id} do
+    # `File.write/2` truncates before it writes, so a concurrent reader (a test
+    # asserting on the prompt, `arb worker prompt`) could observe "" or a prefix.
+    # The write must be atomic: every read is either the old or the new prompt.
+    old = String.duplicate("old prompt line\n", 20_000)
+    new = String.duplicate("new prompt line\n", 20_000)
+    :ok = PromptLog.write(run_id, old)
+
+    writer =
+      Task.async(fn ->
+        for i <- 1..200 do
+          :ok = PromptLog.write(run_id, if(rem(i, 2) == 0, do: old, else: new))
+        end
+      end)
+
+    # Sample reads while the writer is overwriting.
+    bad =
+      Enum.reduce_while(1..2_000, [], fn _, acc ->
+        case PromptLog.read(run_id) do
+          {:ok, c} when c == old or c == new -> {:cont, acc}
+          other -> {:halt, [other | acc]}
+        end
+      end)
+
+    Task.await(writer, 30_000)
+
+    assert bad == [],
+           "a read observed a torn prompt: #{inspect(bad, limit: 3, printable_limit: 40)}"
+  end
 end
