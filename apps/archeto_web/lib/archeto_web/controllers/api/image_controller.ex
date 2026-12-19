@@ -22,6 +22,7 @@ defmodule ArchetoWeb.Api.ImageController do
   alias Archeto.Worker.Image
   alias Archeto.Worker.Image.Builder
   alias Archeto.Worker.Image.Pins
+  alias Archeto.Worker.Image.PodImages
   alias Archeto.Worker.Image.Refresher
   alias Archeto.Worker.Image.RepoSource
   alias ArchetoWeb.Api.WorkspaceParam
@@ -124,6 +125,9 @@ defmodule ArchetoWeb.Api.ImageController do
 
   defp describe({:no_default_branch, branch}),
     do: "default branch #{inspect(branch)} not found in the repo's checkout"
+
+  # bd-iy285l: a server in a pod builds nothing locally (no podman); say so in words.
+  defp describe({:pod_mode_no_builder, _} = reason), do: PodImages.describe_error(reason)
 
   defp describe(other), do: inspect(other)
 

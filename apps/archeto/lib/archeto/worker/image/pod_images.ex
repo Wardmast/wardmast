@@ -27,15 +27,17 @@ defmodule Archeto.Worker.Image.PodImages do
   digest; the node needs the release namespace among its registry prefixes
   (`registries`, KH13), which `docs/kubernetes-pod-mode-images.md` shows.
 
-  ## What pod mode does not do
+  ## The run image, and what pod mode does not do
 
-  A run image adds the CLI layers (`claude`, `arb`, …), and for a repo the toolchain and
-  deps seed layers, to this base. That is a `podman build`, so in pod mode
-  `Publisher.ensure_ready/2` answers `{:error, {:pod_mode_no_builder, detail}}` (see
-  `no_builder/1`) instead of running one and failing with an exit code. A repo's own
-  image (`image.source: containerfile`, a repo `.arbiter/Containerfile`, or `prebuilt`,
-  whose CLI overlay is also a build) is refused the same way, with `detail.repo_custom?`
-  set and the reason in `describe_error/1`.
+  On a primary a run image adds the CLI layers (`claude`, `arb`, …), and for a repo the
+  toolchain and deps seed layers, to this base with `podman build`. In pod mode
+  `Publisher.ensure_ready/2` instead **composes** it without a builder
+  (`Archeto.Worker.Image.Composer`, bd-iy285l): this base by digest plus one layer with
+  the pinned CLIs, pushed to the private `nodes.registry`. Without a registry to push
+  it to, that is `{:error, {:pod_mode_no_builder, %{needs: :registry}}}` (see
+  `no_builder/1`). A repo's own image (`image.source: containerfile`, a repo
+  `.arbiter/Containerfile`, or `prebuilt`, whose CLI overlay is a build) is refused,
+  with `detail.repo_custom?` set and the reason in `describe_error/1`.
 
   ## Options
 
@@ -125,8 +127,10 @@ defmodule Archeto.Worker.Image.PodImages do
 
   @doc """
   The answer for work that needs a builder, in pod mode: `{:error, {:pod_mode_no_builder,
-  detail}}`. `detail` is `%{needs: :worker_image | :controller_image | :base_pin, repo_custom?: boolean,
-  worker_base: ref | nil}`.
+  detail}}`. `detail` is `%{needs: :worker_image | :controller_image | :base_pin |
+  :registry | :local_build, repo_custom?: boolean, worker_base: ref | nil}`: `:registry`
+  when the composed run image has no `nodes.registry` to go to (bd-iy285l),
+  `:local_build` for a podman build on the server itself (`arb image build`).
   """
   @spec no_builder(keyword()) :: {:error, {:pod_mode_no_builder, map()}}
   def no_builder(detail \\ []) do
@@ -170,6 +174,19 @@ defmodule Archeto.Worker.Image.PodImages do
         "the server image), so a repo's own image (Containerfile or prebuilt) cannot be " <>
         "built or overlaid with the provider CLIs here: use worker.repos.<repo>.image.source " <>
         "generated on a primary with a builder, or set `worker.placement: local_only`"
+
+  def describe_error({:pod_mode_no_builder, %{needs: :registry}}),
+    do:
+      "nodes.registry is not set: a server in a pod has no image builder, so it composes " <>
+        "each run image from the release worker base plus the provider CLIs and pushes it " <>
+        "to nodes.registry (a private registry the cluster can pull from), and there is " <>
+        "none to push to (`arb settings set nodes.registry <host/path>`)"
+
+  def describe_error({:pod_mode_no_builder, %{needs: :local_build}}),
+    do:
+      "this server runs in a pod and has no podman, so it builds no image locally; a " <>
+        "cluster run's image is composed from the release worker base and pushed to " <>
+        "nodes.registry when the run is placed"
 
   def describe_error({:pod_mode_no_builder, %{needs: needs}}),
     do:

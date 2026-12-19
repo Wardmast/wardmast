@@ -21,6 +21,10 @@ defmodule Archeto.Doctor.PodMode do
       put/head/delete probe is the separate `object_store` row of the main doctor.
     * `leader_lease` — this pod holds the K8S-13 lease (`Archeto.Leader`). Where no lease is
       in use (SQLite: the ReadWriteOnce volume is the fence) it says so and is ok.
+    * `images` — where a node's images come from (bd-yprynn, bd-iy285l): the release's
+      controller (also the canary) and worker base by digest, and the run image the server
+      composes from that base and pushes to `nodes.registry`. Without `nodes.registry` a
+      cluster run holds (`{:pod_mode_no_builder, %{needs: :registry}}`) and the row fails.
 
   A row is `%{id, status: "ok" | "warn" | "fail", detail, hint}`.
   """
@@ -291,9 +295,11 @@ defmodule Archeto.Doctor.PodMode do
 
   # Pod mode cannot build (no podman, skopeo or buildah in the server image), so a node is
   # handed the release's own controller (also the canary) and worker base images by
-  # digest (`Archeto.Worker.Image.PodImages`). This reports what the boot task resolved
-  # and, when something is missing, why: the publisher's snapshot, never a registry call
-  # from the doctor.
+  # digest (`Archeto.Worker.Image.PodImages`), and a run image the server composed from
+  # that base plus the provider CLIs and pushed to nodes.registry (bd-iy285l,
+  # `Archeto.Worker.Image.Composer`). This reports what the publisher resolved, composed
+  # and, when something is missing, why: its snapshot, never a registry call from the
+  # doctor.
   defp images(opts) do
     facts = Keyword.get(opts, :images, &image_facts/0).()
     published = Map.new(facts.published, &{&1.kind, &1.ref})
@@ -301,8 +307,11 @@ defmodule Archeto.Doctor.PodMode do
 
     parts = [
       "controller (and canary): " <> image_line(published[:controller], errors[:controller]),
-      "worker base: " <> image_line(published[:worker_base], errors[:worker_base])
+      "worker base: " <> image_line(published[:worker_base], errors[:worker_base]),
+      "run image: " <> run_line(facts.registry, published[:worker], errors[:worker])
     ]
+
+    release? = Map.has_key?(published, :controller) and Map.has_key?(published, :worker_base)
 
     cond do
       facts.registry in [nil, ""] ->
@@ -310,18 +319,30 @@ defmodule Archeto.Doctor.PodMode do
           "images",
           "fail",
           "nodes.registry is not set: " <> Enum.join(parts, "; "),
-          "Set nodes.registry (`arb settings set nodes.registry <host/path>`): a node pulls " <>
-            "under that prefix, and the release images need their own prefix in the node's " <>
+          "Set nodes.registry (`arb settings set nodes.registry <host/path>`, a private " <>
+            "registry): a node pulls under that prefix, the server pushes the run images it " <>
+            "composes there, and the release images need their own prefix in the node's " <>
             "`registries` (docs/kubernetes-pod-mode-images.md)."
         )
 
-      Map.has_key?(published, :controller) and Map.has_key?(published, :worker_base) ->
+      release? and is_nil(errors[:worker]) ->
         row(
           "images",
           "ok",
           Enum.join(parts, "; ") <>
-            ". Run images (with the provider CLI layers) and a repo's own Containerfile or " <>
-            "prebuilt image are not built in pod mode."
+            ". A repo's own Containerfile or prebuilt image is not built in pod mode."
+        )
+
+      release? ->
+        row(
+          "images",
+          "fail",
+          Enum.join(parts, "; "),
+          "The run image is the release worker base plus one layer with the provider CLIs, " <>
+            "composed by the server and pushed to nodes.registry. A failure is the base (read " <>
+            "from the release registry by digest), the CLI cache (pinned and hash-checked) or " <>
+            "nodes.registry (its login, its reachability from the pod, or an anonymous read " <>
+            "it allows without `nodes.registry_public_ok`); see docs/kubernetes-pod-mode-images.md."
         )
 
       true ->
@@ -346,6 +367,21 @@ defmodule Archeto.Doctor.PodMode do
   defp image_line(nil, nil), do: "missing"
   defp image_line(nil, error), do: "missing (#{error})"
   defp image_line(ref, _error), do: ref
+
+  defp run_line(registry, _ref, _error) when registry in [nil, ""],
+    do:
+      "not composed, it has no registry to go to, so a cluster run holds " <>
+        "({:pod_mode_no_builder, %{needs: :registry}})"
+
+  defp run_line(_registry, _ref, error) when is_binary(error),
+    do: "the last compose failed (#{error})"
+
+  defp run_line(_registry, ref, nil) when is_binary(ref), do: "last composed " <> ref
+
+  defp run_line(registry, nil, nil),
+    do:
+      "composed (the worker base plus the provider CLI layer) for the first cluster run " <>
+        "and pushed to #{registry}"
 
   defp image_facts do
     %{

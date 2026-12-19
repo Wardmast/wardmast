@@ -323,8 +323,16 @@ defmodule Archeto.Worker.Image.Registry do
   An unauthenticated `GET /v2/<repository>/tags/list`. GitLab and GHCR answer
   that with a 401 and a bearer realm even for a public repository, so a 401 with
   a realm is followed by an *anonymous* token request for `repository:<name>:pull`
-  and one retry with it: only a token that lists the tags makes it public.
-  `opts[:req_options]` is merged into every request (a `:plug` in tests).
+  and one retry with it: a token that lists the tags makes it public.
+
+  A 404 to the anonymous client is public too (bd-iy285l): the registry answered it about
+  the repository and only said nothing is there yet (an open registry:2, k3d's registry,
+  a public Harbor project), so it lists the repository to anyone once it is pushed.
+  Calling that private let the first push of an image through. A registry that refuses
+  the anonymous token (GHCR answers 403 for a private or missing package) or the
+  request (401 without a bearer realm, 403) is private. A registry set to hide what a
+  client may not read behind a 404 looks public here; `public_ok` is for one known to
+  be private. `opts[:req_options]` is merged into every request (a `:plug` in tests).
   """
   @spec anonymous_read(t(), String.t(), keyword()) :: :public | :private | {:unknown, term()}
   def anonymous_read(%__MODULE__{} = cfg, repository, opts \\ []) do
@@ -461,9 +469,9 @@ defmodule Archeto.Worker.Image.Registry do
     url = "#{base}/v2/#{path}/tags/list"
 
     case request(url, cfg, [], opts) do
-      {:ok, %Req.Response{status: 200}} -> :public
+      {:ok, %Req.Response{status: status}} when status in [200, 404] -> :public
       {:ok, %Req.Response{status: 401} = resp} -> challenge(resp, url, path, cfg, opts)
-      {:ok, %Req.Response{status: status}} when status in [403, 404] -> :private
+      {:ok, %Req.Response{status: 403}} -> :private
       {:ok, %Req.Response{status: status}} -> {:unknown, {:http_status, status}}
       {:error, reason} -> {:unknown, reason}
     end
@@ -481,8 +489,8 @@ defmodule Archeto.Worker.Image.Registry do
 
       with {:ok, token} <- anonymous_token(realm, token_params, cfg, opts) do
         case request(url, cfg, [auth: {:bearer, token}], opts) do
-          {:ok, %Req.Response{status: 200}} -> :public
-          {:ok, %Req.Response{status: status}} when status in [401, 403, 404] -> :private
+          {:ok, %Req.Response{status: status}} when status in [200, 404] -> :public
+          {:ok, %Req.Response{status: status}} when status in [401, 403] -> :private
           {:ok, %Req.Response{status: status}} -> {:unknown, {:http_status, status}}
           {:error, reason} -> {:unknown, reason}
         end

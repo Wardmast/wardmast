@@ -291,8 +291,8 @@ defmodule Archeto.Worker.Image.RegistryResolveTest do
       assert probe(:bearer_private, "vstim/worker") == :private
     end
 
-    test "basic-auth, forbidden and absent repositories are private" do
-      for {name, status} <- [basic: 401, forbidden: 403, absent: 404] do
+    test "basic-auth and forbidden repositories are private" do
+      for {name, status} <- [basic: 401, forbidden: 403] do
         Req.Test.stub(name, fn conn ->
           conn
           |> Plug.Conn.put_resp_header("www-authenticate", ~s(Basic realm="r"))
@@ -301,6 +301,59 @@ defmodule Archeto.Worker.Image.RegistryResolveTest do
 
         assert probe(name, "vstim/worker") == :private
       end
+    end
+
+    # bd-iy285l: a registry that tells an anonymous client a repository does not exist yet
+    # (registry:2 with no auth, k3d's registry, a public Harbor project) will list it to
+    # anyone once it is pushed. Calling that private let the FIRST push of an image
+    # carrying the CLIs through.
+    test "a repository an anonymous client is told does not exist yet is public" do
+      Req.Test.stub(:open_absent, fn conn ->
+        Plug.Conn.send_resp(conn, 404, ~s({"errors":[{"code":"NAME_UNKNOWN"}]}))
+      end)
+
+      assert probe(:open_absent, "vstim/worker") == :public
+
+      Req.Test.stub(:bearer_absent, fn conn ->
+        case {conn.request_path, Plug.Conn.get_req_header(conn, "authorization")} do
+          {"/v2/arb/vstim/worker/tags/list", []} ->
+            conn
+            |> Plug.Conn.put_resp_header(
+              "www-authenticate",
+              ~s(Bearer realm="https://reg.example.com/token",service="registry")
+            )
+            |> Plug.Conn.send_resp(401, "")
+
+          {"/token", []} ->
+            Req.Test.json(conn, %{"token" => "anon-token"})
+
+          {"/v2/arb/vstim/worker/tags/list", ["Bearer anon-token"]} ->
+            Plug.Conn.send_resp(conn, 404, ~s({"errors":[{"code":"NAME_UNKNOWN"}]}))
+        end
+      end)
+
+      assert probe(:bearer_absent, "vstim/worker") == :public
+    end
+
+    # GHCR answers an anonymous token request for a private or missing package 403
+    # (checked against ghcr.io, 12-19): private, as before.
+    test "a token server that refuses an anonymous token keeps the repository private" do
+      Req.Test.stub(:token_denied, fn conn ->
+        case conn.request_path do
+          "/v2/arb/vstim/worker/tags/list" ->
+            conn
+            |> Plug.Conn.put_resp_header(
+              "www-authenticate",
+              ~s(Bearer realm="https://reg.example.com/token",service="registry")
+            )
+            |> Plug.Conn.send_resp(401, "")
+
+          "/token" ->
+            Plug.Conn.send_resp(conn, 403, ~s({"errors":[{"code":"DENIED"}]}))
+        end
+      end)
+
+      assert probe(:token_denied, "vstim/worker") == :private
     end
 
     test "a server error or an unreachable registry is unknown, not public" do

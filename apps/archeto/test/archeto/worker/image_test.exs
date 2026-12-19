@@ -9,7 +9,7 @@ defmodule Archeto.Worker.ImageTest do
   use ExUnit.Case, async: true
 
   alias Archeto.Worker.Image
-  alias Archeto.Worker.Image.Pins
+  alias Archeto.Worker.Image.Builder
 
   @digest String.duplicate("a", 64)
   @other_digest String.duplicate("b", 64)
@@ -450,20 +450,63 @@ defmodule Archeto.Worker.ImageTest do
                )
     end
 
-    test "pod mode keeps a generated plan on the base pin path (no repo Containerfile)" do
-      repo = repo_with(%{".arbiter/Containerfile" => @repo_containerfile})
+    test "pod mode plans a generated image as composed: no base pin, no build (bd-iy285l)" do
+      # A repo Containerfile that `source: generated` ignores, and pins a pod cannot honour.
+      repo =
+        repo_with(%{
+          ".arbiter/Containerfile" => @repo_containerfile,
+          ".tool-versions" => "erlang 29.1.1\nelixir 1.20.4-otp-29\n"
+        })
 
-      assert {:error,
-              {:unpinned_base, _,
-               {:pod_mode_no_builder, %{repo_custom?: false, needs: :base_pin}}}} =
+      assert {:ok, plan} =
                Image.plan(
                  repo,
                  "main",
                  source: :generated,
                  pod_mode: true,
+                 version: "0.6.72",
                  arb_otp: "29",
-                 resolver: &Pins.resolve_remote(&1, pod_mode: true)
+                 resolver: fn ref -> flunk("resolver asked for #{ref}") end
                )
+
+      assert plan.composed
+      assert plan.source == :generated
+      assert plan.base == nil
+      assert plan.containerfile == nil
+      assert plan.build_args == []
+      assert plan.ref == "refs/heads/main"
+      assert plan.tag == Image.tag(plan.name, plan.hash)
+
+      # The release decides the base, so the plan's key moves with the version alone.
+      {:ok, same} =
+        Image.plan(repo, "main", source: :generated, pod_mode: true, version: "0.6.72")
+
+      {:ok, next} =
+        Image.plan(repo, "main", source: :generated, pod_mode: true, version: "0.6.73")
+
+      assert same.tag == plan.tag
+      refute next.tag == plan.tag
+    end
+
+    test "pod mode: a repo with no Containerfile plans a composed image too (source auto)" do
+      repo = repo_with(%{"README.md" => "x"})
+
+      assert {:ok, %{composed: true, base: nil}} =
+               Image.plan(
+                 repo,
+                 "main",
+                 pod_mode: true,
+                 version: "0.6.72",
+                 resolver: fn ref -> flunk("resolver asked for #{ref}") end
+               )
+    end
+
+    test "a composed plan is never handed to the local builder" do
+      repo = repo_with(%{"README.md" => "x"})
+      {:ok, plan} = Image.plan(repo, "main", pod_mode: true, version: "0.6.72")
+
+      assert {:error, {:pod_mode_no_builder, %{needs: :local_build, repo_custom?: false}}} =
+               Builder.ensure(:no_builder_server, plan, [])
     end
 
     test "falls back to the configured defaults when there is no pin file" do

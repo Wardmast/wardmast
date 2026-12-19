@@ -145,6 +145,27 @@ defmodule Archeto.Worker.Image.PodImagesTest do
                 %{needs: :worker_image, repo_custom?: true, worker_base: nil}}
              ) =~ "a repo's own image"
     end
+
+    test "bd-iy285l: no nodes.registry says the composed run image has nowhere to go" do
+      text =
+        PodImages.describe_error(
+          {:pod_mode_no_builder, %{needs: :registry, repo_custom?: false, worker_base: nil}}
+        )
+
+      assert text =~ "nodes.registry is not set"
+      assert text =~ "composes"
+      refute text =~ "cannot be built here"
+    end
+
+    test "bd-iy285l: a local build (`arb image build`) in a pod names what runs instead" do
+      text =
+        PodImages.describe_error(
+          {:pod_mode_no_builder, %{needs: :local_build, repo_custom?: false, worker_base: nil}}
+        )
+
+      assert text =~ "podman"
+      assert text =~ "composed"
+    end
   end
 
   test "release_ref?/2 accepts only digest refs under the release repositories" do

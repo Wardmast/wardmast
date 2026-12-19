@@ -159,6 +159,30 @@ defmodule ArchetoWeb.Api.ImageControllerTest do
     assert resp["error"]["message"] =~ "not registered"
   end
 
+  test "in pod mode a build is a 409 that says why in words, not a crash (bd-iy285l)",
+       %{conn: conn} do
+    prior = Application.get_env(:archeto, Archeto.PodMode)
+    Application.put_env(:archeto, Archeto.PodMode, enabled: true, env: %{})
+
+    on_exit(fn ->
+      if prior,
+        do: Application.put_env(:archeto, Archeto.PodMode, prior),
+        else: Application.delete_env(:archeto, Archeto.PodMode)
+    end)
+
+    # No repo Containerfile: the plan is the composed one, which has no base to build.
+    dir = tmp_dir()
+    git!(dir, ["init", "-q", "-b", "main"])
+    File.write!(Path.join(dir, "README.md"), "x\n")
+    git!(dir, ["add", "-A"])
+    git!(dir, ["commit", "-q", "-m", "init"])
+    Application.put_env(:archeto, :repo_paths, %{"imgpod" => dir})
+
+    resp = conn |> post("/api/images/build", %{"repo" => "imgpod"}) |> json_response(409)
+    assert resp["error"]["message"] =~ "has no podman"
+    refute resp["error"]["message"] =~ "pod_mode_no_builder"
+  end
+
   test "a missing repo param is a 400", %{conn: conn} do
     assert conn |> post("/api/images/build", %{}) |> json_response(400)
   end

@@ -2,17 +2,24 @@ defmodule Archeto.Worker.Image.PublisherPodModeTest do
   @moduledoc """
   bd-yprynn: `Image.Publisher` in pod mode. The server image has no podman, skopeo or
   buildah, so the publisher must not reach for one: it names the release's controller
-  and worker base images by digest (`Image.PodImages`) and answers a typed
-  `{:pod_mode_no_builder, _}` for anything that needs a build, never `podman exited 127`.
+  and worker base images by digest (`Image.PodImages`), composes a run image over the
+  registry API (`Image.Composer`, bd-iy285l) and answers a typed
+  `{:pod_mode_no_builder, _}` for what still needs a builder (a repo's own image) or a
+  registry, never `podman exited 127`.
   """
 
   use ExUnit.Case, async: true
 
+  alias Archeto.Test.FakeOciRegistry
+  alias Archeto.Worker.CliSetFixture
   alias Archeto.Worker.Image.Pins
   alias Archeto.Worker.Image.PodImages
   alias Archeto.Worker.Image.Publisher
+  alias Archeto.Worker.Image.Registry
 
   @controller_digest "sha256:" <> String.duplicate("a", 64)
+  @password "pw-NEVER-LOGGED-0123"
+  @base_repo "archeto/archeto-worker-base"
   @worker_digest "sha256:" <> String.duplicate("b", 64)
 
   @moduletag :tmp_dir
@@ -110,15 +117,105 @@ defmodule Archeto.Worker.Image.PublisherPodModeTest do
     end
   end
 
-  describe "ensure_ready/2" do
-    test "a run image needs a builder: typed error, no podman call (the missing-binary case)",
-         %{opts: opts, ctx: ctx} do
-      assert {:error, {:pod_mode_no_builder, detail}} = Publisher.ensure_ready(ctx, opts)
-      assert detail.needs == :worker_image
-      refute detail.repo_custom?
-      refute_received {:ran, _, _}
+  describe "ensure_ready/2: the run image is composed, not built (bd-iy285l)" do
+    setup %{opts: opts, tmp_dir: tmp} do
+      agent = start_supervised!(FakeOciRegistry)
+      FakeOciRegistry.add(agent, "ghcr.test", auth: :bearer, anonymous_pull: true, cdn: true)
+      FakeOciRegistry.add(agent, "registry.test", auth: :bearer, users: %{"bot" => @password})
+      base = FakeOciRegistry.put_image(agent, "ghcr.test", @base_repo, tags: ["0.6.72"])
+      req = [plug: FakeOciRegistry.plug(agent)]
+
+      opts =
+        opts
+        |> Keyword.merge(CliSetFixture.put(tmp))
+        |> Keyword.merge(
+          config: %{registry: "registry.test/arbiter", username: "bot", password: @password},
+          worker_repository: "ghcr.test/" <> @base_repo,
+          req_options: req,
+          anonymous_probe: &Registry.anonymous_read(&1, &2, req_options: req)
+        )
+
+      {:ok, agent: agent, opts: opts, base: base}
     end
 
+    test "a generated plan is composed on the release base and pushed to nodes.registry, " <>
+           "by digest, with no container tool",
+         %{opts: opts, ctx: ctx, agent: agent, base: base, server: server} do
+      assert {:ok, result} = Publisher.ensure_ready(ctx, opts)
+
+      assert result.ref =~ ~r"\Aregistry\.test/arbiter/vstim/worker@sha256:[0-9a-f]{64}\z"
+      assert [%{layer: :toolchain, digest: base_digest}, %{layer: :cli}] = result.layers
+      assert base_digest == base.digest
+      assert "claude" in result.providers
+      [_, digest] = String.split(result.ref, "@")
+
+      assert {_type, manifest} =
+               FakeOciRegistry.manifest(agent, "registry.test", "arbiter/vstim/worker", digest)
+
+      assert FakeOciRegistry.digest(manifest) == digest
+      assert [%{kind: :worker, ref: ref}] = Publisher.published(server: server)
+      assert ref == result.ref
+      refute_received {:ran, _, _}
+
+      # Cached by the plan and the CLI set: the next dispatch asks the registry nothing.
+      before = length(FakeOciRegistry.requests(agent, "registry.test"))
+      assert {:ok, ^result} = Publisher.ensure_ready(ctx, opts)
+      assert length(FakeOciRegistry.requests(agent, "registry.test")) == before
+    end
+
+    test "a public nodes.registry is refused before anything is pushed",
+         %{opts: opts, ctx: ctx, agent: agent} do
+      FakeOciRegistry.add(agent, "registry.test",
+        auth: :bearer,
+        users: %{"bot" => @password},
+        anonymous_pull: true
+      )
+
+      assert {:error, {:public_registry, "registry.test/arbiter/vstim/worker"}} =
+               Publisher.ensure_ready(ctx, opts)
+
+      assert FakeOciRegistry.writes(agent, "registry.test") == []
+    end
+
+    # An open registry (registry:2 with no auth, k3d's default registry) answers an
+    # anonymous client 404 for a repository nothing was pushed to yet; the first push
+    # would make the CLIs readable by anyone, so it is refused like the second.
+    test "an open nodes.registry is refused on the first push too, before anything is pushed",
+         %{opts: opts, ctx: ctx, agent: agent} do
+      FakeOciRegistry.add(agent, "registry.test", auth: :none)
+
+      assert {:error, {:public_registry, "registry.test/arbiter/vstim/worker"}} =
+               Publisher.ensure_ready(ctx, opts)
+
+      assert FakeOciRegistry.writes(agent, "registry.test") == []
+    end
+
+    test "... unless it sets public_ok", %{opts: opts, ctx: ctx, agent: agent} do
+      FakeOciRegistry.add(agent, "registry.test",
+        auth: :bearer,
+        users: %{"bot" => @password},
+        anonymous_pull: true
+      )
+
+      opts = Keyword.update!(opts, :config, &Map.put(&1, :public_ok, true))
+
+      assert {:ok, %{ref: "registry.test/arbiter/vstim/worker@" <> _}} =
+               Publisher.ensure_ready(ctx, opts)
+    end
+
+    test "a failed compose is a typed error held against the run image",
+         %{opts: opts, ctx: ctx, agent: agent, server: server} do
+      FakeOciRegistry.fail(agent, "registry.test", {"PUT", :manifest}, {500, "boom"})
+
+      assert {:error, {:push_failed, "registry.test/arbiter/vstim/worker:" <> _, 500, _}} =
+               Publisher.ensure_ready(ctx, opts)
+
+      assert %{worker: message} = Publisher.errors(server: server)
+      assert message =~ "push_failed"
+    end
+  end
+
+  describe "ensure_ready/2" do
     test "a repo's own Containerfile or prebuilt image is refused, and says so",
          %{opts: opts, ctx: ctx} do
       for source <- [:repo, :prebuilt] do
@@ -133,9 +230,27 @@ defmodule Archeto.Worker.Image.PublisherPodModeTest do
       refute_received {:ran, _, _}
     end
 
-    test "no registry configured is still :disabled", %{opts: opts, ctx: ctx} do
-      assert Publisher.ensure_ready(ctx, Keyword.put(opts, :config, %{registry: nil})) ==
-               :disabled
+    test "no registry: the composed image has nowhere to go, a typed hold (not :disabled)",
+         %{opts: opts, ctx: ctx} do
+      assert {:error, {:pod_mode_no_builder, %{needs: :registry, repo_custom?: false}}} =
+               Publisher.ensure_ready(ctx, Keyword.put(opts, :config, %{registry: nil}))
+
+      refute_received {:ran, _, _}
+    end
+
+    test "no registry and a repo's own image: the repo image is the reason", %{
+      opts: opts,
+      ctx: ctx
+    } do
+      ctx = put_in(ctx.plan.source, :repo)
+
+      assert {:error, {:pod_mode_no_builder, %{repo_custom?: true}}} =
+               Publisher.ensure_ready(ctx, Keyword.put(opts, :config, %{registry: nil}))
+    end
+
+    test "outside pod mode no registry is still :disabled", %{opts: opts, ctx: ctx} do
+      opts = opts |> Keyword.put(:config, %{registry: nil}) |> Keyword.put(:pod_mode, false)
+      assert Publisher.ensure_ready(ctx, opts) == :disabled
     end
   end
 

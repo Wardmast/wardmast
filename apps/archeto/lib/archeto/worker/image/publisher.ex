@@ -67,6 +67,7 @@ defmodule Archeto.Worker.Image.Publisher do
   alias Archeto.PodMode
   alias Archeto.Settings
   alias Archeto.Worker.CliSet
+  alias Archeto.Worker.Image.Composer
   alias Archeto.Worker.Image.PodImages
   alias Archeto.Worker.Image.Prebuilt
   alias Archeto.Worker.Image.Publisher.Pipeline
@@ -102,30 +103,31 @@ defmodule Archeto.Worker.Image.Publisher do
           {:ok, Pipeline.result()} | {:pending, term()} | :disabled | {:error, term()}
   def ensure_ready(%{plan: _} = ctx, opts \\ []) do
     pod_mode = pod_mode?(opts)
+    repo_custom? = get_in(ctx, [:plan, :source]) in [:repo, :prebuilt, :containerfile]
 
     case Registry.resolve(Map.get(ctx, :workspace), Map.get(ctx, :repo), opts) do
+      # bd-yprynn: a pod has no builder; say so instead of failing on `podman exited 127`.
+      _ when pod_mode and repo_custom? ->
+        PodImages.no_builder(needs: :worker_image, repo_custom?: true)
+
+      # bd-iy285l: the composed run image needs a registry to live in before a node can pull it.
+      :unset when pod_mode ->
+        PodImages.no_builder(needs: :registry)
+
       :unset ->
         :disabled
 
       {:error, _} = error ->
         error
 
-      # bd-yprynn: a pod has no builder; say so instead of failing on `podman exited 127`.
-      {:ok, _cfg} when pod_mode ->
-        PodImages.no_builder(
-          needs: :worker_image,
-          repo_custom?: get_in(ctx, [:plan, :source]) in [:repo, :prebuilt, :containerfile]
-        )
-
       {:ok, cfg} ->
+        publish = if pod_mode, do: &Composer.publish_image/3, else: &Pipeline.publish_image/3
         key = image_key(ctx, cfg, opts)
 
         key
         |> flight(
           :worker,
-          fn ->
-            with :ok <- ensure_private(cfg, ctx, opts), do: Pipeline.publish_image(ctx, cfg, opts)
-          end,
+          fn -> with :ok <- ensure_private(cfg, ctx, opts), do: publish.(ctx, cfg, opts) end,
           opts
         )
         |> tap(&published(&1, ctx, opts))

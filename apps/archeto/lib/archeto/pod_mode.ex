@@ -16,8 +16,8 @@ defmodule Archeto.PodMode do
   | memory root | mirrored from the ObjectStore at boot, written through on change (`Archeto.PodMode.MemoryMirror`) |
   | server log | stdout only: no file log (`log_to_file?/0`) |
   | node-checkout scratch | swept at boot (`Archeto.PodMode.Boot`) |
-  | worker images | no builder in the server image (no podman, skopeo, buildah): the release's controller (also the canary) and worker base images are named by digest (`Archeto.Worker.Image.PodImages`); a run image or a repo's own image is `{:pod_mode_no_builder, _}`, held (`docs/kubernetes-pod-mode-images.md`, bd-yprynn) |
-  | `arb doctor` | `pod mode` rows: node images (which release images resolved, by digest, and what is missing), screenshot capture feasibility (bwrap, user namespaces), coordinator PTY sessions unsupported, the install id, `/readyz`, the data and cache volumes, object storage and the leader lease (K8S-7); the host-only checks (data home / unit pin, worker-memory unit, last deploy, primary checkout) are omitted |
+  | worker images | no builder in the server image (no podman, skopeo, buildah): the release's controller (also the canary) and worker base images are named by digest (`Archeto.Worker.Image.PodImages`, bd-yprynn); a run image is composed without one, the worker base by digest plus one layer of pinned provider CLIs, and pushed to the private `nodes.registry` (`Archeto.Worker.Image.Composer`, bd-iy285l); with no `nodes.registry`, or for a repo's own image, a run is `{:pod_mode_no_builder, _}`, held (`docs/kubernetes-pod-mode-images.md`) |
+  | `arb doctor` | `pod mode` rows: node images (which release images resolved, by digest, the last composed run image, and what is missing), screenshot capture feasibility (bwrap, user namespaces), coordinator PTY sessions unsupported, the install id, `/readyz`, the data and cache volumes, object storage and the leader lease (K8S-7); the host-only checks (data home / unit pin, worker-memory unit, last deploy, primary checkout) are omitted |
 
   ## Held kinds
 

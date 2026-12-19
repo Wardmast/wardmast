@@ -225,18 +225,21 @@ defmodule Archeto.Worker.Image do
           optional(:arb_otp) => String.t()
         }
 
+  # `containerfile` and `base` are nil in a pod-mode plan (`composed: true`, bd-iy285l):
+  # that image is composed from the release worker base, never built.
   @type plan :: %{
           required(:name) => String.t(),
           required(:hash) => String.t(),
           required(:tag) => String.t(),
-          required(:containerfile) => String.t(),
+          required(:containerfile) => String.t() | nil,
           required(:build_args) => [{String.t(), String.t()}],
           required(:source) => :repo | :generated | :prebuilt,
           required(:ref) => String.t(),
           required(:toolchain) => toolchain() | nil,
           required(:pins) => [{String.t(), String.t()}],
           required(:base) => layer() | nil,
-          optional(:prebuilt) => map()
+          optional(:prebuilt) => map(),
+          optional(:composed) => boolean()
         }
 
   @doc "The label every Archeto dev image carries (and `list/1` filters on)."
@@ -256,6 +259,14 @@ defmodule Archeto.Worker.Image do
   """
   @spec contract_label() :: {String.t(), String.t()}
   def contract_label, do: {@contract_label, @contract_version}
+
+  @doc """
+  The `MIX_HOME` the generated toolchain layer sets and installs Hex and rebar into
+  (bd-40njjj); the k8s pod spec sets the same value. A pod-mode composed image carries it
+  too (`Archeto.Worker.Image.Composer.Oci`), so its env is the generated image's.
+  """
+  @spec mix_home() :: String.t()
+  def mix_home, do: @mix_home
 
   @doc "The local registry namespace of every Archeto dev image."
   @spec registry() :: String.t()
@@ -307,15 +318,45 @@ defmodule Archeto.Worker.Image do
   end
 
   defp plan_built(repo_path, default_branch, opts) do
-    resolver = Keyword.get_lazy(opts, :resolver, fn -> Pins.resolver(opts) end)
-    arb_otp = Keyword.get_lazy(opts, :arb_otp, fn -> ArbCli.runtime_otp(opts) end)
-
     with {:ok, ref} <- default_ref(repo_path, default_branch),
          {:ok, tool_versions} <- read_file(repo_path, ref, ".tool-versions"),
          {:ok, repo_cf} <- read_file(repo_path, ref, ".arbiter/Containerfile"),
          {:ok, repo_cf} <- choose_source(Keyword.get(opts, :source, :auto), repo_cf),
-         :ok <- check_pod_repo_image(repo_cf, opts),
-         :ok <- check_final_user(repo_cf),
+         :ok <- check_pod_repo_image(repo_cf, opts) do
+      if pod_mode?(opts),
+        do: composed_plan(ref, opts),
+        else: plan_toolchain(ref, tool_versions, repo_cf, opts)
+    end
+  end
+
+  # bd-iy285l: a pod has no builder, so its run image is the release worker base plus one
+  # composed CLI layer (`Archeto.Worker.Image.Composer`, run by the publisher). Nothing is
+  # built or pinned here; the release version names the base, so it keys the plan.
+  defp composed_plan(ref, opts) do
+    version = Keyword.get_lazy(opts, :version, &Archeto.Version.app_version/0)
+    hash = hash(["composed", to_string(version)])
+
+    {:ok,
+     %{
+       name: "release",
+       hash: hash,
+       tag: tag("release", hash),
+       containerfile: nil,
+       build_args: [],
+       source: :generated,
+       ref: ref,
+       toolchain: nil,
+       pins: [],
+       base: nil,
+       composed: true
+     }}
+  end
+
+  defp plan_toolchain(ref, tool_versions, repo_cf, opts) do
+    resolver = Keyword.get_lazy(opts, :resolver, fn -> Pins.resolver(opts) end)
+    arb_otp = Keyword.get_lazy(opts, :arb_otp, fn -> ArbCli.runtime_otp(opts) end)
+
+    with :ok <- check_final_user(repo_cf),
          # bd-3fnqi8: a pin the image cannot honour is an error, not the default.
          :ok <- Toolchain.check_containerfile(tool_versions, repo_cf),
          toolchain = toolchain(tool_versions, opts),

@@ -94,7 +94,7 @@ defmodule Archeto.Doctor.PodModeTest do
 
     defp images(facts), do: Doctor.report(capture_status: fn -> :ok end, images: fn -> facts end)
 
-    test "ok: names both release images by digest, and says run images are not built here" do
+    test "ok: names both release images by digest, and where run images are composed to" do
       facts = %{
         registry: "registry.example.test/arbiter",
         published: [%{kind: :controller, ref: @controller}, %{kind: :worker_base, ref: @worker}],
@@ -104,7 +104,42 @@ defmodule Archeto.Doctor.PodModeTest do
       assert %{status: "ok", detail: detail} = check(images(facts), "images")
       assert detail =~ @controller
       assert detail =~ @worker
-      assert detail =~ "not built in pod mode"
+      assert detail =~ "run image: composed"
+      assert detail =~ "pushed to registry.example.test/arbiter"
+      assert detail =~ "repo's own Containerfile or prebuilt image is not built in pod mode"
+    end
+
+    test "ok: names the last composed run image (bd-iy285l)" do
+      run = "registry.example.test/arbiter/vstim/worker@sha256:" <> String.duplicate("c", 64)
+
+      facts = %{
+        registry: "registry.example.test/arbiter",
+        published: [
+          %{kind: :worker, ref: run},
+          %{kind: :controller, ref: @controller},
+          %{kind: :worker_base, ref: @worker}
+        ],
+        last_error: nil
+      }
+
+      assert %{status: "ok", detail: detail} = check(images(facts), "images")
+      assert detail =~ "run image: last composed " <> run
+    end
+
+    test "fail: a failed compose is shown against the run image (bd-iy285l)" do
+      facts = %{
+        registry: "registry.example.test/arbiter",
+        published: [%{kind: :controller, ref: @controller}, %{kind: :worker_base, ref: @worker}],
+        last_error: "worker: {:registry_denied, \"registry.example.test/arbiter/x/worker\", 401}",
+        errors: %{
+          worker: "worker: {:registry_denied, \"registry.example.test/arbiter/x/worker\", 401}"
+        }
+      }
+
+      assert %{status: "fail", detail: detail, hint: hint} = check(images(facts), "images")
+      assert detail =~ "run image: the last compose failed (worker: {:registry_denied"
+      assert detail =~ "worker base: " <> @worker
+      assert hint =~ "nodes.registry"
     end
 
     test "fail: lists what exists, what is missing and why" do
@@ -146,6 +181,18 @@ defmodule Archeto.Doctor.PodModeTest do
       facts = %{registry: nil, published: [], last_error: nil}
       assert %{status: "fail", hint: hint} = check(images(facts), "images")
       assert hint =~ "nodes.registry"
+    end
+
+    test "fail: no nodes.registry says cluster runs hold, typed (bd-iy285l)" do
+      facts = %{
+        registry: nil,
+        published: [%{kind: :controller, ref: @controller}, %{kind: :worker_base, ref: @worker}],
+        last_error: nil
+      }
+
+      assert %{status: "fail", detail: detail} = check(images(facts), "images")
+      assert detail =~ "run image: not composed"
+      assert detail =~ "{:pod_mode_no_builder, %{needs: :registry}}"
     end
   end
 

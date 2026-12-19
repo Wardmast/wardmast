@@ -26,6 +26,7 @@ defmodule Archeto.Worker.Image.Builder do
 
   alias Archeto.Config.Paths
   alias Archeto.Worker.Image
+  alias Archeto.Worker.Image.PodImages
 
   @build_timeout_ms 20 * 60_000
   @call_margin_ms 30_000
@@ -63,7 +64,14 @@ defmodule Archeto.Worker.Image.Builder do
   directories go, default `<scratch_root>/images`), `:timeout` (per build).
   """
   @spec ensure(GenServer.server(), build_plan(), keyword()) :: result()
-  def ensure(server \\ __MODULE__, plan, opts \\ []) do
+  def ensure(server \\ __MODULE__, plan, opts \\ [])
+
+  # bd-iy285l: a pod-mode plan has no base or Containerfile: its image is composed by the
+  # publisher (`Archeto.Worker.Image.Composer`) and pushed, never built with podman here.
+  def ensure(_server, %{composed: true}, _opts),
+    do: PodImages.no_builder(needs: :local_build)
+
+  def ensure(server, plan, opts) do
     base = Map.put(plan.base, :build_args, [])
     toolchain = Map.take(plan, [:tag, :name, :hash, :containerfile, :build_args])
 

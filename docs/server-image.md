@@ -128,6 +128,8 @@ here; capture is refused, never run unsandboxed, if not), `pod mode: PTY session
 
 The image has **no podman, skopeo or buildah** (the build and `scripts/server-image-smoke.sh`
 assert it), so a pod-mode server builds no images: it names its release's controller, canary and
-worker base images by digest and holds runs that would need a build. How, and what the operator
-sets up: [kubernetes-pod-mode-images.md](kubernetes-pod-mode-images.md) (`pod mode: node images`
-in `arb doctor`).
+worker base images by digest, composes each run image from that worker base plus one layer of
+pinned provider CLIs over the registry API and pushes it to the private `nodes.registry`, and holds
+runs that would need a build (a repo's own image) or that have no `nodes.registry` to go to. How,
+and what the operator sets up: [kubernetes-pod-mode-images.md](kubernetes-pod-mode-images.md)
+(`pod mode: node images` in `arb doctor`).

@@ -7,7 +7,12 @@ defmodule Archeto.Worker.ContainerSpawnRepoImageTest do
 
   use ExUnit.Case, async: true
 
+  alias Archeto.Test.FakeOciRegistry
+  alias Archeto.Worker.CliSetFixture
   alias Archeto.Worker.ContainerSpawn
+  alias Archeto.Worker.Image
+  alias Archeto.Worker.Image.Publisher
+  alias Archeto.Worker.Image.Registry
 
   @digest String.duplicate("a", 64)
   @containerfile "FROM docker.io/library/alpine:3\nRUN echo from-repo\n"
@@ -148,6 +153,70 @@ defmodule Archeto.Worker.ContainerSpawnRepoImageTest do
 
       refute_received {:ran, _}
       refute_received {:published, _}
+    end
+
+    # bd-iy285l: no stub here. The real publisher composes the image (`Image.Composer`)
+    # against a fake public "GHCR" holding the release base and a fake private
+    # nodes.registry, and the run is handed that image by digest.
+    test "a generated plan's run image is composed, pushed to nodes.registry and taken " <>
+           "by digest, with no container tool and no base pin",
+         %{tmp_dir: tmp} do
+      agent = start_supervised!(FakeOciRegistry)
+      FakeOciRegistry.add(agent, "ghcr.test", auth: :bearer, anonymous_pull: true, cdn: true)
+      FakeOciRegistry.add(agent, "registry.test", auth: :bearer, users: %{"bot" => "pw-0123"})
+
+      FakeOciRegistry.put_image(agent, "ghcr.test", "archeto/archeto-worker-base",
+        tags: ["0.6.72"]
+      )
+
+      server = start_supervised!({Publisher, name: nil, boot: false})
+      req = [plug: FakeOciRegistry.plug(agent)]
+      repo_path = repo!(tmp, %{"README.md" => "hi\n"})
+      test = self()
+
+      publish =
+        [
+          server: server,
+          pod_mode: true,
+          version: "0.6.72",
+          config: %{registry: "registry.test/arbiter", username: "bot", password: "pw-0123"},
+          worker_repository: "ghcr.test/archeto/archeto-worker-base",
+          req_options: req,
+          anonymous_probe: &Registry.anonymous_read(&1, &2, req_options: req),
+          scratch: Path.join(tmp, "scratch"),
+          runner: fn cmd, _args, _opts ->
+            send(test, {:ran, cmd})
+            {"#{cmd}: not found", 127}
+          end
+        ] ++ CliSetFixture.put(tmp)
+
+      opts =
+        nil
+        |> pod_opts("vstim")
+        |> Keyword.update!(:plan, &(&1 ++ [version: "0.6.72"]))
+        |> Keyword.put(:publish, publish)
+
+      assert :ok = ContainerSpawn.preflight_image(repo_path, registry_node(), opts)
+
+      assert [%{kind: :worker, ref: ref}] = Publisher.published(server: server)
+      assert ref =~ ~r"\Aregistry\.test/arbiter/vstim/worker@sha256:[0-9a-f]{64}\z"
+      [_, digest] = String.split(ref, "@")
+      assert FakeOciRegistry.manifest(agent, "registry.test", "arbiter/vstim/worker", digest)
+
+      # The spawn's own call takes the same image, by digest, with no build plan left.
+      {:ok, plan} = Image.plan(repo_path, "main", Keyword.fetch!(opts, :plan))
+      ctx = %{repo: "vstim", workspace: nil, repo_path: repo_path, base: "main", seed_paths: nil}
+
+      assert {:ok, %{ref: ^ref, plan: nil}} =
+               ContainerSpawn.registry_image(
+                 %{tag: plan.tag, plan: plan},
+                 registry_node(),
+                 ctx,
+                 opts
+               )
+
+      refute_received {:ran, _}
+      refute_received {:resolved, _}
     end
   end
 

@@ -1039,9 +1039,15 @@ defmodule Archeto.Nodes.Placement do
   defp pod_mode_no_builder?(_), do: false
 
   # bd-yprynn: a pod-mode server has no builder, so waiting for a publish is pointless.
+  # bd-iy285l: nor is it while the composed run image has no nodes.registry to go to.
   defp no_builder_hold(request, reason) do
-    {:pod_mode_no_builder, _} = inner = unwrap_no_builder(reason)
+    {:pod_mode_no_builder, detail} = inner = unwrap_no_builder(reason)
     why = PodImages.describe_error(inner)
+
+    phrase =
+      if match?(%{needs: :registry, repo_custom?: false}, detail),
+        do: "no nodes.registry for the pod's run images (#{why})",
+        else: "no image builder in this pod (#{why})"
 
     %{
       task_id: request.task_id,
@@ -1049,7 +1055,7 @@ defmodule Archeto.Nodes.Placement do
       mode: :remote_only,
       nodes_known: 1,
       image_error: reason,
-      phrase: "no image builder in this pod (#{why})",
+      phrase: phrase,
       message:
         "held — #{request.task_id} needs a worker image and #{why}; worker.placement is " <>
           "remote_only, so it does not run on the pod."
